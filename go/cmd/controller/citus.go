@@ -597,6 +597,8 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 			}
 			pod.Annotations[topology.ReportAnnotation] = report
 		}
+		// If the patch fails it may still have been applied, so forget what the pod says
+		m.lastReport = ""
 		// A patch, because Patroni keeps updating other annotations of the same pod
 		if err := m.client.Patch(ctx, pod, client.MergeFrom(original)); err != nil {
 			return err
@@ -606,8 +608,11 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 	return nil
 }
 
-// queryPsql runs SQL and returns the unaligned output
-func queryPsql(ctx context.Context, database, sql string) (string, error) {
+// queryPsql is a variable so that tests can answer in place of a database
+var queryPsql = runPsql
+
+// runPsql runs SQL and returns the unaligned output
+func runPsql(ctx context.Context, database, sql string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sqlTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
