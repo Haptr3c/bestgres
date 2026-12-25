@@ -1,0 +1,178 @@
+// Package pgbackrest builds pgBackRest configuration and command lines. The operator and
+// the in-pod controller share it so that both agree on paths and names.
+package pgbackrest
+
+import (
+	"fmt"
+	"net"
+	"strings"
+
+	bestgresv1 "bestgres/api/v1"
+)
+
+const (
+	// Stanza is the same for every cluster, because each cluster has its own repository path.
+	Stanza = "db"
+
+	ConfigDir         = "/etc/pgbackrest"
+	ConfigKey         = "pgbackrest.conf"
+	CAKey             = "ca.crt"
+	RestoreConfigKey  = "restore.conf"
+	RestoreCAKey      = "restore-ca.crt"
+	RestoreConfigPath = ConfigDir + "/" + RestoreConfigKey
+
+	dataPath  = "/home/postgres/pgdata/pgroot/data"
+	statePath = "/home/postgres/pgdata/pgbackrest"
+
+	defaultFullBackups = 2
+)
+
+// Credentials holds the secret values a repository refers to.
+type Credentials struct {
+	AccessKeyID     string
+	SecretAccessKey string
+	Passphrase      string
+	CA              string
+}
+
+// SecretName is the generated Secret holding a cluster's pgBackRest configuration.
+func SecretName(cluster string) string {
+	return cluster + "-pgbackrest"
+}
+
+// RepositoryPath returns where a cluster's own backups are stored. The default includes the
+// UID, because a cluster or shard that is deleted and created again under the same name is a
+// different database, which cannot archive to the old one's path.
+func RepositoryPath(bgCluster *bestgresv1.BGCluster) string {
+	if path := bgCluster.Spec.Backup.Repository.Path; path != "" {
+		return path
+	}
+	return "/" + bgCluster.Namespace + "/" + bgCluster.Name + "/" + string(bgCluster.UID)
+}
+
+// BackupConfig renders the configuration for archiving and backing up a cluster.
+func BackupConfig(bgCluster *bestgresv1.BGCluster, creds Credentials) (string, error) {
+	c := &config{}
+	spec := bgCluster.Spec.Backup
+	c.repository(spec.Repository, RepositoryPath(bgCluster), creds, CAKey)
+	c.set("repo1-bundle", "y")
+	c.set("repo1-block", "y")
+
+	switch {
+	case spec.Retention.Days != nil:
+		c.set("repo1-retention-full-type", "time")
+		c.set("repo1-retention-full", fmt.Sprint(*spec.Retention.Days))
+	case spec.Retention.FullBackups != nil:
+		c.set("repo1-retention-full", fmt.Sprint(*spec.Retention.FullBackups))
+	default:
+		c.set("repo1-retention-full", fmt.Sprint(defaultFullBackups))
+	}
+
+	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
+	c.set("compress-type", "zst")
+	c.set("start-fast", "y")
+	c.set("archive-async", "y")
+	c.common()
+	return c.render()
+}
+
+// RestoreConfig renders the configuration for reading the source cluster's backups.
+func RestoreConfig(spec *bestgresv1.RestoreSpec, creds Credentials) (string, error) {
+	c := &config{}
+	c.repository(spec.Repository, spec.Repository.Path, creds, RestoreCAKey)
+	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
+	c.common()
+	return c.render()
+}
+
+// RestoreCommand is the command Patroni runs in place of initdb.
+func RestoreCommand(spec *bestgresv1.RestoreSpec) string {
+	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
+	if spec.BackupLabel != "" {
+		args = append(args, "--set="+spec.BackupLabel)
+	}
+	switch {
+	case spec.TargetTime != nil:
+		args = append(args, "--type=time", `"--target=`+spec.TargetTime.UTC().Format("2006-01-02 15:04:05")+`+00"`)
+	case spec.TargetName != "":
+		args = append(args, "--type=name", "--target="+spec.TargetName)
+	case spec.TargetLSN != "":
+		args = append(args, "--type=lsn", "--target="+spec.TargetLSN)
+	}
+	if spec.TargetTime != nil || spec.TargetName != "" || spec.TargetLSN != "" {
+		args = append(args, "--target-action=promote")
+	}
+	return strings.Join(append(args, "restore"), " ")
+}
+
+// ArchivePushCommand is PostgreSQL's archive_command.
+func ArchivePushCommand() string {
+	return "pgbackrest --stanza=" + Stanza + ` archive-push "%p"`
+}
+
+// ArchiveGetCommand is the restore_command that lets a lagging replica catch up.
+func ArchiveGetCommand() string {
+	return "pgbackrest --stanza=" + Stanza + ` archive-get %f "%p"`
+}
+
+type config struct {
+	lines []string
+	err   error
+}
+
+func (c *config) set(key, value string) {
+	// A line break in a secret would otherwise add options of its own.
+	if value == "" || strings.ContainsAny(value, "\r\n") || strings.TrimSpace(value) != value {
+		if c.err == nil {
+			c.err = fmt.Errorf("the value for %s is empty, or contains a line break or surrounding spaces", key)
+		}
+		return
+	}
+	c.lines = append(c.lines, key+"="+value)
+}
+
+func (c *config) repository(repo bestgresv1.BackupRepository, path string, creds Credentials, caKey string) {
+	c.set("repo1-type", "s3")
+	c.set("repo1-path", path)
+	c.set("repo1-s3-bucket", repo.S3.Bucket)
+	c.set("repo1-s3-region", repo.S3.Region)
+	host, port, err := net.SplitHostPort(repo.S3.Endpoint)
+	if err != nil {
+		host, port = repo.S3.Endpoint, ""
+	}
+	c.set("repo1-s3-endpoint", host)
+	if port != "" {
+		c.set("repo1-storage-port", port)
+	}
+	if repo.S3.PathStyle {
+		c.set("repo1-s3-uri-style", "path")
+	}
+	if repo.S3.CredentialsSecret != "" {
+		c.set("repo1-s3-key", creds.AccessKeyID)
+		c.set("repo1-s3-key-secret", creds.SecretAccessKey)
+	} else {
+		c.set("repo1-s3-key-type", "auto")
+	}
+	if repo.S3.CASecret != "" {
+		c.set("repo1-storage-ca-file", ConfigDir+"/"+caKey)
+	}
+	if repo.EncryptionSecret != "" {
+		c.set("repo1-cipher-type", "aes-256-cbc")
+		c.set("repo1-cipher-pass", creds.Passphrase)
+	}
+}
+
+func (c *config) common() {
+	c.set("spool-path", statePath+"/spool")
+	c.set("lock-path", statePath+"/lock")
+	c.set("log-level-console", "info")
+	c.set("log-level-file", "off")
+}
+
+func (c *config) render() (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
+	return "[global]\n" + strings.Join(c.lines, "\n") +
+		"\n\n[" + Stanza + "]\npg1-path=" + dataPath + "\npg1-user=postgres\n", nil
+}

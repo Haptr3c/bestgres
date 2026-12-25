@@ -1,0 +1,35 @@
+---
+# See docs/backup.md
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backup-s3
+stringData:
+  access-key-id: "change-me"
+  secret-access-key: "change-me"
+---
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: bgcluster
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: "1Gi"
+    storageClass: "hostpath"
+  image:
+    tag: bestgres/postgres:18
+  backup:
+    repository:
+      s3:
+        bucket: my-backups
+        region: us-east-1
+        endpoint: s3.us-east-1.amazonaws.com
+        credentialsSecret: backup-s3
+    schedules:
+      - cron: "0 2 * * 0"
+        type: full
+      - cron: "0 2 * * 1-6"
+        type: incremental
+    retention:
+      days: 14

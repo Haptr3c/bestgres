@@ -61,6 +61,22 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
                 Resources: []string{"bgdbops"},
                 Verbs:     []string{"get", "list", "update"},
             },
+            {
+                APIGroups: []string{"bestgres.io"},
+                Resources: []string{"bgclusters/status"},
+                ResourceNames: []string{bgCluster.Name},
+                Verbs:     []string{"get", "patch"},
+            },
+            {
+                APIGroups: []string{"bestgres.io"},
+                Resources: []string{"bgbackups"},
+                Verbs:     []string{"get", "list", "delete"},
+            },
+            {
+                APIGroups: []string{"bestgres.io"},
+                Resources: []string{"bgbackups/status"},
+                Verbs:     []string{"get", "patch"},
+            },
         },
     }
     
