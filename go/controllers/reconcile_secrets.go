@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 
 	bestgresv1 "bestgres/api/v1"
 
@@ -13,7 +14,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var credentialKeys = []string{"superuser-password", "replication-password", "admin-password"}
+const poolerPasswordKey = "pooler-password"
+
+// sharedCredentialKeys are the passwords that a standby must have from its source
+var sharedCredentialKeys = []string{"superuser-password", "replication-password", "admin-password"}
+
+var credentialKeys = append(slices.Clone(sharedCredentialKeys), poolerPasswordKey)
 
 func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	// Members of a sharded cluster use the Secret owned by the BGShardedCluster
@@ -23,7 +29,7 @@ func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *be
 	newPassword := randomPassword
 	if bgCluster.Spec.Standby != nil {
 		newPassword = func(key string) ([]byte, error) {
-			return sourcePassword(ctx, r.Client, bgCluster.Namespace, bgCluster.Spec.Standby.CredentialsSecret, key)
+			return standbyPassword(ctx, r.Client, bgCluster.Namespace, bgCluster.Spec.Standby.CredentialsSecret, key)
 		}
 	}
 	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgCluster, credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster), newPassword)
@@ -34,7 +40,7 @@ func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShar
 	newPassword := randomPassword
 	if standby := bgShardedCluster.Spec.Standby; standby != nil {
 		newPassword = func(key string) ([]byte, error) {
-			return sourcePassword(ctx, r.Client, bgShardedCluster.Namespace, standby.CredentialsSecret, key)
+			return standbyPassword(ctx, r.Client, bgShardedCluster.Namespace, standby.CredentialsSecret, key)
 		}
 	}
 	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels, newPassword)

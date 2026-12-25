@@ -278,6 +278,44 @@ spec:
               patroniLogLevel:
                 default: INFO
                 type: string
+              pooler:
+                description: Connection pooling with PgBouncer, at the Service <name>-pooler.
+                  Removing this removes the pooler.
+                properties:
+                  image:
+                    description: Image with pgbouncer and psql. The default is the
+                      database image.
+                    type: string
+                  instances:
+                    default: 2
+                    description: Number of PgBouncer pods
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  maxClientConnections:
+                    default: 1000
+                    description: Client connections that one pod accepts at most
+                    format: int32
+                    maximum: 50000
+                    minimum: 1
+                    type: integer
+                  mode:
+                    default: transaction
+                    description: |-
+                      When a client gives its server connection back. In transaction mode, session state such as SET,
+                      LISTEN, temporary tables and advisory locks does not work across transactions.
+                    enum:
+                    - transaction
+                    - session
+                    type: string
+                  poolSize:
+                    default: 20
+                    description: Server connections that one pod opens at most for
+                      each pair of user and database
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
               postgresql:
                 description: PostgreSQL settings
                 properties:
@@ -795,6 +833,10 @@ spec:
                 type: string
               readyInstances:
                 description: Number of instances that are ready to serve connections
+                format: int32
+                type: integer
+              readyPoolers:
+                description: Number of PgBouncer pods that are ready
                 format: int32
                 type: integer
               standby:

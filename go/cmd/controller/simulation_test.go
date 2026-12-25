@@ -739,7 +739,7 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 	if sharded := member.Labels[bgClusterPartOfLabel]; sharded != "" {
 		secretName, owner = sharded+"-credentials", find[*bestgresv1.BGShardedCluster](s.server, sharded)
 	}
-	if secret := find[*corev1.Secret](s.server, secretName); secret == nil || !controlledBy(secret, owner) || len(secret.Data) != 3 {
+	if secret := find[*corev1.Secret](s.server, secretName); secret == nil || !controlledBy(secret, owner) || len(secret.Data) != 4 {
 		problem("%s has no credentials", name)
 	}
 	if member.Spec.Backup != nil {

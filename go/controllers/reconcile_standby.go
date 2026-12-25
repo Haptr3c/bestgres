@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	bestgresv1 "bestgres/api/v1"
@@ -18,6 +19,8 @@ func followsSource(bgCluster *bestgresv1.BGCluster) bool {
 	return bgCluster.Spec.Standby != nil && !bgCluster.Spec.Standby.Promote
 }
 
+var errNoSuchKey = errors.New("has no key")
+
 // sourcePassword reads a password that a standby shares with its source, because its roles are a
 // copy of the source's.
 func sourcePassword(ctx context.Context, c client.Client, namespace, name, key string) ([]byte, error) {
@@ -26,9 +29,19 @@ func sourcePassword(ctx context.Context, c client.Client, namespace, name, key s
 		return nil, fmt.Errorf("reading the source's passwords from standby.credentialsSecret: %w", err)
 	}
 	if len(secret.Data[key]) == 0 {
-		return nil, fmt.Errorf("standby.credentialsSecret %s has no key %q", name, key)
+		return nil, fmt.Errorf("standby.credentialsSecret %s %w %q", name, errNoSuchKey, key)
 	}
 	return secret.Data[key], nil
+}
+
+// standbyPassword is the source's password, or a new one for the pooler if the source has none, as
+// before Bestgres had a pooler. The controller sets that one when the standby is promoted.
+func standbyPassword(ctx context.Context, c client.Client, namespace, name, key string) ([]byte, error) {
+	password, err := sourcePassword(ctx, c, namespace, name, key)
+	if key == poolerPasswordKey && errors.Is(err, errNoSuchKey) {
+		return randomPassword(key)
+	}
+	return password, err
 }
 
 // reconcileStandbyStatus shows that a standby is being created, or why it cannot be. Once it runs,
@@ -38,7 +51,7 @@ func (r *BackupReconciler) reconcileStandbyStatus(ctx context.Context, bgCluster
 	if bgCluster.Spec.Standby == nil || (standby != nil && standby.Phase != bestgresv1.StandbyCreating) {
 		return nil
 	}
-	for _, key := range credentialKeys {
+	for _, key := range sharedCredentialKeys {
 		if _, err := sourcePassword(ctx, r.Client, bgCluster.Namespace, bgCluster.Spec.Standby.CredentialsSecret, key); err != nil {
 			return r.reportError(ctx, bgCluster, err)
 		}

@@ -15,7 +15,7 @@ new    1                             Creating   1m    new-0 cannot pull image re
 | `Ready` | All instances are ready |
 | `Updating` | The database accepts writes, and instances are being [replaced after a change](./operations.md#restarts-and-changes-to-the-pods) |
 | `Upgrading` | The database is being [upgraded to a new major version](./operations.md#upgrade-to-a-new-major-version), and is not available for a part of that time |
-| `Degraded` | The database accepts writes, but instances are missing |
+| `Degraded` | The database accepts writes, but instances or connection poolers are missing |
 | `Unavailable` | No instance accepts writes |
 | `Stopped` | `spec.instances` is 0 |
 | `Error` | The operator cannot apply the specification. The database may still work, see the `Available` condition |
@@ -36,7 +36,7 @@ A `BGShardedCluster` has `Ready` and `Available` too, and its message names the 
 
 ## Metrics and alerts
 
-Every database pod serves Prometheus metrics on port 9187. They come from the controller that already runs there, so there is no exporter image to scan or mirror. Patroni's own metrics are on port 8008, and the operator's on port 8080, all under `/metrics`.
+Every database and pooler pod serves Prometheus metrics on port 9187. They come from the controller that already runs there, so there is no exporter image to scan or mirror. Patroni's own metrics are on port 8008, and the operator's on port 8080, all under `/metrics`.
 
 With the Prometheus operator, the chart sets up scraping and the alerts:
 
@@ -55,8 +55,9 @@ Without the Prometheus operator, scrape the ports above and use [alerts.yaml](..
 | `bestgres_cluster_*` | Phase, instances, and whether archiving, backups and following a source work, for every `BGCluster` |
 | `bestgres_sharded_cluster_*` | Whether all members are ready, shards per worker, failed rebalances, and how far a standby is |
 | `bestgres_pg_*` | Connections, replication lag and slots, WAL, database sizes, rows, locks and transaction age, for every instance |
+| `bestgres_pooler_*` | Client and server connections, queues and traffic, for every [pooler](./pooling.md) pod |
 | `bestgres_volume_*` | Size and free space of the data volume |
 
-The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
+The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
 The metrics contain the names of databases, but no data or queries. They have no password, so use a NetworkPolicy if other workloads must not read them.

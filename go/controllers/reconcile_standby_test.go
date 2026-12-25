@@ -165,3 +165,26 @@ func TestStandbyConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestStandbyPoolerPassword(t *testing.T) {
+	for _, fromSource := range []string{"", "d"} {
+		source := sourceSecret()
+		if fromSource != "" {
+			source.Data[poolerPasswordKey] = []byte(fromSource)
+		}
+		cluster := standbyCluster()
+		b := backupReconciler(t, source, cluster)
+		r := &BGClusterReconciler{Client: b.Client, Scheme: b.Scheme}
+		if err := r.reconcileSecret(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		secret := &corev1.Secret{}
+		if err := r.Get(context.Background(), types.NamespacedName{Name: "main", Namespace: "ns"}, secret); err != nil {
+			t.Fatal(err)
+		}
+		password := string(secret.Data[poolerPasswordKey])
+		if password == "" || (fromSource != "" && password != fromSource) {
+			t.Errorf("source has %q: got pooler password %q", fromSource, password)
+		}
+	}
+}

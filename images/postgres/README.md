@@ -1,6 +1,6 @@
 # Bestgres database image
 
-PostgreSQL 18 or 19, Citus, Patroni, pgBackRest and pg_repack, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
+PostgreSQL 18 or 19, Citus, Patroni, pgBackRest, pg_repack and PgBouncer, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
 
 ```bash
 make postgres-image                                # bestgres/postgres:18
@@ -13,7 +13,7 @@ docker build $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t bestg
 
 - **Compiled for what we use.** PostgreSQL has no LDAP, GSSAPI, PAM, XML or LLVM JIT support, and Citus has no libcurl. Contrib extensions are included, except those that need Perl, Python or XML.
 - **Assembled from scratch.** `packages.txt` lists every Ubuntu 26.04 LTS package in the image and what needs it. The build fails if a program needs a library that is missing.
-- **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus, pgBackRest and pg_repack, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
+- **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus, pgBackRest, pg_repack and PgBouncer, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
 - **Rebuilt every week.** CI scans on each change and every Monday, and fails if any finding, whatever its severity, already has a fix. Findings without a fix are reported in the job summary and do not fail the build.
 
 ## Published image
@@ -45,7 +45,7 @@ The variable names follow Spilo, but data directories do not carry over from a S
 
 ## Updating
 
-- PostgreSQL, Citus, pgBackRest, pg_repack: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
+- PostgreSQL, Citus, pgBackRest, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
 - Patroni: change `requirements.in` and compile it with the command written there. The build fails if one of [its patches](patches) no longer applies.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.

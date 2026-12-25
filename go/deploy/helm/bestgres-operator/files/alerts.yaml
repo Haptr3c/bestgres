@@ -15,8 +15,10 @@ groups:
     # A change that breaks new pods leaves the cluster in Updating. A working rollout has all
     # instances ready between two restarts, which resets the 15 minutes.
     expr: |
-      bestgres_cluster_ready_instances < bestgres_cluster_instances
-        and on (namespace, bgcluster) bestgres_cluster_phase{phase=~"Degraded|Updating"} == 1
+      sum by (namespace, bgcluster) (bestgres_cluster_phase{phase="Degraded"}) == 1
+        or on (namespace, bgcluster) (
+          bestgres_cluster_ready_instances < bestgres_cluster_instances
+            and on (namespace, bgcluster) bestgres_cluster_phase{phase="Updating"} == 1)
     for: 15m
     labels: {severity: warning}
     annotations:
@@ -158,3 +160,20 @@ groups:
     annotations:
       summary: Vacuum does not keep up in database {{ $labels.database }} of {{ $labels.bgcluster }}
       description: The oldest transaction ID is {{ $value | humanize }} transactions old. Writes stop at 2.1 billion. Look for long transactions and unused replication slots, then run VACUUM FREEZE.
+
+- name: bestgres-poolers
+  rules:
+  - alert: BestgresPoolerQueueing
+    expr: bestgres_pooler_max_wait_seconds > 5
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: Clients of {{ $labels.pod }} wait for a connection to {{ $labels.database }}
+      description: The first one has been waiting for {{ $value | humanizeDuration }}. The database is down, transactions take long, or pooler.poolSize is too small.
+  - alert: BestgresPoolerFull
+    expr: sum without (database, state) (bestgres_pooler_client_connections) / bestgres_pooler_max_client_connections > 0.85
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.pod }} is running out of client connections'
+      description: '{{ $value | humanizePercentage }} of pooler.maxClientConnections are in use. Raise it or pooler.instances.'
