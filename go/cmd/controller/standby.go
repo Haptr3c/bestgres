@@ -351,12 +351,10 @@ func (r *standbyRunner) patchStatus(ctx context.Context, bgCluster *bestgresv1.B
 func leaveStandbyCluster(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, "http://localhost:8008/config",
-		strings.NewReader(`{"standby_cluster": null}`))
+	request, err := patroniRequest(ctx, http.MethodPatch, "/config", strings.NewReader(`{"standby_cluster": null}`))
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return err

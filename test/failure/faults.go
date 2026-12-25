@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -54,9 +55,15 @@ var faults = []fault{
 	// The rows of a moved shard reach the replicas of its new worker only just before the move ends
 	{name: "move-shards-then-kill", moves: true, inject: moveShardsThen(killContainer)},
 	{name: "move-shards-then-cut-off", moves: true, hold: 60 * time.Second, inject: moveShardsThen(cut("peers", "api")), heal: mend},
-	{name: "api-server-down", shared: true, hold: 60 * time.Second,
-		inject: func(pod) error { return run("docker", "pause", controlPlane()) },
-		heal:   func(pod) error { return run("docker", "unpause", controlPlane()) }},
+	{name: "api-server-down", shared: true, hold: 60 * time.Second, inject: stopAPI, heal: startAPIAndWatch},
+	// Without the API the primary goes on as long as the replicas answer it. Then it is lost too, and
+	// finds a new primary when it comes back.
+	{name: "api-down-then-kill", shared: true, inject: withoutAPI(killContainer)},
+	{name: "api-down-then-cut-off", shared: true, hold: 60 * time.Second, inject: withoutAPI(cut("peers", "api")), heal: mend},
+	{name: "api-down-then-freeze-pod", shared: true, hold: 50 * time.Second,
+		inject: withoutAPI(signalAll("STOP", "")), heal: signalAll("CONT", "")},
+	{name: "api-down-then-freeze-patroni", shared: true, hold: 50 * time.Second,
+		inject: withoutAPI(signalAll("STOP", "patroni")), heal: signalAll("CONT", "patroni")},
 }
 
 func faultNamed(name string) (fault, error) {
@@ -70,6 +77,31 @@ func faultNamed(name string) (fault, error) {
 
 func controlPlane() string { return *kindName + "-control-plane" }
 
+func stopAPI(pod) error  { return run("docker", "pause", controlPlane()) }
+func startAPI(pod) error { return run("docker", "unpause", controlPlane()) }
+
+// startAPIAndWatch goes on for a while, because Kubernetes can take the nodes for lost when it is
+// back, and their pods out of the Services, until it has heard from them
+func startAPIAndWatch(p pod) error {
+	err := startAPI(p)
+	time.Sleep(30 * time.Second)
+	return err
+}
+
+// withoutAPI breaks something 45 seconds after the Kubernetes API went down, when the lease of the
+// primary is long over. The API comes back 5 seconds later, so that a replica can take over at once.
+func withoutAPI(next func(pod) error) func(pod) error {
+	return func(p pod) error {
+		if err := stopAPI(p); err != nil {
+			return err
+		}
+		time.Sleep(45 * time.Second)
+		err := next(p)
+		time.Sleep(5 * time.Second)
+		return errors.Join(err, startAPI(p))
+	}
+}
+
 // onNode runs a shell script as root on the node of the pod
 func onNode(p pod, script string) error {
 	return run("docker", "exec", p.node, "bash", "-ec", script)
@@ -77,15 +109,19 @@ func onNode(p pod, script string) error {
 
 // inPod runs a shell script on the node, where the function pids lists the processes of the pod's
 // main container and init is its first process
-func inPod(p pod, script string) error {
+func inPod(p pod, script string) error { return inPodOr(p, "exit 1", script) }
+
+// inPodOr runs the command gone instead if the main container is not running
+func inPodOr(p pod, gone, script string) error {
 	return onNode(p, fmt.Sprintf(`
 		id=$(crictl ps -q --state Running --label io.kubernetes.pod.uid=%s --label io.kubernetes.container.name=%s)
+		[ -n "$id" ] || { echo "the container of the pod is not running" >&2; %s; }
 		init=$(crictl inspect -o go-template --template '{{.info.pid}}' $id)
 		ns=$(readlink /proc/$init/ns/pid)
 		pids() { for d in /proc/[0-9]*; do [ "$(readlink $d/ns/pid 2>/dev/null)" = "$ns" ] && echo ${d#/proc/}; done; }
 		set +e # processes come and go while this looks at them
 		%s
-		true`, p.uid, p.container, script))
+		true`, p.uid, p.container, gone, script))
 }
 
 // moveShardsThen moves two shards to the worker, while clients write to them, and breaks its primary
@@ -119,7 +155,11 @@ func killContainer(p pod) error { return inPod(p, `kill -9 $init || exit 1`) }
 // signalAll sends a signal to the processes of the pod whose command line has the text
 func signalAll(signal, text string) func(pod) error {
 	return func(p pod) error {
-		return inPod(p, fmt.Sprintf(`
+		gone := "exit 1"
+		if signal == "CONT" {
+			gone = "exit 0" // the guard has stopped the container meanwhile, so nothing is frozen anymore
+		}
+		return inPodOr(p, gone, fmt.Sprintf(`
 			for f in $(pids); do
 				[ "$(cat /proc/$f/comm)" = postgres ] && [ -n %q ] && continue
 				tr '\0' ' ' </proc/$f/cmdline | grep -q -- %q && kill -%s $f
