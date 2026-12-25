@@ -77,8 +77,8 @@ replication.
 ## Number of instances
 
 Change `spec.instances`. New instances copy the database from the primary. Fewer instances are removed one at a time, the
-highest number first. If that one is the primary, instance 0 takes over before, as soon as it has all writes. Volumes of removed
-instances stay, see `kubectl get pvc`.
+highest number first. If that one is the primary, a replica that has all confirmed writes takes over before. This can happen
+more than once if you remove several instances. Volumes of removed instances stay, see `kubectl get pvc`.
 
 ## Volume size
 

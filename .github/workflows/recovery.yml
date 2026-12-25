@@ -28,7 +28,7 @@ jobs:
         env:
           SIM_SEED: ${{ github.run_id }}000000
           SIM_RUNS: ${{ inputs.runs || '20000' }}
-        run: go test ./cmd/controller -run 'RandomFaults|DeletingAndCreatingAgain' -timeout 80m
+        run: go test ./cmd/controller -run 'RandomFaults|DeletingAndCreatingAgain|ChangingInstances' -timeout 80m
       - name: Crash and stale cache at every write
         if: always()
         working-directory: go

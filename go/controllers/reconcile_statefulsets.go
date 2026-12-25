@@ -77,7 +77,9 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 //   - Pods stop one after the other, the last one first. Otherwise the remaining ones could lack writes
 //     that only the stopped ones have.
 //   - The primary is not removed while others stay. One of those takes over first. After all have stopped,
-//     that means to start more pods than wanted, up to the last primary.
+//     that means to start more pods than wanted, up to the last primary. The request names no candidate:
+//     Patroni promotes a named one even if it lacks confirmed writes that only other replicas have. So
+//     another instance that is not wanted can take over, and hands over in its turn.
 func (r *BGClusterReconciler) nextReplicas(ctx context.Context, bgCluster *bestgresv1.BGCluster, sts *appsv1.StatefulSet) (*int32, error) {
 	pods := &corev1.PodList{}
 	if err := r.uncached().List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
@@ -122,9 +124,9 @@ func (r *BGClusterReconciler) nextReplicas(ctx context.Context, bgCluster *bestg
 		if err != nil {
 			return nil, err
 		}
-		if first := bgCluster.Name + "-0"; firstReady && behind == "" && leader.Annotations["leader"] == primary {
-			ctrl.LoggerFrom(ctx).Info("Switching over before the primary is removed", "Leader", primary, "Candidate", first)
-			if err := r.requestSwitchover(ctx, bgCluster, primary, first); err != nil {
+		if firstReady && behind == "" && leader.Annotations["leader"] == primary {
+			ctrl.LoggerFrom(ctx).Info("Switching over before the primary is removed", "Leader", primary)
+			if err := r.requestSwitchover(ctx, bgCluster, primary, ""); err != nil {
 				return nil, err
 			}
 		}

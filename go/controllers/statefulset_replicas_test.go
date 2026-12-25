@@ -33,6 +33,7 @@ func TestReplicasChangeInOrder(t *testing.T) {
 		"a replica above the primary is removed":       {instances: 1, current: 3, ready: []bool{true, true, true}, primary: "db-1", standby: "db-2", want: 2},
 		"the primary waits for one that is in sync":    {instances: 1, current: 2, ready: []bool{true, true}, primary: "db-1", want: 2},
 		"the primary hands over before it is removed":  {instances: 1, current: 2, ready: []bool{true, true}, primary: "db-1", standby: "db-0", want: 2, switchover: true},
+		"also if two are to be removed":                {instances: 1, current: 3, ready: []bool{true, true, true}, primary: "db-2", standby: "db-0,db-1", want: 3, switchover: true},
 		"not to one that is not ready":                 {instances: 1, current: 2, ready: []bool{false, true}, primary: "db-1", standby: "db-0", want: 2},
 		"started again with fewer instances":           {instances: 1, current: 0, primary: "db-2", standby: "db-1", want: 3},
 		"created again with fewer instances":           {instances: 1, current: -1, primary: "db-2", standby: "db-1", want: 3},
@@ -60,7 +61,10 @@ func TestReplicasChangeInOrder(t *testing.T) {
 			}
 			request := &corev1.ConfigMap{}
 			_ = c.Get(context.Background(), client.ObjectKey{Name: "db-failover", Namespace: testNamespace}, request)
-			if switchover := request.Annotations["member"] == "db-0" && request.Annotations["leader"] == test.primary; switchover != test.switchover {
+			if candidate, ok := request.Annotations["member"]; ok {
+				t.Errorf("the switchover names %q, which Patroni then promotes even if it is behind", candidate)
+			}
+			if switchover := test.primary != "" && request.Annotations["leader"] == test.primary; switchover != test.switchover {
 				t.Errorf("switchover = %v", request.Annotations)
 			}
 		})
