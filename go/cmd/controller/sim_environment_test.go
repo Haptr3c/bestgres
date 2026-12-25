@@ -274,9 +274,18 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 			delete(s.registered, leader.GetUID())
 		}
 	}
+	annotations := map[string]string{"value": value}
+	switch leader, replicas, _ := strings.Cut(value, ","); name {
+	case simLeaderName:
+		annotations["leader"] = value
+	case simSync:
+		annotations["leader"], annotations["sync_standby"] = leader, replicas
+	case simSystem:
+		annotations["config"] = `{"synchronous_mode":"quorum","synchronous_mode_strict":false}`
+	}
 	full := patroniPrefix(pod) + "-" + name
 	if config := find[*corev1.ConfigMap](s.server, full); config != nil {
-		config.Annotations = map[string]string{"value": value}
+		config.Annotations = annotations
 		s.server.must(s.server.update(config, false))
 		return
 	}
@@ -285,14 +294,14 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 		labels[topology.GroupLabel] = group
 	}
 	s.server.must(s.server.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: full, Namespace: pod.Namespace, Labels: labels, Annotations: map[string]string{"value": value},
+		Name: full, Namespace: pod.Namespace, Labels: labels, Annotations: annotations,
 	}}))
 }
 
 const (
 	simSystem     = "config" // holds the identity of the database
 	simLeaderName = "leader"
-	simSync       = "sync" // the leader and the replica that has all confirmed writes
+	simSync       = "sync" // the leader and the replicas that have all confirmed writes
 )
 
 // mayLead tells whether an instance has all confirmed writes, as far as Patroni knows
@@ -308,17 +317,15 @@ func (s *simulation) lead(pod *corev1.Pod) {
 	s.patroniWrite(pod, simLeaderName, pod.Name)
 }
 
-// replicate is synchronous replication. A write is confirmed when the replica in the record has it, or
-// at once if there is none.
+// replicate is synchronous replication. A write is confirmed when the replicas in the record have it, or
+// at once if there are none.
 func (s *simulation) replicate(leader *corev1.Pod) bool {
 	volume, record := s.volume(leader), leader.Name
 	for _, pod := range all[*corev1.Pod](s.server) {
 		if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && pod.DeletionTimestamp == nil && podIsReady(pod) &&
 			s.runs(pod) && s.volume(pod).system == volume.system {
 			s.volume(pod).writes = volume.writes // before it gets into the record
-			if record == leader.Name {
-				record += "," + pod.Name
-			}
+			record += "," + pod.Name
 		}
 	}
 	if s.patroniRead(leader, simSync) != record {
@@ -377,7 +384,7 @@ func (s *simulation) switchover(leader *corev1.Pod) bool {
 	if request.Annotations["leader"] == leader.Name {
 		for _, pod := range all[*corev1.Pod](s.server) {
 			if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && podIsReady(pod) && pod.DeletionTimestamp == nil &&
-				s.runs(pod) && s.mayLead(pod) && s.volume(pod).system == s.volume(leader).system {
+				s.runs(pod) && s.mayLead(pod) && (request.Annotations["member"] == "" || request.Annotations["member"] == pod.Name) && s.volume(pod).system == s.volume(leader).system {
 				s.log("switchover from %s to %s", leader.Name, pod.Name)
 				s.lead(pod)
 				break

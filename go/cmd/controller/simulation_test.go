@@ -124,9 +124,7 @@ func (s *simulation) fail(format string, args ...any) {
 // with the bug. SIM_STRICT=1 ignores the list.
 var knownProblems = []struct {
 	name, pattern string
-}{
-	{"removing instances can remove the only ones with all writes", "only .* had all writes and there are fewer instances now"},
-}
+}{}
 
 func knownProblem(problem string) string {
 	if os.Getenv("SIM_STRICT") != "" {
