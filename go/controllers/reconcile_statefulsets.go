@@ -160,10 +160,11 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 }
 
 // createPodSecurityContext runs the pod as the postgres user of the Bestgres image, unless the
-// image has to start as root.
+// image has to start as root. Such an image keeps its own user: with runAsUser on the pod, Kubernetes
+// would make the service account token unreadable for processes that drop root later, like Patroni in Spilo.
 func createPodSecurityContext(bgCluster *bestgresv1.BGCluster) *corev1.PodSecurityContext {
 	if bgCluster.Spec.Image.RunAsRoot {
-		return &corev1.PodSecurityContext{RunAsUser: ptr.To[int64](0)}
+		return nil
 	}
 	return &corev1.PodSecurityContext{
 		RunAsNonRoot:        ptr.To(true),
@@ -201,6 +202,11 @@ func createScratchVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
 }
 
 func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluster) corev1.Container {
+	securityContext := createContainerSecurityContext(bgCluster)
+	if bgCluster.Spec.Image.RunAsRoot {
+		// The operator image is unprivileged, but has to write to a volume that belongs to root
+		securityContext = &corev1.SecurityContext{RunAsUser: ptr.To[int64](0)}
+	}
 	return corev1.Container{
 		Name:            bgCluster.Name + "-init",
 		Image:           getOperatorImage(),
@@ -208,7 +214,7 @@ func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluste
 		// Ports:           []corev1.ContainerPort{{ContainerPort: 8008, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "controller", MountPath: "/app"}},
 		Env:             []corev1.EnvVar{{Name: "MODE", Value: "init"}},
-		SecurityContext: createContainerSecurityContext(bgCluster),
+		SecurityContext: securityContext,
 	}
 }
 

@@ -43,6 +43,9 @@ jobs:
         run: |
           set -o pipefail
           images/postgres/scan.sh bestgres/postgres:ci scan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: List findings
+        if: always()
+        run: cat scan/trivy.txt scan/grype.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
