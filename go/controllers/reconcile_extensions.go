@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"path"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/extensions"
@@ -13,30 +12,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// extensionVolumes mounts the extension images. Kubernetes pulls them like container images.
 func extensionVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
-	volumes := []corev1.Volume{}
-	for _, extension := range bgCluster.Spec.Extensions {
-		volumes = append(volumes, corev1.Volume{
-			Name: extensions.VolumeName(extension.Name),
-			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
-				Reference:  extension.Image,
-				PullPolicy: extension.ImagePullPolicy,
-			}},
-		})
-	}
+	volumes, _ := extensions.Mounts(bgCluster.Spec.Extensions, extensions.MountDir)
 	return volumes
 }
 
 func extensionVolumeMounts(bgCluster *bestgresv1.BGCluster) []corev1.VolumeMount {
-	mounts := []corev1.VolumeMount{}
-	for _, extension := range bgCluster.Spec.Extensions {
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      extensions.VolumeName(extension.Name),
-			MountPath: path.Join(extensions.MountDir, extension.Name),
-			ReadOnly:  true,
-		})
-	}
+	_, mounts := extensions.Mounts(bgCluster.Spec.Extensions, extensions.MountDir)
 	return mounts
 }
 

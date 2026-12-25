@@ -48,7 +48,7 @@ func (d *fakeDatabase) query(_ context.Context, database, sql string) (string, e
 func extensionPod(name, image string, waiting *corev1.ContainerStateWaiting) *corev1.Pod {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test", Labels: map[string]string{bgClusterNameLabel: "db"}}}
 	if image != "" {
-		pod.Spec.Volumes = []corev1.Volume{{Name: extensions.VolumeName("pgvector"),
+		pod.Spec.Volumes = []corev1.Volume{{Name: extensions.VolumeName(extensions.MountDir, "pgvector"),
 			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: image}}}}
 	}
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: waiting}}}
@@ -146,7 +146,7 @@ func TestExtensionRunner(t *testing.T) {
 func TestPullErrorBelongsToOneExtension(t *testing.T) {
 	specs := []bestgresv1.ExtensionSpec{{Name: "pgvector", Image: "pgvector:2"}, {Name: "postgis", Image: "typo:1"}}
 	pod := extensionPod("db-0", "pgvector:2", &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: `failed to pull "typo:1"`})
-	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: extensions.VolumeName("postgis"),
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: extensions.VolumeName(extensions.MountDir, "postgis"),
 		VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: "typo:1"}}})
 	if _, broken := checkPods([]corev1.Pod{*pod}, specs[0], specs); broken != "" {
 		t.Errorf("pgvector is blamed: %s", broken)

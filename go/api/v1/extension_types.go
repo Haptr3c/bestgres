@@ -11,7 +11,7 @@ import (
 type ExtensionSpec struct {
 	// Name of the mount, unique in the cluster. The image is mounted at /extensions/<name>.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-	// +kubebuilder:validation:MaxLength=50
+	// +kubebuilder:validation:MaxLength=40
 	Name string `json:"name"`
 	// Image with the control and SQL files in /share/extension and the libraries in /lib. It has to be
 	// built for the PostgreSQL major version, Linux distribution and architecture of the database image.

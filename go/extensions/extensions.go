@@ -21,8 +21,6 @@ const (
 	// EnvVar tells the controller in the pod which images are mounted. It is part of the pod, and not
 	// of a ConfigMap, because the settings of a pod must match its own volumes during a rolling update.
 	EnvVar = "BESTGRES_EXTENSIONS"
-
-	volumePrefix = "extension-"
 )
 
 // Mounted is an extension image of a pod, as passed in EnvVar
@@ -31,8 +29,29 @@ type Mounted struct {
 	Preload []string `json:"preload,omitempty"`
 }
 
-// VolumeName returns the name of the pod volume of an extension
-func VolumeName(extension string) string { return volumePrefix + extension }
+// Mounts returns the volumes and mounts that put the images below root, which is MountDir for a
+// database. Another root makes it possible to mount a second set in the same pod. Kubernetes pulls
+// the images like those of containers.
+func Mounts(specs []bestgresv1.ExtensionSpec, root string) ([]corev1.Volume, []corev1.VolumeMount) {
+	volumes, mounts := []corev1.Volume{}, []corev1.VolumeMount{}
+	for _, spec := range specs {
+		path := filepath.Join(root, spec.Name)
+		volumes = append(volumes, corev1.Volume{
+			Name: VolumeName(root, spec.Name),
+			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{
+				Reference:  spec.Image,
+				PullPolicy: spec.ImagePullPolicy,
+			}},
+		})
+		mounts = append(mounts, corev1.VolumeMount{Name: VolumeName(root, spec.Name), MountPath: path, ReadOnly: true})
+	}
+	return volumes, mounts
+}
+
+// VolumeName returns the name of the pod volume of an extension that is mounted below root
+func VolumeName(root, extension string) string {
+	return strings.ReplaceAll(strings.Trim(root, "/"), "/", "-") + "-" + extension
+}
 
 // Env returns the value of EnvVar
 func Env(specs []bestgresv1.ExtensionSpec) (string, error) {
@@ -47,7 +66,7 @@ func Env(specs []bestgresv1.ExtensionSpec) (string, error) {
 // HasImage tells whether a pod mounts the image that the spec asks for
 func HasImage(pod *corev1.Pod, spec bestgresv1.ExtensionSpec) bool {
 	for _, volume := range pod.Spec.Volumes {
-		if volume.Name == VolumeName(spec.Name) {
+		if volume.Name == VolumeName(MountDir, spec.Name) {
 			return volume.Image != nil && volume.Image.Reference == spec.Image
 		}
 	}

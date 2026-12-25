@@ -215,7 +215,7 @@ spec:
                         name:
                           description: Name of the mount, unique in the cluster. The
                             image is mounted at /extensions/<name>.
-                          maxLength: 50
+                          maxLength: 40
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         sharedPreloadLibraries:
@@ -433,7 +433,7 @@ spec:
                     name:
                       description: Name of the mount, unique in the cluster. The image
                         is mounted at /extensions/<name>.
-                      maxLength: 50
+                      maxLength: 40
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     sharedPreloadLibraries:
@@ -847,7 +847,7 @@ spec:
                         name:
                           description: Name of the mount, unique in the cluster. The
                             image is mounted at /extensions/<name>.
-                          maxLength: 50
+                          maxLength: 40
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         sharedPreloadLibraries:
