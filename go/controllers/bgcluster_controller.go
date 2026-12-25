@@ -47,6 +47,13 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         return ctrl.Result{}, nil
     }
 
+	if ready, err := r.cleanUpPredecessor(ctx, bgCluster); err != nil {
+		return ctrl.Result{}, err
+	} else if !ready {
+		log.Info("Waiting for the pods of a deleted BGCluster with the same name", "BGCluster.Name", bgCluster.Name)
+		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
+	}
+
     // Create or update resources
     if err := r.reconcileHeadlessService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err

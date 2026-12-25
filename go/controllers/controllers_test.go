@@ -350,3 +350,40 @@ func TestShardedOperationCombinesChildren(t *testing.T) {
 		}
 	}
 }
+
+func TestNewClusterIgnoresStateOfItsPredecessor(t *testing.T) {
+	ctx := context.Background()
+	cluster := newCluster("db", 1)
+	oldPod := newPod(cluster, "db-0", "master", time.Now(), true)
+	oldPod.Finalizers = []string{"test/still-stopping"}
+	configMap := func(name, scope string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: map[string]string{"cluster-name": scope}}}
+	}
+	c, scheme := newFakeClient(t, cluster, oldPod, configMap("db-leader", "db"), configMap("db-config", "something-else"))
+	if err := c.Delete(ctx, oldPod); err != nil {
+		t.Fatal(err)
+	}
+	r := &BGClusterReconciler{Client: c, Scheme: scheme}
+
+	if result, err := r.Reconcile(ctx, request("db")); err != nil || result.RequeueAfter == 0 {
+		t.Errorf("did not wait for the old pod: %+v, %v", result, err)
+	}
+	if exists(t, c, "db", &appsv1.StatefulSet{}) {
+		t.Fatal("started next to the old pod")
+	}
+
+	stopping := get(t, c, "db-0", &corev1.Pod{})
+	stopping.Finalizers = nil
+	if err := c.Update(ctx, stopping); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := r.cleanUpPredecessor(ctx, cluster); err != nil || !ready {
+		t.Fatalf("got %v, %v", ready, err)
+	}
+	if exists(t, c, "db-leader", &corev1.ConfigMap{}) {
+		t.Error("the old leader is still recorded")
+	}
+	if !exists(t, c, "db-config", &corev1.ConfigMap{}) {
+		t.Error("deleted a ConfigMap that is not from Patroni")
+	}
+}

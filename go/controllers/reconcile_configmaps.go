@@ -9,12 +9,14 @@ import (
 	"bestgres/topology"
 
 	"gopkg.in/yaml.v2"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
@@ -27,12 +29,7 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
 	// name would find the identity of the old one and refuse to start.
-	configMapNames := []string{}
-	for _, suffix := range []string{"-config", "-leader", "-sync", "-failover"} {
-		configMapNames = append(configMapNames, patroniObjectPrefix(bgCluster)+suffix)
-	}
-
-	for _, cmName := range configMapNames {
+	for _, cmName := range patroniConfigMapNames(bgCluster) {
 		if err := wait.ExponentialBackoff(wait.Backoff{
 			Duration: time.Second,
 			Factor:   2,
@@ -81,6 +78,58 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	}
 
 	return nil
+}
+
+func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
+	names := []string{}
+	for _, suffix := range []string{"-config", "-leader", "-sync", "-failover"} {
+		names = append(names, patroniObjectPrefix(bgCluster)+suffix)
+	}
+	return names
+}
+
+// cleanUpPredecessor removes what a deleted BGCluster of the same name left behind, before the
+// first pod starts. Patroni keeps running for a moment after its ConfigMaps are deleted and then
+// creates them again without an owner. A new Patroni that finds itself listed as the leader there,
+// but has no data, waits forever. It returns false while pods of the old BGCluster are stopping.
+func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster *bestgresv1.BGCluster) (bool, error) {
+	err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
+	if !errors.IsNotFound(err) {
+		return err == nil, err
+	}
+
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if pods.Items[i].DeletionTimestamp != nil {
+			return false, nil
+		}
+	}
+	if len(pods.Items) > 0 {
+		// Only the StatefulSet was deleted. The new one takes over its pods, which still need the ConfigMaps.
+		return true, nil
+	}
+
+	for _, name := range patroniConfigMapNames(bgCluster) {
+		cm := &corev1.ConfigMap{}
+		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: bgCluster.Namespace}, cm); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return false, err
+		}
+		// Patroni labels its ConfigMaps, so this leaves those of others alone
+		if metav1.IsControlledBy(cm, bgCluster) || cm.Labels["cluster-name"] != patroniScope(bgCluster) {
+			continue
+		}
+		ctrl.LoggerFrom(ctx).Info("Deleting ConfigMap of a deleted BGCluster with the same name", "ConfigMap", name)
+		if err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID}); client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
