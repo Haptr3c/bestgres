@@ -3,7 +3,12 @@
 // everything it knows about Citus comes from this report.
 package topology
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/types"
+)
 
 const (
 	// ReportAnnotation holds the JSON encoded Report on the pod of the coordinator primary
@@ -13,6 +18,8 @@ const (
 	RebalanceRequestAnnotation = "bgshardedcluster.bestgres.io/rebalance-request"
 	// DatabaseAnnotation on a member BGCluster names the database Citus runs in
 	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
+	// ClusterGenerationAnnotation on a StatefulSet is the generation of the BGCluster it was made from
+	ClusterGenerationAnnotation = "bgcluster.bestgres.io/generation"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart
 	GroupLabel = "citus-group"
 
@@ -70,17 +77,25 @@ const (
 	RequestFailed   = "failed"
 )
 
+// StoppedWorker is a worker that cannot get pods until its BGCluster changes. That a worker has no
+// pods is not enough, because an evicted pod comes back and registers itself in Citus again.
+type StoppedWorker struct {
+	Group int `json:"group"`
+	// UID and Generation of the BGCluster that was found stopped
+	UID        types.UID `json:"uid"`
+	Generation int64     `json:"generation"`
+}
+
 // Report is the state of Citus as seen by the coordinator primary
 type Report struct {
 	// Generation of the BGShardedCluster this report was made for
 	Generation int64 `json:"generation"`
 	// Groups registered in Citus, without the coordinator
 	Groups []Group `json:"groups"`
-	// RunningGroups are the worker groups that had pods just before Groups was read. A group in
-	// neither list is gone for good: without pods, Patroni cannot register it again.
-	RunningGroups []int      `json:"runningGroups"`
-	Rebalance     *Rebalance `json:"rebalance,omitempty"`
-	Request       *Request   `json:"request,omitempty"`
+	// Stopped are the workers that were scaled to 0 and had no pods just before Groups was read
+	Stopped   []StoppedWorker `json:"stopped,omitempty"`
+	Rebalance *Rebalance      `json:"rebalance,omitempty"`
+	Request   *Request        `json:"request,omitempty"`
 	// Error is the last action that failed, if it has not succeeded since
 	Error string `json:"error,omitempty"`
 }
@@ -95,12 +110,8 @@ func (r *Report) Find(group int) *Group {
 	return nil
 }
 
-// IsGone tells whether the group is neither registered in Citus nor able to register again
-func (r *Report) IsGone(group int) bool {
-	for _, running := range r.RunningGroups {
-		if running == group {
-			return false
-		}
-	}
-	return r.Find(group) == nil
+// IsGone tells whether the worker is neither registered in Citus nor able to register again. That
+// holds as long as the BGCluster has the UID and generation that were checked.
+func (r *Report) IsGone(worker StoppedWorker) bool {
+	return r.Find(worker.Group) == nil && slices.Contains(r.Stopped, worker)
 }
