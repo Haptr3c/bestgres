@@ -16,6 +16,8 @@ type BGDbOpsReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
+	// APIReader reads from the API server, for the few decisions that a stale cache must not make
+	APIReader client.Reader
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"

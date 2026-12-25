@@ -113,8 +113,14 @@ func (r *BGDbOpsReconciler) setStatus(ctx context.Context, bgDbOps *bestgresv1.B
 // reconcileRestart restarts the pods of a BGCluster one at a time, replicas before the primary.
 // It only moves on when every pod it already restarted is ready again.
 func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1.BGCluster) (ctrl.Result, error) {
+	// The cache can still show a pod as ready that was just deleted. Going by it could stop the primary
+	// while a replica is down, and that replica could then take over without the last commits.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
 	podList := &corev1.PodList{}
-	if err := r.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+	if err := reader.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -133,7 +139,7 @@ func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestg
 		return ctrl.Result{}, err
 	}
 	log.FromContext(ctx).Info("Restarting pod", "Pod.Name", next.Name)
-	// The precondition stops a stale cache from deleting the replacement pod
+	// The precondition keeps this from deleting the replacement pod
 	err := r.Delete(ctx, next, client.Preconditions{UID: &next.UID})
 	return ctrl.Result{RequeueAfter: restartPollInterval}, client.IgnoreNotFound(err)
 }
