@@ -68,6 +68,22 @@ jobs:
           kubectl get bgclusters,bgshardedclusters,bgdbops,bgshardeddbops -o yaml | grep -v password || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=120 || true; kubectl logs "$pod" --previous --tail=60 || true; done
+          # Why shards do not move: the tasks of the last rebalance, and what the servers are busy with
+          for pod in $(kubectl get pods -l application=spilo,bgcluster.bestgres.io/part-of=sh -o name); do
+            echo "--- $pod"
+            kubectl exec client -- env PGPASSWORD="$(kubectl get secret sh-credentials -o 'jsonpath={.data.superuser-password}' | base64 -d)" PGCONNECT_TIMEOUT=5 \
+              psql -h "$(kubectl get "$pod" -o 'jsonpath={.status.podIP}')" -U postgres -d postgres -w -x \
+              -c "SELECT * FROM pg_dist_background_task WHERE status <> 'done'" \
+              -c "SELECT * FROM pg_dist_node" \
+              -c "SELECT * FROM pg_prepared_xacts" \
+              -c "SELECT * FROM pg_stat_replication" \
+              -c "SELECT * FROM pg_replication_slots" \
+              -c "SELECT * FROM pg_stat_subscription" \
+              -c "SELECT locktype, relation::regclass, mode, granted, pid FROM pg_locks WHERE NOT granted" \
+              -c "SELECT name, setting FROM pg_settings WHERE name ~ '^synchron|^wal_|^max_(wal|repl|logical|sync)'" \
+              -c "SELECT pg_current_wal_lsn(), pg_current_wal_insert_lsn(), pg_current_wal_flush_lsn()" \
+              -c "SELECT pid, backend_type, application_name, client_addr, state, wait_event_type, wait_event, now() - query_start AS age, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid()" || true
+          done
 
   e2e-features:
     strategy:

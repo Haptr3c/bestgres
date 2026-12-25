@@ -27,3 +27,26 @@ func TestPasswordMatches(t *testing.T) {
 		t.Errorf("connection value %s, want %s", got, want)
 	}
 }
+
+func TestPasswordsAreCheckedEachTimeAnInstanceBecomesPrimary(t *testing.T) {
+	calls, succeeds := 0, true
+	ensure := func() bool { calls++; return succeeds }
+	done := false
+	for i, step := range []struct {
+		primary, succeeds bool
+		calls             int
+	}{
+		{false, true, 0}, // starts as a replica
+		{true, false, 1}, // takes the lead, and loses it before the passwords are right
+		{true, true, 2},  // tries again
+		{true, true, 2},  // once is enough
+		{false, true, 2},
+		{true, true, 3}, // after another failover
+	} {
+		succeeds = step.succeeds
+		done = checkPasswords(step.primary, done, ensure)
+		if calls != step.calls {
+			t.Errorf("step %d: %d checks, want %d", i, calls, step.calls)
+		}
+	}
+}
