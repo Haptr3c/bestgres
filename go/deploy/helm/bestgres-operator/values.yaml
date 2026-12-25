@@ -1,13 +1,26 @@
-replicaCount: 1
-
 image:
-  repository: docker.io/bestgres/operator
+  repository: ghcr.io/haptr3c/bestgres/operator
+  # Defaults to the version of the chart
+  tag: ""
   pullPolicy: IfNotPresent
 
-resources: {}
+# Image of every cluster that does not set spec.image.tag. Changing it restarts those clusters.
+databaseImage: ghcr.io/haptr3c/bestgres/postgres:18
+
+# Secrets for a private registry, for example [{name: my-registry}]. Also used for database pods.
+imagePullSecrets: []
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Added to every object that has labels
+labels: {}
 
 metrics:
   # Extra labels for the resources below, for a Prometheus that selects them by label

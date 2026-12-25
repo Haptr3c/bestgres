@@ -1,5 +1,4 @@
-ARG BUILDPLATFORM
-# Build the manager binary
+# The compiler runs on the platform of the builder and cross-compiles, so no emulation is needed
 FROM --platform=${BUILDPLATFORM} golang:1.27 AS builder
 
 WORKDIR /app
@@ -14,7 +13,7 @@ COPY . .
 ARG TARGETARCH
 ARG TARGETOS
 # Build
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o operator ./cmd
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o operator ./cmd
 
 # Use a minimal image
 FROM scratch
