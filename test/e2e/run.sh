@@ -136,6 +136,26 @@ YAML
   wait_for 300 Completed field bgdbops $op-ha '{.status.status}'
 done
 
+step "All pods stop while only the second one has the last write"
+leader() { field configmap ha-leader '{.metadata.annotations.leader}'; }
+in_sync() { field configmap ha-sync '{.metadata.annotations.sync_standby}'; }
+if [[ "$(leader)" == ha-0 ]]; then
+  wait_for 120 ha-1 in_sync
+  kubectl annotate --overwrite bgcluster ha bestgres.io/restarted-at="$(date -u +%FT%TZ)" # ends with a switchover
+  wait_for 300 ha-1 leader
+fi
+wait_for 180 ha-0 in_sync
+kubectl delete pod ha-0
+for _ in $(seq 60); do # it is back in sync soon, so look more often than wait_for
+  [[ -z "$(in_sync)" ]] && break
+  sleep 0.5
+done
+[[ -z "$(in_sync)" ]] || fail "ha-0 never got out of sync"
+sql ha "$HA_PASSWORD" "INSERT INTO t VALUES (22)"
+kubectl delete pod ha-0 ha-1
+wait_for 180 22 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
+
 step "A cluster that is created again on its old volumes gets the passwords of the new Secret"
 # again <kind> <name> <secret>: deletes the resource and creates it with the same spec
 again() {
@@ -149,8 +169,8 @@ again() {
 }
 again bgcluster ha ha
 HA_PASSWORD="$(password ha)"
-wait_for 420 21 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
-wait_for 300 21 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 420 22 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 22 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
 wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
 kubectl delete bgcluster ha --wait=false
 

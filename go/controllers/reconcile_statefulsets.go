@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -43,6 +44,9 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 	err = r.Get(ctx, types.NamespacedName{Name: sts.Name, Namespace: sts.Namespace}, foundSts)
 	if err != nil {
 		if errors.IsNotFound(err) {
+			if sts.Spec.Replicas, err = r.nextReplicas(ctx, bgCluster, nil); err != nil {
+				return err
+			}
 			return r.createStatefulSet(ctx, sts)
 		}
 		log.Error(err, "Failed to get StatefulSet")
@@ -55,12 +59,108 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 		return nil
 	}
 
+	if sts.Spec.Replicas, err = r.nextReplicas(ctx, bgCluster, foundSts); err != nil {
+		return err
+	}
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
 		return err
 	}
 
 	// Check if all pods are initialized and update BGCluster annotation
 	return r.reconcileBGClusterInitialization(ctx, bgCluster, foundSts)
+}
+
+// nextReplicas is the number of pods on the way to the wanted one. The StatefulSet itself starts and stops
+// all pods at once, because after all have stopped, the first one can depend on another one: only an
+// instance with all confirmed writes may become the primary. Two things still need an order:
+//
+//   - Pods stop one after the other, the last one first. Otherwise the remaining ones could lack writes
+//     that only the stopped ones have.
+//   - The primary is not removed while others stay. One of those takes over first. After all have stopped,
+//     that means to start more pods than wanted, up to the last primary. The request names no candidate:
+//     Patroni promotes a named one even if it lacks confirmed writes that only other replicas have. So
+//     another instance that is not wanted can take over, and hands over in its turn.
+func (r *BGClusterReconciler) nextReplicas(ctx context.Context, bgCluster *bestgresv1.BGCluster, sts *appsv1.StatefulSet) (*int32, error) {
+	pods := &corev1.PodList{}
+	if err := r.uncached().List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+		return nil, err
+	}
+	existing, firstReady := int32(0), false // existing is one more than the highest number of a pod
+	for i := range pods.Items {
+		count := podCount(bgCluster, pods.Items[i].Name)
+		existing = max(existing, count)
+		firstReady = firstReady || count == 1 && isPodReady(&pods.Items[i])
+	}
+	wanted, current := wantedInstances(bgCluster), int32(0)
+	if sts != nil {
+		current = ptr.Deref(sts.Spec.Replicas, 1)
+	}
+	if wanted == 0 {
+		if sts == nil {
+			current = existing // It was replaced and left its pods
+		}
+		if existing > current {
+			return ptr.To(current), nil
+		}
+		return ptr.To(max(0, current-1)), nil
+	}
+
+	primary, err := r.lastPrimary(ctx, bgCluster)
+	if err != nil {
+		return nil, err
+	}
+	needed := max(wanted, podCount(bgCluster, primary))
+	if sts == nil {
+		return ptr.To(max(needed, existing)), nil
+	}
+	switch {
+	case current <= needed && needed > wanted:
+		// The highest pod is the primary, or was it when all stopped
+		behind, err := r.memberNotInSync(ctx, bgCluster, primary)
+		if err != nil {
+			return nil, err
+		}
+		leader, err := r.patroniObject(ctx, bgCluster, "-leader")
+		if err != nil {
+			return nil, err
+		}
+		if firstReady && behind == "" && leader.Annotations["leader"] == primary {
+			ctrl.LoggerFrom(ctx).Info("Switching over before the primary is removed", "Leader", primary)
+			if err := r.requestSwitchover(ctx, bgCluster, primary, ""); err != nil {
+				return nil, err
+			}
+		}
+		return ptr.To(needed), nil
+	case current <= needed:
+		return ptr.To(needed), nil
+	case existing > current:
+		return ptr.To(current), nil // The last one is still stopping
+	}
+	return ptr.To(current - 1), nil
+}
+
+// podCount is how many pods the StatefulSet needs to have the one with this name, or 0 for other names
+func podCount(bgCluster *bestgresv1.BGCluster, name string) int32 {
+	number, err := strconv.ParseInt(strings.TrimPrefix(name, bgCluster.Name+"-"), 10, 32)
+	if err != nil || number < 0 || !strings.HasPrefix(name, bgCluster.Name+"-") {
+		return 0
+	}
+	return int32(number) + 1
+}
+
+// lastPrimary is the instance that surely has all confirmed writes. Patroni keeps it in the state of the
+// synchronous replication, also after all instances have stopped. Without that it is the current primary.
+func (r *BGClusterReconciler) lastPrimary(ctx context.Context, bgCluster *bestgresv1.BGCluster) (string, error) {
+	for _, suffix := range []string{"-sync", "-leader"} {
+		state, err := r.patroniObject(ctx, bgCluster, suffix)
+		if err != nil {
+			return "", err
+		}
+		if name := state.Annotations["leader"]; name != "" {
+			return name, nil
+		}
+	}
+	return "", nil
 }
 
 // reconcileBGClusterInitialization reconciles the initialization state of a BGCluster
@@ -78,7 +178,7 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 		return fmt.Errorf("failed to list pods: %w", err)
 	}
 
-	desiredReplicas := int(*sts.Spec.Replicas)
+	desiredReplicas := int(wantedInstances(bgCluster))
 	initializedPods := 0
 
 	for _, pod := range podList.Items {
@@ -110,7 +210,6 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster, image string) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
-	replicas := wantedInstances(bgCluster)
 	template := r.createPodTemplateSpec(bgCluster, image)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated
@@ -131,8 +230,11 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 			MinReadySeconds: 10,
 			// See reconcileRollout
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
-			Replicas:    &replicas,
-			ServiceName: bgCluster.Name,
+			// Start all pods at once. When they were all stopped, only the last primary may be allowed to take
+			// the lead, and the pods before it do not become ready until it does.
+			PodManagementPolicy: appsv1.ParallelPodManagement,
+			// nextReplicas sets the number of replicas
+			ServiceName:         bgCluster.Name,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
@@ -377,5 +479,6 @@ func (r *BGClusterReconciler) updateStatefulSet(ctx context.Context, sts, foundS
 	sts.Spec.Selector = foundSts.Spec.Selector
 	// Also immutable, see reconcileVolumes
 	sts.Spec.VolumeClaimTemplates = foundSts.Spec.VolumeClaimTemplates
+	sts.Spec.PodManagementPolicy = foundSts.Spec.PodManagementPolicy
 	return r.Update(ctx, sts)
 }

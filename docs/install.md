@@ -30,7 +30,7 @@ helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-op
 Helm does not update CRDs, so apply them first:
 
 ```bash
-version=0.1.0
+version=0.2.0
 kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/bestgres/releases/download/v$version/crds.yaml
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres --version $version
 ```
@@ -56,7 +56,7 @@ Releases carry a signed statement that ties the operator image and the chart to 
 that built them:
 
 ```bash
-gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.1.0 --repo Haptr3c/bestgres
+gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.2.0 --repo Haptr3c/bestgres
 ```
 
 ## Other database images

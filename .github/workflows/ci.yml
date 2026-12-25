@@ -200,6 +200,22 @@ jobs:
         if: failure()
         run: test/e2e/diagnostics.sh bestgres
 
+  # From the published version, with its published images, to this one
+  e2e-operator-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          operator=ghcr.io/haptr3c/bestgres/operator:$(sed -n 's/^version: //p' go/deploy/helm/bestgres-operator/Chart.yaml)
+          docker build --provenance=false -t "$operator" go
+          kind create cluster --wait 120s
+          kind load docker-image "$operator"
+      - run: test/e2e/operator-upgrade.sh
+      - name: Diagnostics
+        if: failure()
+        run: test/e2e/diagnostics.sh default
+
   e2e-extensions:
     runs-on: ubuntu-latest
     timeout-minutes: 45

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/cmd/operator"
@@ -50,6 +51,7 @@ type simProcess struct {
 	dead     chan struct{}
 	cancel   context.CancelFunc
 	caches   map[string]*simInformer // only the operator has these
+	handler  chan struct{}           // held while an event handler runs
 }
 
 func (p *simProcess) isDead() bool {
@@ -360,7 +362,7 @@ func (s *simulation) startOperator() {
 	s.operatorStarts++
 	process := &simProcess{
 		sim: s, name: fmt.Sprintf("operator-%d", s.operatorStarts), operator: true,
-		dead: make(chan struct{}), cancel: cancel, caches: map[string]*simInformer{},
+		dead: make(chan struct{}), cancel: cancel, caches: map[string]*simInformer{}, handler: make(chan struct{}, 1),
 	}
 	s.operators = append(s.operators, process)
 	s.log("start %s", process.name)
@@ -397,6 +399,8 @@ func (s *simulation) startOperator() {
 }
 
 // notify runs event handlers in order. They can make requests, so this does not wait for them.
+// Handlers run one at a time with a pause after each one. It ends when everything else is idle.
+// Without it, two events for the same object would lead to one or two reconciles by coincidence.
 func (s *simulation) notify(process *simProcess, informer *simInformer, notifications []func()) {
 	if len(notifications) == 0 {
 		return
@@ -413,7 +417,10 @@ func (s *simulation) notify(process *simProcess, informer *simInformer, notifica
 			if process.isDead() {
 				return
 			}
+			process.handler <- struct{}{}
 			notification()
+			time.Sleep(time.Nanosecond)
+			<-process.handler
 		}
 	})
 	s.wait()
