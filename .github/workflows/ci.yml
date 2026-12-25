@@ -109,4 +109,4 @@ jobs:
           kubectl get pods,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o wide || true
           kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
-          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+          for pod in $(kubectl get pods -l application=spilo -o name) $(kubectl get pods -l bgcluster.bestgres.io/pooler -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
