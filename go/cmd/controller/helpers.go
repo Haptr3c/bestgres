@@ -51,11 +51,11 @@ func checkAnnotation(bgCluster *bestgresv1.BGCluster, annotation string) string 
 	return bgCluster.Annotations[annotation]
 }
 
-// updateAnnotation sets an annotation of a pod. It patches only that annotation, because Patroni
+// updateAnnotations sets annotations of a pod. It patches only these annotations, because Patroni
 // keeps changing others on the same pod, and a full update would fail when both happen at once.
-func updateAnnotation(c client.Client, podName, namespace, key, value string) error {
-	log.Printf("Updating annotation %s with value, %s", key, value)
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{key: value}}})
+func updateAnnotations(c client.Client, podName, namespace string, annotations map[string]string) error {
+	log.Printf("Updating annotations: %v", annotations)
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": annotations}})
 	if err != nil {
 		return err
 	}
@@ -146,10 +146,10 @@ func runPsqlCommand(database, sqlCommand string, maxRetries int, retryInterval t
 		}
 
 		// If it's not a retryable error, return immediately
-		return fmt.Errorf("SQL error: %s", stderr.String())
+		return fmt.Errorf("SQL error: %s", errorLine(stderr.String()))
 	}
 
-	return fmt.Errorf("failed to execute psql command after %d attempts: %s", maxRetries, stderr.String())
+	return fmt.Errorf("failed to execute psql command after %d attempts: %s", maxRetries, errorLine(stderr.String()))
 }
 
 // isRetryableError checks if the error message indicates a retryable error

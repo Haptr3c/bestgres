@@ -130,8 +130,6 @@ var knownProblems = []struct {
 		pattern: `BGDbOps \S+ is "Failed": the BGCluster was deleted`},
 	{name: "a restart of a sharded cluster does not notice that a worker was removed",
 		pattern: `BGShardedDbOps restart-\S+ is "In Progress"`},
-	{name: "status.nodes can keep the name of a deleted pod",
-		pattern: `the status of \S+ has the pods`},
 }
 
 func knownProblem(problem string) string {
