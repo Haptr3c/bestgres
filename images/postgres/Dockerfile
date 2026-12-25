@@ -26,7 +26,7 @@ RUN apt-get update \
  && apt-get dist-upgrade -y \
  && apt-get install -y --no-install-recommends \
       bison ca-certificates flex gcc libbz2-dev libc6-dev libicu-dev liblz4-dev \
-      libreadline-dev libssl-dev libxml2-dev libzstd-dev make meson perl \
+      libreadline-dev libssl-dev libxml2-dev libzstd-dev make meson patch perl \
       pkgconf python3-dev python3-venv python3-yaml uuid-dev zlib1g-dev
 
 ENV PG_MAJOR=18
@@ -58,7 +58,9 @@ ARG CITUS_VERSION
 ADD --checksum=94c54d66c241023b4233bf4572cac6f2ed88c229 https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
 # A git checkout sets file times in no particular order. If configure ends up
 # older than configure.ac, make tries to regenerate it with autoconf.
+COPY patches/ /src/patches/
 RUN cd /src/citus \
+ && patch -p1 --fuzz=0 < /src/patches/citus-stop-without-node.patch \
  && touch configure \
  && ./configure --without-libcurl \
  && make -s -j"$(nproc)" extension \
