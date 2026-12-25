@@ -45,6 +45,13 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 		return r.deleteOwned(ctx, bgCluster, service, deployment, secret)
 	}
 
+	image := bgCluster.Spec.Pooler.Image
+	if image == "" {
+		var err error
+		if image, err = databaseImage(bgCluster); err != nil {
+			return err
+		}
+	}
 	credentials := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Name: credentialsSecretName(bgCluster), Namespace: bgCluster.Namespace}, credentials); err != nil {
 		return fmt.Errorf("reading the credentials: %w", err)
@@ -75,17 +82,13 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 			Type:          appsv1.RollingUpdateDeploymentStrategyType,
 			RollingUpdate: &appsv1.RollingUpdateDeployment{MaxUnavailable: ptr.To(intstr.FromInt32(0)), MaxSurge: ptr.To(intstr.FromInt32(1))},
 		}
-		deployment.Spec.Template = poolerPodTemplate(bgCluster, hex.EncodeToString(hash[:]))
+		deployment.Spec.Template = poolerPodTemplate(bgCluster, image, hex.EncodeToString(hash[:]))
 	})
 }
 
 // poolerPodTemplate spells out the defaults of the API server too, so that a reconciliation without
 // changes does not cause an update.
-func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, configHash string) corev1.PodTemplateSpec {
-	image := bgCluster.Spec.Pooler.Image
-	if image == "" {
-		image = bgCluster.Spec.Image.Tag
-	}
+func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string) corev1.PodTemplateSpec {
 	securityContext := &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
 		ReadOnlyRootFilesystem:   ptr.To(true),
@@ -121,9 +124,10 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, configHash string) corev
 			Annotations: map[string]string{poolerConfigAnnotation: configHash},
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyAlways,
-			DNSPolicy:     corev1.DNSClusterFirst,
-			SchedulerName: corev1.DefaultSchedulerName,
+			RestartPolicy:    corev1.RestartPolicyAlways,
+			ImagePullSecrets: imagePullSecrets(),
+			DNSPolicy:        corev1.DNSClusterFirst,
+			SchedulerName:    corev1.DefaultSchedulerName,
 			// It never talks to Kubernetes
 			AutomountServiceAccountToken:  ptr.To(false),
 			TerminationGracePeriodSeconds: ptr.To(poolerGracePeriodSeconds),

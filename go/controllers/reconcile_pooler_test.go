@@ -20,7 +20,10 @@ func poolerSpec() *bestgresv1.PoolerSpec {
 }
 
 func TestPoolerFollowsTheSpec(t *testing.T) {
+	t.Setenv("DATABASE_IMAGE", "registry/postgres:18")
+	t.Setenv("IMAGE_PULL_SECRETS", "registry")
 	cluster := newCluster("db", 1)
+	cluster.Spec.Image.Tag = ""
 	cluster.Spec.Pooler = poolerSpec()
 	c, scheme := newFakeClient(t, cluster)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
@@ -37,7 +40,7 @@ func TestPoolerFollowsTheSpec(t *testing.T) {
 	if template.Labels[bgClusterNameLabel] != "" {
 		t.Error("the pooler pods count as database instances")
 	}
-	if template.Spec.Containers[0].Image != "spilo" || *template.Spec.AutomountServiceAccountToken {
+	if template.Spec.Containers[0].Image != "registry/postgres:18" || len(template.Spec.ImagePullSecrets) != 1 || *template.Spec.AutomountServiceAccountToken {
 		t.Errorf("unexpected pod: %+v", template.Spec)
 	}
 	if service := get(t, c, "db-pooler", &corev1.Service{}); service.Spec.Selector[poolerLabel] != "db" {
