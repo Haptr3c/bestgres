@@ -237,7 +237,9 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   image:
-                    description: ImageSpec defines the Image-specific configuration
+                    default: {}
+                    description: The database image. Defaults to the one that this
+                      version of the operator was released with.
                     properties:
                       command:
                         default:
@@ -256,12 +258,13 @@ spec:
                           The Bestgres image runs as an unprivileged user with a read-only root filesystem.
                         type: boolean
                       tag:
+                        description: |-
+                          Full image reference, including the registry. Without it the cluster follows the default image
+                          of the operator, so an operator upgrade can also update the database image.
                         type: string
                       workingDir:
                         default: /home/postgres
                         type: string
-                    required:
-                    - tag
                     type: object
                   instances:
                     default: 1
@@ -378,14 +381,13 @@ spec:
                           raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
-                        description: The storage class to use for the persistent volume
+                        description: The storage class to use for the persistent volume.
+                          Defaults to the default class of the Kubernetes cluster.
                         type: string
                     required:
                     - persistentVolumeSize
-                    - storageClass
                     type: object
                 required:
-                - image
                 - instances
                 - volumeSpec
                 type: object
@@ -888,7 +890,9 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   image:
-                    description: ImageSpec defines the Image-specific configuration
+                    default: {}
+                    description: The database image. Defaults to the one that this
+                      version of the operator was released with.
                     properties:
                       command:
                         default:
@@ -907,12 +911,13 @@ spec:
                           The Bestgres image runs as an unprivileged user with a read-only root filesystem.
                         type: boolean
                       tag:
+                        description: |-
+                          Full image reference, including the registry. Without it the cluster follows the default image
+                          of the operator, so an operator upgrade can also update the database image.
                         type: string
                       workingDir:
                         default: /home/postgres
                         type: string
-                    required:
-                    - tag
                     type: object
                   instances:
                     default: 1
@@ -1029,14 +1034,13 @@ spec:
                           raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
-                        description: The storage class to use for the persistent volume
+                        description: The storage class to use for the persistent volume.
+                          Defaults to the default class of the Kubernetes cluster.
                         type: string
                     required:
                     - persistentVolumeSize
-                    - storageClass
                     type: object
                 required:
-                - image
                 - instances
                 - volumeSpec
                 type: object

@@ -166,12 +166,16 @@ func createDbJob(name string, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1
 		{Name: dbjob.ReplicaHostVariable, Value: bgCluster.Name + "-repl"},
 		{Name: "PGUSER", Value: "postgres"},
 		{Name: "PGPASSWORD", ValueFrom: password},
-	}), nil
+	})
 }
 
 // createDatabaseImageJob returns a Job that runs our own binary in the database image, which has the
 // PostgreSQL programs.
-func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retries int32, env []corev1.EnvVar) *batchv1.Job {
+func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retries int32, env []corev1.EnvVar) (*batchv1.Job, error) {
+	image, err := databaseImage(bgCluster)
+	if err != nil {
+		return nil, err
+	}
 	r := &BGClusterReconciler{}
 	mounts := []corev1.VolumeMount{{Name: "controller", MountPath: "/app"}}
 	volumes := []corev1.Volume{{Name: "controller", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
@@ -200,10 +204,11 @@ func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retrie
 					AutomountServiceAccountToken: ptr.To(false),
 					EnableServiceLinks:           ptr.To(false),
 					SecurityContext:              createPodSecurityContext(bgCluster),
+					ImagePullSecrets:             imagePullSecrets(),
 					InitContainers:               []corev1.Container{initContainer},
 					Containers: []corev1.Container{{
 						Name:            "database",
-						Image:           bgCluster.Spec.Image.Tag,
+						Image:           image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
 						Command:         []string{"/app/controller"},
 						Env:             env,
@@ -214,7 +219,7 @@ func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retrie
 				},
 			},
 		},
-	}
+	}, nil
 }
 
 // dbJobResult reads the result of the newest pod that has ended

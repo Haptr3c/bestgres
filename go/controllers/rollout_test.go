@@ -176,7 +176,7 @@ func TestRestartOperation(t *testing.T) {
 	if requested == "" {
 		t.Fatal("no restart was requested")
 	}
-	template := (&BGClusterReconciler{}).createStatefulSetObject(get(t, c, "db", &bestgresv1.BGCluster{})).Spec.Template
+	template := (&BGClusterReconciler{}).createStatefulSetObject(get(t, c, "db", &bestgresv1.BGCluster{}), "db").Spec.Template
 	if template.Annotations[restartedAtAnnotation] != requested {
 		t.Error("the pod template does not change")
 	}
