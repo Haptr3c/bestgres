@@ -61,6 +61,9 @@ func RunController() {
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
 
+	if bgCluster.Spec.Standby != nil {
+		go runStandbyLoop(c, bgCluster.Name)
+	}
 	go runBackupLoop(c, bgCluster.Name)
 
 	// The container lives as long as its main process

@@ -355,8 +355,16 @@ func unixTime(seconds int64) *metav1.Time {
 
 // stanzaInfo is the part of "pgbackrest info --output=json" used here.
 type stanzaInfo struct {
-	Name   string       `json:"name"`
-	Backup []backupInfo `json:"backup"`
+	Name    string        `json:"name"`
+	Backup  []backupInfo  `json:"backup"`
+	Archive []archiveInfo `json:"archive"`
+}
+
+// archiveInfo has the first and last WAL segment in the repository. A new entry is added when the
+// database is upgraded.
+type archiveInfo struct {
+	Min string `json:"min"`
+	Max string `json:"max"`
 }
 
 type backupInfo struct {

@@ -146,6 +146,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.standbysUsingSecret)).
 		// Pods report that they are initialized through an annotation
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(initializedChanged)).
 		Complete(r)

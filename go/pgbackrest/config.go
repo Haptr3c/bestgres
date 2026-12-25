@@ -23,6 +23,9 @@ const (
 
 	dataPath  = "/home/postgres/pgdata/pgroot/data"
 	statePath = "/home/postgres/pgdata/pgbackrest"
+	// standbyStatePath keeps WAL fetched from the source apart from the cluster's own archive. After
+	// a promotion, both can have different segments with the same name.
+	standbyStatePath = statePath + "/standby"
 
 	defaultFullBackups = 2
 )
@@ -72,7 +75,7 @@ func BackupConfig(bgCluster *bestgresv1.BGCluster, creds Credentials) (string, e
 	c.set("compress-type", "zst")
 	c.set("start-fast", "y")
 	c.set("archive-async", "y")
-	c.common()
+	c.common(statePath)
 	return c.render()
 }
 
@@ -81,8 +84,37 @@ func RestoreConfig(spec *bestgresv1.RestoreSpec, creds Credentials) (string, err
 	c := &config{}
 	c.repository(spec.Repository, spec.Repository.Path, creds, RestoreCAKey)
 	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
-	c.common()
+	c.common(statePath)
 	return c.render()
+}
+
+// StandbyConfig renders the configuration with which a standby cluster reads its source's backups
+// and WAL. It takes the place of the restore configuration, because a cluster has at most one of them.
+func StandbyConfig(spec *bestgresv1.StandbySpec, creds Credentials) (string, error) {
+	c := &config{}
+	c.repository(spec.Repository, spec.Repository.Path, creds, RestoreCAKey)
+	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
+	// Fetches WAL ahead of time, so that a slow connection does not hold up replay
+	c.set("archive-async", "y")
+	c.common(standbyStatePath)
+	conf, err := c.render()
+	// Postgres asks for the next WAL segment every few seconds, and a missing one is normal
+	return conf + "\n[global:archive-get]\nlog-level-console=warn\n", err
+}
+
+// StandbyCreateCommand restores the source's newest backup. Patroni runs it for every member of a
+// standby cluster, and sets up recovery itself.
+func StandbyCreateCommand() string {
+	return sourceCommand("--type=none restore")
+}
+
+// StandbyArchiveGetCommand is the restore_command of a standby cluster.
+func StandbyArchiveGetCommand() string {
+	return sourceCommand(`archive-get %f "%p"`)
+}
+
+func sourceCommand(command string) string {
+	return "pgbackrest --config=" + RestoreConfigPath + " --stanza=" + Stanza + " " + command
 }
 
 // citusFence are connection settings that cannot work, because the certificate does not exist
@@ -173,7 +205,7 @@ func (c *config) repository(repo bestgresv1.BackupRepository, path string, creds
 	}
 }
 
-func (c *config) common() {
+func (c *config) common(statePath string) {
 	c.set("spool-path", statePath+"/spool")
 	c.set("lock-path", statePath+"/lock")
 	c.set("log-level-console", "info")

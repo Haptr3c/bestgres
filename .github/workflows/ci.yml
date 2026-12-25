@@ -103,3 +103,39 @@ jobs:
           kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+
+  e2e-standby:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POSTGRES_IMAGE: bestgres/postgres:e2e
+      S3_IMAGE: bestgres/seaweedfs:e2e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+          docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
+          # kind cannot load a multi-platform image of which only one platform was pulled
+          echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
+      - name: Create a cluster for each region
+        run: |
+          for region in region-a region-b; do
+            kind create cluster --name "$region" --wait 120s
+            kind load docker-image --name "$region" docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$S3_IMAGE"
+            helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+            kubectl rollout status deployment/bestgres-operator --timeout=120s
+          done
+      - run: test/e2e/standby.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker unpause region-a-control-plane 2>/dev/null || true
+          for region in kind-region-a kind-region-b; do
+            echo "=== $region"
+            kubectl config use-context "$region"
+            kubectl get pods,bgclusters,bgbackups -o wide || true
+            kubectl get bgclusters,bgbackups -o yaml || true
+            kubectl logs deployment/bestgres-operator --tail=150 || true
+            for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+          done

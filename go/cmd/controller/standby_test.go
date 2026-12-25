@@ -1,0 +1,154 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	bestgresv1 "bestgres/api/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+// standbyFixture stands in for Patroni, Postgres and pgBackRest
+type standbyFixture struct {
+	*standbyRunner
+	role       string // the Patroni health check that succeeds
+	lsn        string
+	segment    int
+	newest     string // newest WAL segment in the repository
+	repository error
+	promotions int
+	clock      time.Time
+}
+
+func newStandby(t *testing.T, promote bool) *standbyFixture {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := bestgresv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cluster := &bestgresv1.BGCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "dr", Namespace: "ns"},
+		Spec:       bestgresv1.BGClusterSpec{Standby: &bestgresv1.StandbySpec{Promote: promote}},
+	}
+	f := &standbyFixture{
+		role: "/standby-leader", lsn: "0/5000000", segment: 5, newest: "000000010000000000000004",
+		clock: time.Unix(1_800_000_000, 0),
+	}
+	f.standbyRunner = &standbyRunner{
+		Client:  fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build(),
+		cluster: types.NamespacedName{Name: "dr", Namespace: "ns"},
+		pgbackrest: func(...string) (string, error) {
+			return fmt.Sprintf(`[{"name":"db","archive":[{"min":"000000010000000000000001","max":%q}]}]`, f.newest), f.repository
+		},
+		query: func(context.Context, string, string) (string, error) {
+			return fmt.Sprintf(`{"lsn":%q,"segment":%d,"segment_size":16777216,"last_transaction":1799999990}`, f.lsn, f.segment), nil
+		},
+		answersOK: func(path string) bool { return path == f.role },
+		promote:   func(context.Context) error { f.promotions++; return nil },
+		now:       func() time.Time { return f.clock },
+	}
+	return f
+}
+
+// after moves the clock, runs one step and returns the resulting status
+func (f *standbyFixture) after(t *testing.T, wait time.Duration, wantDone bool) bestgresv1.StandbyStatus {
+	t.Helper()
+	f.clock = f.clock.Add(wait)
+	done, err := f.step(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done != wantDone {
+		t.Fatalf("done is %v", done)
+	}
+	cluster := &bestgresv1.BGCluster{}
+	if err := f.Get(context.Background(), f.cluster, cluster); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.Status.Standby == nil {
+		return bestgresv1.StandbyStatus{}
+	}
+	return *cluster.Status.Standby
+}
+
+func TestStandbyReportsProgress(t *testing.T) {
+	f := newStandby(t, false)
+	status := f.after(t, 0, false)
+	if status.Phase != bestgresv1.StandbyFollowing || status.PendingSegments != 0 || status.Message != "" ||
+		status.ReplayedLSN != "0/5000000" || status.LastTransactionTime.Unix() != 1799999990 {
+		t.Errorf("unexpected status %+v", status)
+	}
+
+	f.newest = "000000020000000000000006"
+	if status = f.after(t, time.Minute, false); status.PendingSegments != 2 || status.Message != "" {
+		t.Errorf("two segments are waiting, but got %+v", status)
+	}
+	if status = f.after(t, standbyStuckAfter, false); !strings.Contains(status.Message, "cannot be applied") {
+		t.Errorf("no progress for a long time, but got %+v", status)
+	}
+	f.lsn, f.segment = "0/6000000", 6
+	if status = f.after(t, time.Minute, false); status.PendingSegments != 1 || status.Message != "" {
+		t.Errorf("it moves again, but got %+v", status)
+	}
+
+	f.repository = errors.New("no route to host")
+	if status = f.after(t, time.Minute, false); !strings.Contains(status.Message, "no route to host") {
+		t.Errorf("the repository is unreachable, but got %+v", status)
+	}
+	if f.promotions != 0 {
+		t.Error("it was promoted without being asked")
+	}
+}
+
+func TestStandbyPromotion(t *testing.T) {
+	f := newStandby(t, true)
+	// The region with the repository can be gone too
+	f.repository = errors.New("no route to host")
+	if status := f.after(t, 0, false); status.Phase != bestgresv1.StandbyPromoting || f.promotions != 1 {
+		t.Errorf("after %d promotions got %+v", f.promotions, status)
+	}
+	f.role = "/primary"
+	status := f.after(t, time.Minute, true)
+	if status.Phase != bestgresv1.StandbyPromoted || status.PromotionTime.Unix() != f.clock.Unix() || status.ReplayedLSN == "" {
+		t.Errorf("unexpected status %+v", status)
+	}
+	promoted := status.PromotionTime
+	if status = f.after(t, time.Minute, true); !status.PromotionTime.Equal(promoted) {
+		t.Error("a restart changed the promotion time")
+	}
+}
+
+func TestOnlyTheStandbyLeaderActs(t *testing.T) {
+	f := newStandby(t, true)
+	f.role = "/replica"
+	if status := f.after(t, 0, false); status.Phase != "" || f.promotions != 0 {
+		t.Errorf("a replica acted: %+v", status)
+	}
+}
+
+func TestSegmentNumber(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		size int64
+		want int64
+	}{
+		{"000000010000000000000004", 16 << 20, 4},
+		{"0000000A0000000200000003", 16 << 20, 2*256 + 3},
+		{"000000010000000100000001", 1 << 30, 5},
+	} {
+		if got, err := segmentNumber(c.name, c.size); err != nil || got != c.want {
+			t.Errorf("%s: got %d, %v", c.name, got, err)
+		}
+	}
+	if _, err := segmentNumber("00000002.history", 16<<20); err == nil {
+		t.Error("a history file was accepted")
+	}
+}

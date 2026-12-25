@@ -1,0 +1,54 @@
+---
+# A read-only copy of a cluster in another region. See docs/disaster-recovery.md
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backup-s3
+stringData:
+  access-key-id: "change-me"
+  secret-access-key: "change-me"
+---
+# A copy of the source cluster's Secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bgcluster-source
+stringData:
+  superuser-password: "change-me"
+  replication-password: "change-me"
+  admin-password: "change-me"
+---
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: bgcluster-standby
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: "1Gi"
+    storageClass: "hostpath"
+  image:
+    tag: bestgres/postgres:18
+  standby:
+    repository:
+      s3:
+        bucket: my-backups
+        region: us-east-1
+        endpoint: s3.us-east-1.amazonaws.com
+        credentialsSecret: backup-s3
+      # status.backup.path of the source cluster
+      path: /default/bgcluster/change-me
+    credentialsSecret: bgcluster-source
+    # Set this to true to stop following the source and accept writes
+    promote: false
+  # Starts when the standby is promoted
+  backup:
+    repository:
+      s3:
+        bucket: my-other-backups
+        region: us-west-2
+        endpoint: s3.us-west-2.amazonaws.com
+        credentialsSecret: backup-s3
+    schedules:
+      - cron: "0 2 * * *"
+        type: full
