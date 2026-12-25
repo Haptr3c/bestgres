@@ -744,6 +744,7 @@ func (s *simulation) query(sharded, podName, sql string) (string, error) {
 	if citus == nil || leader.Name != podName {
 		return "", errors.New("cannot execute this in a read-only transaction")
 	}
+	sql = strings.TrimPrefix(sql, lockTimeoutSQL)
 	node := func(host string) (int, *citusNode, error) {
 		for i, node := range citus.nodes {
 			if node.Host == host {
@@ -763,7 +764,7 @@ func (s *simulation) query(sharded, podName, sql string) (string, error) {
 		sort.Slice(nodes, func(i, j int) bool { return nodes[i].Group < nodes[j].Group })
 		encoded, err := json.Marshal(nodes)
 		return string(encoded), err
-	case sql == stuckDaemonSQL:
+	case sql == stuckDaemonSQL, sql == stuckSwitchoverSQL:
 		return "0", nil
 	case sql == citusJobSQL:
 		jobs := []citusJob{}
@@ -823,7 +824,7 @@ type simAgent struct {
 
 func (a *simAgent) query(sql string) (output string, err error) {
 	what := strings.Join(strings.Fields(sql), " ")
-	write := sql != citusNodesSQL && sql != citusJobSQL && sql != stuckDaemonSQL
+	write := sql != citusNodesSQL && sql != citusJobSQL && sql != stuckDaemonSQL && sql != stuckSwitchoverSQL
 	if !write {
 		what = what[:40]
 	}
