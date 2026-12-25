@@ -2,7 +2,6 @@ package controller
 
 import (
 	bestgresv1 "bestgres/api/v1"
-	"bestgres/topology"
 	"log"
 	"os"
 	"os/exec"
@@ -74,15 +73,14 @@ func bootstrapBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client, primar
 		log.Println("BGCluster already initialized")
 	} else if len(bgCluster.Spec.BootstrapSQL) > 0 && primary {
 		log.Println("Running bootstrap SQL")
-		database := "postgres"
-		if isPartOfShardedCluster(bgCluster) {
-			database = bgCluster.Annotations[topology.DatabaseAnnotation]
-		}
 		if isCoordinatorNode(bgCluster) {
 			// The SQL may create distributed tables
 			waitForWorkers(bgCluster, c, 5*time.Minute)
 		}
-		if err := runPsqlCommands(database, bgCluster.Spec.BootstrapSQL); err != nil {
+		if len(bgCluster.Spec.Extensions) > 0 && (isCoordinatorNode(bgCluster) || !isPartOfShardedCluster(bgCluster)) {
+			newExtensionRunner(c, bgCluster).waitUntilCreated(extensionBootstrapTimeout)
+		}
+		if err := runPsqlCommands(mainDatabase(bgCluster), bgCluster.Spec.BootstrapSQL); err != nil {
 			log.Printf("Failed to run bootstrap SQL commands: %v", err)
 			// may want to exit here if the bootstrap commands are critical
 		}
