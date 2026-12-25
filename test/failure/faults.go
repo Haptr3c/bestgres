@@ -109,15 +109,19 @@ func onNode(p pod, script string) error {
 
 // inPod runs a shell script on the node, where the function pids lists the processes of the pod's
 // main container and init is its first process
-func inPod(p pod, script string) error {
+func inPod(p pod, script string) error { return inPodOr(p, "exit 1", script) }
+
+// inPodOr runs the command gone instead if the main container is not running
+func inPodOr(p pod, gone, script string) error {
 	return onNode(p, fmt.Sprintf(`
 		id=$(crictl ps -q --state Running --label io.kubernetes.pod.uid=%s --label io.kubernetes.container.name=%s)
+		[ -n "$id" ] || { echo "the container of the pod is not running" >&2; %s; }
 		init=$(crictl inspect -o go-template --template '{{.info.pid}}' $id)
 		ns=$(readlink /proc/$init/ns/pid)
 		pids() { for d in /proc/[0-9]*; do [ "$(readlink $d/ns/pid 2>/dev/null)" = "$ns" ] && echo ${d#/proc/}; done; }
 		set +e # processes come and go while this looks at them
 		%s
-		true`, p.uid, p.container, script))
+		true`, p.uid, p.container, gone, script))
 }
 
 // moveShardsThen moves two shards to the worker, while clients write to them, and breaks its primary
@@ -151,7 +155,11 @@ func killContainer(p pod) error { return inPod(p, `kill -9 $init || exit 1`) }
 // signalAll sends a signal to the processes of the pod whose command line has the text
 func signalAll(signal, text string) func(pod) error {
 	return func(p pod) error {
-		return inPod(p, fmt.Sprintf(`
+		gone := "exit 1"
+		if signal == "CONT" {
+			gone = "exit 0" // the guard has stopped the container meanwhile, so nothing is frozen anymore
+		}
+		return inPodOr(p, gone, fmt.Sprintf(`
 			for f in $(pids); do
 				[ "$(cat /proc/$f/comm)" = postgres ] && [ -n %q ] && continue
 				tr '\0' ' ' </proc/$f/cmdline | grep -q -- %q && kill -%s $f
