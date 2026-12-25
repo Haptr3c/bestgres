@@ -14,9 +14,16 @@ func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
 	if err := os.MkdirAll(data, 0700); err != nil {
 		t.Fatal(err)
 	}
-	pidFile := filepath.Join(data, "postmaster.pid")
-	if err := os.WriteFile(pidFile, []byte("1\n"), 0600); err != nil {
-		t.Fatal(err)
+	sockets := t.TempDir()
+	stale := []string{
+		filepath.Join(data, "postmaster.pid"),
+		filepath.Join(sockets, ".s.PGSQL.5432"),
+		filepath.Join(sockets, ".s.PGSQL.5432.lock"),
+	}
+	for _, file := range stale {
+		if err := os.WriteFile(file, []byte("1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// A lock belongs to the open file, so another one in the same process counts as another pod
@@ -28,15 +35,17 @@ func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	taken := make(chan error, 1)
-	go func() { taken <- takeVolume(volume) }()
+	go func() { taken <- takeVolume(volume, sockets) }()
 
 	select {
 	case err := <-taken:
 		t.Fatalf("did not wait for the other pod: %v", err)
 	case <-time.After(3 * lockRetryInterval):
 	}
-	if _, err := os.Stat(pidFile); err != nil {
-		t.Errorf("changed the files of a server that still runs: %v", err)
+	for _, file := range stale {
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("changed the files of a server that still runs: %v", err)
+		}
 	}
 
 	other.Close()
@@ -48,14 +57,16 @@ func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
 	case <-time.After(processEndDelay + 5*time.Second):
 		t.Fatal("still waits after the other pod ended")
 	}
-	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
-		t.Errorf("the stale postmaster.pid is still there: %v", err)
+	for _, file := range stale {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("the stale %s is still there: %v", file, err)
+		}
 	}
 }
 
 func TestTakeVolumeWhenEmpty(t *testing.T) {
 	start := time.Now()
-	if err := takeVolume(t.TempDir()); err != nil {
+	if err := takeVolume(t.TempDir(), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took > time.Second {

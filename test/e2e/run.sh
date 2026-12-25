@@ -222,6 +222,21 @@ kubectl delete pod slow
 # With less to write, the next replica does not have to wait minutes for a checkpoint
 sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load"
 
+step "A worker starts again after everything in its container was killed"
+# Files that the server leaves behind name its process. With PID 1 in them, that process always exists.
+kubectl exec sh-worker-0-0 -c sh-worker-0 -- python3 -c '
+import os
+for name in "/home/postgres/pgdata/pgroot/data/postmaster.pid", "/run/postgresql/.s.PGSQL.5432.lock":
+    with open(name) as file:
+        lines = file.readlines()
+    with open(name, "w") as file:
+        file.writelines(["1\n"] + lines[1:])
+os.kill(-1, 9)
+' || true # the container ends before the command does
+restarts() { field pod sh-worker-0-0 '{.status.containerStatuses[0].restartCount}'; }
+wait_for 60 1 restarts
+wait_for 180 1000 rows
+
 step "A worker with a replica survives losing its primary"
 kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"workers": {"instances": 2}}}'
 wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'
