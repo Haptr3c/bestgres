@@ -2,11 +2,14 @@ package controllers
 
 import (
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"log"
 	"math/big"
 	"os"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +64,35 @@ func roleSelectorForBGCluster(bgCluster *bestgresv1.BGCluster, role string) map[
 	selector := labelsForBGCluster(bgCluster)
 	selector[roleLabel] = role
 	return selector
+}
+
+// citusGroup returns the Citus group of a member of a sharded cluster
+func citusGroup(bgCluster *bestgresv1.BGCluster) (group int, sharded bool) {
+	group, err := strconv.Atoi(bgCluster.Labels[topology.GroupLabel])
+	return group, err == nil
+}
+
+// isLegacyShardedMember recognizes members of sharded clusters that were created before Patroni
+// managed Citus. They have a scope of their own and cannot be converted in place.
+func isLegacyShardedMember(bgCluster *bestgresv1.BGCluster) bool {
+	_, sharded := citusGroup(bgCluster)
+	return bgCluster.Labels[bgClusterPartOfLabel] != "" && !sharded
+}
+
+// patroniScope is shared by all members of a sharded cluster. Patroni tells them apart by group.
+func patroniScope(bgCluster *bestgresv1.BGCluster) string {
+	if _, sharded := citusGroup(bgCluster); sharded {
+		return topology.Scope(bgCluster.Labels[bgClusterPartOfLabel])
+	}
+	return bgCluster.Name
+}
+
+// patroniObjectPrefix is the start of the names of all ConfigMaps that Patroni creates
+func patroniObjectPrefix(bgCluster *bestgresv1.BGCluster) string {
+	if group, sharded := citusGroup(bgCluster); sharded {
+		return fmt.Sprintf("%s-%d", patroniScope(bgCluster), group)
+	}
+	return bgCluster.Name
 }
 
 // credentialsSecretName returns the Secret holding the database passwords of a BGCluster.

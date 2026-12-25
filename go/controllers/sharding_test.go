@@ -1,0 +1,270 @@
+package controllers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func newShardedCluster(shards int32) *bestgresv1.BGShardedCluster {
+	return &bestgresv1.BGShardedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "sh", Namespace: testNamespace, UID: "uid-sharded", Generation: 1},
+		Spec: bestgresv1.BGShardedClusterSpec{
+			Shards: shards, Database: "app", Coordinator: newCluster("", 1).Spec, Workers: newCluster("", 2).Spec,
+		},
+	}
+}
+
+// setReport stores a report the way the primary of the coordinator does
+func setReport(t *testing.T, c client.Client, sharded string, report *topology.Report) {
+	t.Helper()
+	ctx := context.Background()
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := get(t, c, topology.CoordinatorName(sharded), &bestgresv1.BGCluster{})
+	pod := newPod(coordinator, coordinator.Name+"-0", primaryRole, time.Now(), true)
+	pod.Annotations = map[string]string{topology.ReportAnnotation: string(encoded)}
+	if err := c.Delete(ctx, pod.DeepCopy()); client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(t *testing.T, c client.Client, name string, object client.Object) bool {
+	t.Helper()
+	err := c.Get(context.Background(), client.ObjectKey{Name: name, Namespace: testNamespace}, object)
+	if err != nil && !errors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestShardedMembersShareScopeAndDifferInGroup(t *testing.T) {
+	ctx := context.Background()
+	c, scheme := newFakeClient(t, newShardedCluster(2))
+	r := &BGShardedClusterReconciler{Client: c, Scheme: scheme}
+	members := &BGClusterReconciler{Client: c, Scheme: scheme}
+	if _, err := r.Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	for group, name := range []string{"sh-coordinator", "sh-worker-0", "sh-worker-1"} {
+		if _, err := members.Reconcile(ctx, request(name)); err != nil {
+			t.Fatal(err)
+		}
+		template := get(t, c, name, &appsv1.StatefulSet{}).Spec.Template
+		if got := template.Labels[topology.GroupLabel]; got != fmt.Sprint(group) {
+			t.Errorf("%s: group label is %q", name, got)
+		}
+		if got := template.Labels["cluster-name"]; got != "sh-citus" {
+			t.Errorf("%s: cluster-name label is %q", name, got)
+		}
+		for _, env := range template.Spec.Containers[0].Env {
+			if env.Name == "SCOPE" && env.Value != "sh-citus" {
+				t.Errorf("%s: scope is %q", name, env.Value)
+			}
+		}
+		config := get(t, c, name+"-postgres-config", &corev1.ConfigMap{}).Data["postgres.yaml"]
+		if !strings.Contains(config, fmt.Sprintf("citus:\n  database: app\n  group: %d\n", group)) {
+			t.Errorf("%s: no Citus settings in\n%s", name, config)
+		}
+	}
+}
+
+func TestStandaloneClusterHasNoCitusSettings(t *testing.T) {
+	cluster := newCluster("db", 1)
+	config, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(config, "citus") || patroniScope(cluster) != "db" {
+		t.Errorf("scope %s, configuration:\n%s", patroniScope(cluster), config)
+	}
+}
+
+func TestShrinkingDeletesWorkerOnlyWhenEmptyAndUnregistered(t *testing.T) {
+	ctx := context.Background()
+	c, scheme := newFakeClient(t, newShardedCluster(2))
+	r := &BGShardedClusterReconciler{Client: c, Scheme: scheme}
+	reconcile := func() bestgresv1.BGShardedClusterStatus {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, request("sh")); err != nil {
+			t.Fatal(err)
+		}
+		return get(t, c, "sh", &bestgresv1.BGShardedCluster{}).Status
+	}
+	reconcile()
+
+	// What the worker leaves behind, next to the same things of a worker that stays
+	for index, name := range []string{"sh-worker-0", "sh-worker-1"} {
+		worker := get(t, c, name, &bestgresv1.BGCluster{})
+		for _, object := range []client.Object{
+			&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "pgdata-" + name + "-0", Labels: labelsForBGCluster(worker)}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("sh-citus-%d-config", index+1),
+				Labels: map[string]string{"cluster-name": "sh-citus", topology.GroupLabel: fmt.Sprint(index + 1)}}},
+		} {
+			object.SetNamespace(testNamespace)
+			if err := c.Create(ctx, object); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	sharded := get(t, c, "sh", &bestgresv1.BGShardedCluster{})
+	sharded.Spec.Shards = 1
+	sharded.Generation = 2
+	if err := c.Update(ctx, sharded); err != nil {
+		t.Fatal(err)
+	}
+
+	group := func(number, placements int) topology.Group {
+		return topology.Group{Group: number, Placements: placements}
+	}
+	steps := []struct {
+		name          string
+		report        topology.Report
+		wantInstances int32 // -1 if the worker must be gone
+		wantState     string
+	}{
+		{"a report about the old spec proves nothing", topology.Report{Generation: 1, Groups: []topology.Group{group(1, 4)}}, 2, shardRemoving},
+		{"still has shards", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 4), group(2, 4)}, RunningGroups: []int{1, 2}}, 2, shardDraining},
+		{"empty but registered", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8), group(2, 0)}, RunningGroups: []int{1, 2}}, 2, shardRemoving},
+		{"unregistered but running", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1, 2}}, 0, shardRemoving},
+		{"registered again while stopping", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 7), group(2, 1)}, RunningGroups: []int{1, 2}}, 2, shardDraining},
+		{"unregistered again", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1, 2}}, 0, shardRemoving},
+		{"no pods left", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1}}, -1, shardRemoving},
+	}
+	for _, step := range steps {
+		setReport(t, c, "sh", &step.report)
+		status := reconcile()
+		if len(status.Shards) != 2 || status.Shards[1].State != step.wantState || status.Status != shardedClusterProgressing {
+			t.Errorf("%s: status %+v", step.name, status)
+		}
+		worker := &bestgresv1.BGCluster{}
+		if kept := exists(t, c, "sh-worker-1", worker); kept != (step.wantInstances >= 0) {
+			t.Fatalf("%s: worker exists: %v", step.name, kept)
+		} else if kept && worker.Spec.Instances != step.wantInstances {
+			t.Errorf("%s: %d instances, want %d", step.name, worker.Spec.Instances, step.wantInstances)
+		}
+		if kept := exists(t, c, "pgdata-sh-worker-1-0", &corev1.PersistentVolumeClaim{}); kept != (step.wantInstances >= 0) {
+			t.Fatalf("%s: volume exists: %v", step.name, kept)
+		}
+	}
+	if exists(t, c, "sh-citus-2-config", &corev1.ConfigMap{}) {
+		t.Error("the Patroni state of the deleted worker is still there")
+	}
+	if !exists(t, c, "sh-worker-0", &bestgresv1.BGCluster{}) || !exists(t, c, "pgdata-sh-worker-0-0", &corev1.PersistentVolumeClaim{}) ||
+		!exists(t, c, "sh-citus-1-config", &corev1.ConfigMap{}) {
+		t.Error("something of the worker that stays was deleted")
+	}
+	if status := reconcile(); len(status.Shards) != 1 || !reflect.DeepEqual(status.WorkerClusters, []string{"sh-worker-0"}) {
+		t.Errorf("status after the worker is gone: %+v", status)
+	}
+}
+
+func TestWorkerWantedAgainIsScaledBackUp(t *testing.T) {
+	ctx := context.Background()
+	sharded := newShardedCluster(2)
+	c, scheme := newFakeClient(t, sharded)
+	r := &BGShardedClusterReconciler{Client: c, Scheme: scheme}
+	if _, err := r.Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	worker := get(t, c, "sh-worker-1", &bestgresv1.BGCluster{})
+	worker.Spec.Instances = 0
+	if err := c.Update(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(t, c, "sh-worker-1", &bestgresv1.BGCluster{}).Spec.Instances; got != 2 {
+		t.Errorf("got %d instances", got)
+	}
+}
+
+func TestOldShardedClusterIsLeftAlone(t *testing.T) {
+	ctx := context.Background()
+	old := newCluster("sh-worker-0", 1)
+	old.Labels = map[string]string{bgClusterPartOfLabel: "sh", bgClusterRoleLabel: workerRole}
+	c, scheme := newFakeClient(t, newShardedCluster(2), old)
+	if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&BGClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh-worker-0")); err != nil {
+		t.Fatal(err)
+	}
+	if status := get(t, c, "sh", &bestgresv1.BGShardedCluster{}).Status; status.Status != shardedClusterUnsupported || status.Message == "" {
+		t.Errorf("status: %+v", status)
+	}
+	if exists(t, c, "sh-coordinator", &bestgresv1.BGCluster{}) || exists(t, c, "sh-worker-0", &appsv1.StatefulSet{}) {
+		t.Error("the operator changed a cluster it does not support")
+	}
+}
+
+func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
+	ctx := context.Background()
+	sharded := newShardedCluster(1)
+	operation := func(name string) *bestgresv1.BGShardedDbOps {
+		return &bestgresv1.BGShardedDbOps{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: "uid-op"},
+			Spec:       bestgresv1.BGShardedDbOpsSpec{BGShardedCluster: "sh", BGDbOpsClusterSpec: bestgresv1.BGDbOpsClusterSpec{Op: "rebalance"}},
+		}
+	}
+	first, second := operation("first"), operation("second")
+	second.UID = "uid-second"
+	c, scheme := newFakeClient(t, sharded, first, second)
+	if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	r := &BGShardedDbOpsReconciler{Client: c, Scheme: scheme}
+	status := func(name string) string {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, request(name)); err != nil {
+			t.Fatal(err)
+		}
+		return get(t, c, name, &bestgresv1.BGShardedDbOps{}).Status.Status
+	}
+	requested := func() string {
+		return get(t, c, "sh-coordinator", &bestgresv1.BGCluster{}).Annotations[topology.RebalanceRequestAnnotation]
+	}
+
+	if got := status("first"); got != dbOpsInProgress || requested() != "uid-op" {
+		t.Errorf("first: status %q, requested %q", got, requested())
+	}
+	if got := status("second"); got != dbOpsInProgress || requested() != "uid-op" {
+		t.Errorf("second must wait: status %q, requested %q", got, requested())
+	}
+	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-op", State: topology.RequestRunning}})
+	if got := status("first"); got != dbOpsInProgress {
+		t.Errorf("first while running: %q", got)
+	}
+	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-op", State: topology.RequestFinished}})
+	if got := status("first"); got != dbOpsCompleted {
+		t.Errorf("first when finished: %q", got)
+	}
+	if status("second"); requested() != "uid-second" {
+		t.Error("second did not get its turn")
+	}
+	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-second", State: topology.RequestFailed, Message: "no primary key"}})
+	if got := status("second"); got != dbOpsFailed || get(t, c, "second", &bestgresv1.BGShardedDbOps{}).Status.Message != "no primary key" {
+		t.Errorf("second when failed: %q", got)
+	}
+}

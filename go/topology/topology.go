@@ -1,0 +1,106 @@
+// Package topology describes how the members of a sharded cluster map to Citus groups, and the
+// report that the coordinator pod sends to the operator. The operator has no database access, so
+// everything it knows about Citus comes from this report.
+package topology
+
+import "fmt"
+
+const (
+	// ReportAnnotation holds the JSON encoded Report on the pod of the coordinator primary
+	ReportAnnotation = "bgshardedcluster.bestgres.io/topology"
+	// RebalanceRequestAnnotation on the coordinator BGCluster asks for one rebalance. The value
+	// identifies the request.
+	RebalanceRequestAnnotation = "bgshardedcluster.bestgres.io/rebalance-request"
+	// DatabaseAnnotation on a member BGCluster names the database Citus runs in
+	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
+	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart
+	GroupLabel = "citus-group"
+
+	// CoordinatorGroup is the Citus group of the coordinator
+	CoordinatorGroup = 0
+)
+
+// WorkerGroup returns the Citus group of the worker with the given index
+func WorkerGroup(index int) int { return index + 1 }
+
+// WorkerIndex is the reverse of WorkerGroup
+func WorkerIndex(group int) int { return group - 1 }
+
+// Scope is the Patroni scope shared by all members of a sharded cluster. The suffix keeps it
+// apart from a standalone BGCluster that has the same name as the sharded cluster.
+func Scope(shardedCluster string) string { return shardedCluster + "-citus" }
+
+// CoordinatorName returns the BGCluster name of the coordinator
+func CoordinatorName(shardedCluster string) string { return shardedCluster + "-coordinator" }
+
+// WorkerName returns the BGCluster name of the worker with the given index
+func WorkerName(shardedCluster string, index int) string {
+	return fmt.Sprintf("%s-worker-%d", shardedCluster, index)
+}
+
+// Group is a worker group that is registered in Citus
+type Group struct {
+	Group int `json:"group"`
+	// Placements counts the shards on this group. Copies of reference tables are not counted,
+	// because every node has them.
+	Placements int `json:"placements"`
+	// AcceptsShards is false while the group is being drained
+	AcceptsShards bool `json:"acceptsShards"`
+}
+
+// Rebalance describes the latest shard rebalance, which can also be a drain
+type Rebalance struct {
+	State   string `json:"state"`
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Message string `json:"message,omitempty"`
+}
+
+// Request is the outcome of the latest rebalance request
+type Request struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+// States of a Request
+const (
+	RequestRunning  = "running"
+	RequestFinished = "finished"
+	RequestFailed   = "failed"
+)
+
+// Report is the state of Citus as seen by the coordinator primary
+type Report struct {
+	// Generation of the BGShardedCluster this report was made for
+	Generation int64 `json:"generation"`
+	// Groups registered in Citus, without the coordinator
+	Groups []Group `json:"groups"`
+	// RunningGroups are the worker groups that had pods just before Groups was read. A group in
+	// neither list is gone for good: without pods, Patroni cannot register it again.
+	RunningGroups []int      `json:"runningGroups"`
+	Rebalance     *Rebalance `json:"rebalance,omitempty"`
+	Request       *Request   `json:"request,omitempty"`
+	// Error is the last action that failed, if it has not succeeded since
+	Error string `json:"error,omitempty"`
+}
+
+// Find returns the group if it is registered in Citus
+func (r *Report) Find(group int) *Group {
+	for i := range r.Groups {
+		if r.Groups[i].Group == group {
+			return &r.Groups[i]
+		}
+	}
+	return nil
+}
+
+// IsGone tells whether the group is neither registered in Citus nor able to register again
+func (r *Report) IsGone(group int) bool {
+	for _, running := range r.RunningGroups {
+		if running == group {
+			return false
+		}
+	}
+	return r.Find(group) == nil
+}

@@ -27,6 +27,32 @@
   ```
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
+## Sharded clusters
+
+A `BGShardedCluster` is a Citus coordinator and a number of workers, each with its own replicas. Patroni registers the members in Citus and updates Citus after a failover. The image needs Citus 11.2 or later and Patroni 3.0 or later.
+
+Change `spec.shards` to add or remove workers while the cluster is in use:
+
+- **Adding:** new workers join Citus, and then shards move to them.
+- **Removing:** the workers with the highest numbers go first. Their shards move to the remaining workers, and then the operator deletes them **with their volumes**. Tables that are not managed by Citus and that you created on a worker directly are lost.
+
+```yaml
+spec:
+  shards: 4
+  database: postgres      # the database Citus runs in, cannot be changed later
+  rebalance:
+    auto: true            # move shards to new workers without being asked
+    transferMode: auto    # auto, force_logical or block_writes
+```
+
+Shards move with logical replication, so reads and writes continue. This needs a primary key or replica identity on every distributed table. If one has neither, the status shows the error and nothing is moved. Add a key, or set `transferMode` to `block_writes`, which blocks writes to a shard while it moves.
+
+To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
+
+The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
+
+Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
+
 ## Principles
 
 - Minimal dependencies for security and simplicity
@@ -48,11 +74,7 @@
 - [x] cleanup icky controller/bootstrap code
 - [x] add support for bgshardedclusters
   - [x] get citus working on shards
-  - [x] add signaling for coordinator/workers
-    - [x] bgshardedcluster lists all shards via annotation on coordinator
-    - [x] operator reconciliation reads and updates shard list
-    - [x] workers update shard annotations as they come online
-    - [x] coordinator adds workers to citus as they report via annotations
+  - [x] the coordinator reports the state of citus to the operator via an annotation
 - [x] setup a proper logger for the controller
 - [x] get bgdbops communications working
 - [x] fix replicas
@@ -66,13 +88,13 @@
   - [ ] add cr status
   - [ ] better error messages
   - [ ] cleaner/better CRD structure
-- [ ] test/handle adding/removing shards
-- [ ] add auto-rebalance on shard addition (with option to disable)
-- [ ] check if possible to leverage patroni's native citus support (may not fit reqs) [reference](https://patroni.readthedocs.io/en/latest/ENVIRONMENT.html#citus)
+- [x] test/handle adding/removing shards
+- [x] add auto-rebalance on shard addition (with option to disable)
+- [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
 - [ ] add support for pgbackups
 - [ ] add support for pgrestores
 - [ ] add support for pgupgrades
-- [ ] add controller handling for replicas of sharded clusters
+- [x] add controller handling for replicas of sharded clusters
 - [ ] (maybe) add support for arbitrary pg extensions via oci image
 
 Prompt:

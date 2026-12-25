@@ -2,15 +2,15 @@ package controller
 
 import (
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,14 +42,6 @@ func createClient() client.Client {
 	}
 
 	return c
-}
-
-func refreshContext(bgCluster *bestgresv1.BGCluster, c client.Client) *bestgresv1.BGCluster {
-	err := c.Get(context.TODO(), types.NamespacedName{Name: bgCluster.Name, Namespace: bgCluster.Namespace}, bgCluster)
-	if err != nil {
-		log.Printf("Error refreshing BGCluster: %v", err)
-	}
-	return bgCluster
 }
 
 // checkAnnotation checks for annotations and returns the value
@@ -106,13 +98,13 @@ func getResources(podName, namespace string, c client.Client) *bestgresv1.BGClus
 }
 
 // runAllPsqlCommands executes all SQL commands with error handling and retries
-func runPsqlCommands(commands []string) error {
+func runPsqlCommands(database string, commands []string) error {
 	maxRetries := 5
 	retryInterval := 5 * time.Second
 
 	for _, command := range commands {
 		log.Printf("Executing command: %s", command)
-		if err := runPsqlCommand(command, maxRetries, retryInterval); err != nil {
+		if err := runPsqlCommand(database, command, maxRetries, retryInterval); err != nil {
 			log.Printf("Failed to execute command '%s': %v", command, err)
 			return err
 		}
@@ -121,12 +113,12 @@ func runPsqlCommands(commands []string) error {
 }
 
 // runPsqlCommand executes a single SQL command with retries
-func runPsqlCommand(sqlCommand string, maxRetries int, retryInterval time.Duration) error {
+func runPsqlCommand(database, sqlCommand string, maxRetries int, retryInterval time.Duration) error {
 	var stdout, stderr bytes.Buffer
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		// Through stdin, so that secrets in the statement do not show up in the process list
-		cmd := exec.Command("psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-")
+		cmd := exec.Command("psql", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-f", "-")
 		cmd.Stdin = strings.NewReader(sqlCommand)
 		stdout.Reset()
 		stderr.Reset()
@@ -181,76 +173,52 @@ func isRetryableError(errMsg string) bool {
 	return false
 }
 
-func waitForInitilizatedAnnotation(bgCluster *bestgresv1.BGCluster, c client.Client, timeout time.Duration, annotation string) error {
-	start := time.Now()
-	for {
-		refreshContext(bgCluster, c)
-		ready := checkAnnotation(bgCluster, annotation)
-		if ready == "true" {
-			log.Println("Database is ready for connections.")
-			return nil
-		} else {
-			log.Printf("Waiting for %s", annotation)
-			time.Sleep(5 * time.Second)
+// waitForWorkers waits until every worker is registered in Citus
+func waitForWorkers(bgCluster *bestgresv1.BGCluster, c client.Client, timeout time.Duration) {
+	database := bgCluster.Annotations[topology.DatabaseAnnotation]
+	for start := time.Now(); time.Since(start) < timeout; time.Sleep(5 * time.Second) {
+		sharded := &bestgresv1.BGShardedCluster{}
+		key := types.NamespacedName{Name: bgCluster.Labels[bgClusterPartOfLabel], Namespace: namespace}
+		if err := c.Get(context.TODO(), key, sharded); err != nil {
+			log.Printf("Error getting BGShardedCluster: %v", err)
+			continue
 		}
-		if time.Since(start) > timeout {
-			return fmt.Errorf("timeout waiting for database to be ready")
+		output, err := queryPsql(context.TODO(), database,
+			"SELECT count(*) FROM pg_dist_node WHERE groupid > 0 AND noderole = 'primary' AND isactive")
+		if count, parseErr := strconv.Atoi(strings.TrimSpace(output)); err == nil && parseErr == nil && count >= int(sharded.Spec.Shards) {
+			return
 		}
-		time.Sleep(2 * time.Second)
-		log.Println("Waiting for database to be ready...")
-		continue
+		log.Println("Waiting for the workers to join Citus")
 	}
+	log.Println("Not all workers joined Citus in time")
 }
 
-// waitForDatabase waits for the database to be ready
-func waitForDatabase(timeout time.Duration) error {
-	start := time.Now()
-	for {
-		ready, err := checkPatroniStatus()
-		if ready {
-			log.Println("Database is ready for connections.")
-			return nil
+// waitForDatabase waits until the database can be used and tells whether this pod is the primary.
+// Postgres already runs while Patroni is still creating the cluster, so running is not enough.
+func waitForDatabase(timeout time.Duration) (primary bool, err error) {
+	for start := time.Now(); time.Since(start) < timeout; time.Sleep(2 * time.Second) {
+		if patroniAnswersOK("/primary") {
+			return true, nil
 		}
-		if err != nil {
-			time.Sleep(5 * time.Second)
+		if patroniAnswersOK("/replica") {
+			output, err := queryPsql(context.TODO(), "postgres", "SELECT pg_is_in_recovery()")
+			if err == nil && strings.TrimSpace(output) == "t" {
+				return false, nil
+			}
 		}
-		if time.Since(start) > timeout {
-			return fmt.Errorf("timeout waiting for database to be ready")
-		}
-		time.Sleep(2 * time.Second)
 		log.Println("Waiting for database to be ready...")
-		continue
 	}
+	return false, fmt.Errorf("timeout waiting for database to be ready")
 }
 
-// PatroniStatus represents the structure of the JSON response from the Patroni API
-type PatroniStatus struct {
-	State string `json:"state"`
-}
-
-// checkPatroniStatus checks if the Patroni cluster is in a running state
-func checkPatroniStatus() (bool, error) {
-	url := "http://localhost:8008/patroni"
-	resp, err := http.Get(url)
+// patroniAnswersOK calls a health check of the local Patroni. /primary only succeeds while this
+// pod holds the leader lock.
+func patroniAnswersOK(path string) bool {
+	httpClient := http.Client{Timeout: 5 * time.Second}
+	resp, err := httpClient.Get("http://localhost:8008" + path)
 	if err != nil {
-		return false, err
+		return false
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("received non-200 response code: %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, err
-	}
-
-	var status PatroniStatus
-	err = json.Unmarshal(body, &status)
-	if err != nil {
-		return false, err
-	}
-
-	return status.State == "running", nil
+	return resp.StatusCode == http.StatusOK
 }

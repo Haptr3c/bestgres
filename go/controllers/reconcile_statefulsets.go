@@ -2,8 +2,10 @@ package controllers
 
 import (
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 	"context"
 	"fmt"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -184,7 +186,7 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 		{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
 		{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}},
 		{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},
-		{Name: "SCOPE", Value: bgCluster.Name},
+		{Name: "SCOPE", Value: patroniScope(bgCluster)},
 		{Name: "DCS_ENABLE_KUBERNETES_API", Value: "true"},
 		// TODO see if this works or remove
 		// {Name: "PATRONI_KUBERNETES_LABELS", Value: "{application: bestgres, cluster-name: " + bgCluster.Name + "}"},
@@ -240,7 +242,10 @@ func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.B
 func (r *BGClusterReconciler) getLabelsAndAnnotations(bgCluster *bestgresv1.BGCluster) map[string]string {
 	labels := map[string]string{
 		"application":  "spilo",
-		"cluster-name": bgCluster.Name,
+		"cluster-name": patroniScope(bgCluster),
+	}
+	if group, sharded := citusGroup(bgCluster); sharded {
+		labels[topology.GroupLabel] = strconv.Itoa(group)
 	}
 	for key, value := range labelsForBGCluster(bgCluster) {
 		labels[key] = value

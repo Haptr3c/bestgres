@@ -5,186 +5,200 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
+	"strconv"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
-	workerListAnnotation = "bgshardedcluster.bestgres.io/workers"
 	initializedAnnotation = "bgcluster.bestgres.io/initialized"
 	bgClusterPartOfLabel  = "bgcluster.bestgres.io/part-of"
+	bgClusterRoleLabel    = "bgcluster.bestgres.io/role"
+	coordinatorRole       = "coordinator"
+	workerRole            = "worker"
 )
 
-func (r *BGShardedClusterReconciler) reconcileCoordinatorBGCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
-	coordinatorName := fmt.Sprintf("%s-coordinator", bgShardedCluster.Name)
-	err := r.reconcileBGCluster(ctx, bgShardedCluster, coordinatorName, bgShardedCluster.Spec.Coordinator, true)
+func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
+	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, sharded.Spec.Coordinator)
+}
+
+// reconcileWorkers creates and updates the wanted workers and retires the others. It returns the
+// names of the wanted workers and the Citus groups of the workers that are still being retired.
+func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, sharded *bestgresv1.BGShardedCluster, report *topology.Report) (wanted []string, retiring []int, err error) {
+	for index := 0; index < int(sharded.Spec.Shards); index++ {
+		name := topology.WorkerName(sharded.Name, index)
+		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), sharded.Spec.Workers); err != nil {
+			return nil, nil, err
+		}
+		wanted = append(wanted, name)
+	}
+
+	workers := &bestgresv1.BGClusterList{}
+	if err := r.List(ctx, workers, client.InNamespace(sharded.Namespace),
+		client.MatchingLabels{bgClusterPartOfLabel: sharded.Name, bgClusterRoleLabel: workerRole}); err != nil {
+		return nil, nil, err
+	}
+	for i := range workers.Items {
+		worker := &workers.Items[i]
+		group, known := citusGroup(worker)
+		if !known || topology.WorkerIndex(group) < int(sharded.Spec.Shards) || !metav1.IsControlledBy(worker, sharded) {
+			continue
+		}
+		if worker.DeletionTimestamp == nil {
+			if err := r.retireWorker(ctx, sharded, worker, group, report); err != nil {
+				return nil, nil, err
+			}
+		}
+		retiring = append(retiring, group)
+	}
+	sort.Ints(retiring)
+	return wanted, retiring, nil
+}
+
+// retireWorker removes a worker in steps, so that no shard is ever lost:
+//  1. The coordinator pod moves all shards away and removes the worker from Citus.
+//  2. The worker is scaled down. Until then, Patroni can register it in Citus again, and it could
+//     receive new shards.
+//  3. When the coordinator confirms that it is still not registered, now that it has no pods, the
+//     worker is deleted with its volumes.
+func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *bestgresv1.BGShardedCluster, worker *bestgresv1.BGCluster, group int, report *topology.Report) error {
+	logger := log.FromContext(ctx)
+
+	// Only trust a report about the current spec
+	if report == nil || report.Generation != sharded.Generation {
+		return nil
+	}
+
+	registered := report.Find(group)
+	instances := worker.Spec.Instances
+	if registered == nil {
+		instances = 0
+	} else if registered.Placements > 0 {
+		// It was registered again and got shards while it was shutting down. Start over.
+		instances = sharded.Spec.Workers.Instances
+	}
+	if instances != worker.Spec.Instances {
+		logger.Info("Scaling retired worker", "BGCluster.Name", worker.Name, "Instances", instances)
+		worker.Spec.Instances = instances
+		return r.Update(ctx, worker)
+	}
+	if instances > 0 || !report.IsGone(group) {
+		return nil
+	}
+
+	// A new worker with the same number must not find any of this
+	logger.Info("Deleting retired worker and its volumes", "BGCluster.Name", worker.Name)
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(ctx, claims, client.InNamespace(worker.Namespace), client.MatchingLabels(labelsForBGCluster(worker))); err != nil {
+		return err
+	}
+	for i := range claims.Items {
+		if err := r.Delete(ctx, &claims.Items[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	configMaps := &corev1.ConfigMapList{}
+	if err := r.List(ctx, configMaps, client.InNamespace(worker.Namespace), client.MatchingLabels{
+		"cluster-name":      patroniScope(worker),
+		topology.GroupLabel: strconv.Itoa(group),
+	}); err != nil {
+		return err
+	}
+	for i := range configMaps.Items {
+		if err := r.Delete(ctx, &configMaps.Items[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, worker, client.Preconditions{UID: &worker.UID}))
+}
+
+func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharded *bestgresv1.BGShardedCluster, name string, group int, spec bestgresv1.BGClusterSpec) error {
+	logger := log.FromContext(ctx)
+
+	member := &bestgresv1.BGCluster{}
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: sharded.Namespace}, member)
+	if errors.IsNotFound(err) {
+		role := workerRole
+		if group == topology.CoordinatorGroup {
+			role = coordinatorRole
+		}
+		member = &bestgresv1.BGCluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: sharded.Namespace,
+				Labels: map[string]string{
+					bgClusterPartOfLabel: sharded.Name,
+					bgClusterRoleLabel:   role,
+					topology.GroupLabel:  strconv.Itoa(group),
+				},
+				Annotations: map[string]string{topology.DatabaseAnnotation: sharded.Spec.GetDatabase()},
+			},
+			Spec: spec,
+		}
+		if err := ctrl.SetControllerReference(sharded, member, r.Scheme); err != nil {
+			return err
+		}
+		logger.Info("Creating a new BGCluster", "BGCluster.Name", name)
+		return r.Create(ctx, member)
+	}
 	if err != nil {
 		return err
 	}
 
-	// Update worker list annotation on coordinator
-	return r.updateWorkerListAnnotation(ctx, bgShardedCluster)
+	if !metav1.IsControlledBy(member, sharded) {
+		return fmt.Errorf("BGCluster %s exists and does not belong to this BGShardedCluster", name)
+	}
+	if member.DeletionTimestamp != nil || reflect.DeepEqual(member.Spec, spec) {
+		return nil
+	}
+	member.Spec = spec
+	logger.Info("Updating BGCluster", "BGCluster.Name", name)
+	return r.Update(ctx, member)
 }
 
-func (r *BGShardedClusterReconciler) reconcileWorkerBGClusters(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) ([]string, error) {
-	workerClusters := []string{}
-	for i := 0; i < int(bgShardedCluster.Spec.Shards); i++ {
-		workerName := fmt.Sprintf("%s-worker-%d", bgShardedCluster.Name, i)
-		if err := r.reconcileBGCluster(ctx, bgShardedCluster, workerName, bgShardedCluster.Spec.Workers, false); err != nil {
-			return nil, err
-		}
-		workerClusters = append(workerClusters, workerName)
-	}
-	
-	// Update coordinator annotations based on worker statuses
-	if err := r.updateCoordinatorAnnotations(ctx, bgShardedCluster); err != nil {
+// legacyMembers returns the members that were created before Patroni managed Citus
+func (r *BGShardedClusterReconciler) legacyMembers(ctx context.Context, sharded *bestgresv1.BGShardedCluster) ([]string, error) {
+	members := &bestgresv1.BGClusterList{}
+	if err := r.List(ctx, members, client.InNamespace(sharded.Namespace),
+		client.MatchingLabels{bgClusterPartOfLabel: sharded.Name}); err != nil {
 		return nil, err
 	}
-
-	return workerClusters, nil
-}
-
-func (r *BGShardedClusterReconciler) reconcileBGCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, name string, spec bestgresv1.BGClusterSpec, isCoordinator bool) error {
-	bgCluster := &bestgresv1.BGCluster{}
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: bgShardedCluster.Namespace}, bgCluster)
-
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return r.createBGCluster(ctx, bgShardedCluster, name, spec, isCoordinator)
-		}
-		return err
-	}
-	return r.updateBGCluster(ctx, bgCluster, spec)
-}
-
-func (r *BGShardedClusterReconciler) createBGCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, name string, spec bestgresv1.BGClusterSpec, isCoordinator bool) error {
-	logger := log.FromContext(ctx)
-
-	bgCluster := &bestgresv1.BGCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: bgShardedCluster.Namespace,
-			Labels: map[string]string{
-				"bgcluster.bestgres.io/part-of": bgShardedCluster.Name,
-				"bgcluster.bestgres.io/role":    map[bool]string{true: "coordinator", false: "worker"}[isCoordinator],
-			},
-		},
-		Spec: spec,
-	}
-
-	if err := ctrl.SetControllerReference(bgShardedCluster, bgCluster, r.Scheme); err != nil {
-		return err
-	}
-
-	logger.Info("Creating a new BGCluster", "BGCluster.Namespace", bgCluster.Namespace, "BGCluster.Name", bgCluster.Name)
-	return r.Create(ctx, bgCluster)
-}
-
-func (r *BGShardedClusterReconciler) updateBGCluster(ctx context.Context, bgCluster *bestgresv1.BGCluster, spec bestgresv1.BGClusterSpec) error {
-	logger := log.FromContext(ctx)
-
-	if !reflect.DeepEqual(bgCluster.Spec, spec) {
-		bgCluster.Spec = spec
-		logger.Info("Updating BGCluster", "BGCluster.Namespace", bgCluster.Namespace, "BGCluster.Name", bgCluster.Name)
-		return r.Update(ctx, bgCluster)
-	}
-
-	return nil
-}
-
-func (r *BGShardedClusterReconciler) updateWorkerListAnnotation(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
-	coordinatorName := fmt.Sprintf("%s-coordinator", bgShardedCluster.Name)
-	coordinator := &bestgresv1.BGCluster{}
-	err := r.Get(ctx, types.NamespacedName{Name: coordinatorName, Namespace: bgShardedCluster.Namespace}, coordinator)
-	if err != nil {
-		return err
-	}
-
-	workerList := make([]string, bgShardedCluster.Spec.Shards)
-	for i := 0; i < int(bgShardedCluster.Spec.Shards); i++ {
-		workerList[i] = fmt.Sprintf("%s-worker-%d", bgShardedCluster.Name, i)
-	}
-
-	// Marshal the worker list to JSON
-	workerListJSON, err := json.Marshal(workerList)
-	if err != nil {
-		return fmt.Errorf("failed to marshal worker list to JSON: %w", err)
-	}
-
-	if coordinator.Annotations == nil {
-		coordinator.Annotations = make(map[string]string)
-	}
-	coordinator.Annotations[workerListAnnotation] = string(workerListJSON)
-
-	return r.Update(ctx, coordinator)
-}
-
-
-// updateCoordinatorAnnotations updates the coordinator annotations based on the worker initialization status
-func (r *BGShardedClusterReconciler) updateCoordinatorAnnotations(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
-	log := ctrl.LoggerFrom(ctx)
-
-	coordinatorName := fmt.Sprintf("%s-coordinator", bgShardedCluster.Name)
-	log.Info("Fetching coordinator BGCluster", "Coordinator.Name", coordinatorName, "Namespace", bgShardedCluster.Namespace)
-	
-	coordinator := &bestgresv1.BGCluster{}
-	err := r.Get(ctx, types.NamespacedName{Name: coordinatorName, Namespace: bgShardedCluster.Namespace}, coordinator)
-	if err != nil {
-		log.Error(err, "Failed to get coordinator BGCluster", "Coordinator.Name", coordinatorName)
-		return err
-	}
-
-	updated := false
-	if coordinator.Annotations == nil {
-		coordinator.Annotations = make(map[string]string)
-	}
-
-	log.Info("Starting to process worker nodes", "TotalShards", bgShardedCluster.Spec.Shards)
-
-	for i := 0; i < int(bgShardedCluster.Spec.Shards); i++ {
-		workerName := fmt.Sprintf("%s-worker-%d", bgShardedCluster.Name, i)
-		log.Info("Fetching worker BGCluster", "Worker.Name", workerName, "Namespace", bgShardedCluster.Namespace)
-		
-		worker := &bestgresv1.BGCluster{}
-		err := r.Get(ctx, types.NamespacedName{Name: workerName, Namespace: bgShardedCluster.Namespace}, worker)
-		if err != nil {
-			log.Error(err, "Failed to get worker BGCluster", "Worker.Name", workerName)
-			return err
-		}
-
-		initStatus, exists := worker.Annotations[initializedAnnotation]
-		log.Info("Checking worker initialization status", "Worker.Name", workerName, "Initialized", exists, "Status", initStatus)
-		
-		if exists {
-			coordinatorAnnotationKey := fmt.Sprintf("bgshardedcluster.bestgres.io/%s-initialized", workerName)
-			if coordinator.Annotations[coordinatorAnnotationKey] != initStatus {
-				log.Info("Updating coordinator annotation", "AnnotationKey", coordinatorAnnotationKey, "InitStatus", initStatus)
-				coordinator.Annotations[coordinatorAnnotationKey] = initStatus
-				updated = true
-			} else {
-				log.Info("Coordinator annotation already up-to-date", "AnnotationKey", coordinatorAnnotationKey, "InitStatus", initStatus)
-			}
-		} else {
-			log.Info("Worker does not have the initialized annotation", "Worker.Name", workerName)
+	names := []string{}
+	for i := range members.Items {
+		if isLegacyShardedMember(&members.Items[i]) {
+			names = append(names, members.Items[i].Name)
 		}
 	}
+	return names, nil
+}
 
-	if updated {
-		log.Info("Updating coordinator with new annotations", "Coordinator.Name", coordinatorName)
-		if err := r.Update(ctx, coordinator); err != nil {
-			log.Error(err, "Failed to update coordinator BGCluster", "Coordinator.Name", coordinatorName)
-			return err
-		}
-		log.Info("Coordinator BGCluster updated successfully", "Coordinator.Name", coordinatorName)
-	} else {
-		log.Info("No updates to coordinator annotations needed", "Coordinator.Name", coordinatorName)
+// readReport returns what the coordinator primary last said about Citus, or nil if there is none
+func readReport(ctx context.Context, c client.Client, namespace, shardedCluster string) (*topology.Report, error) {
+	coordinator := &bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: topology.CoordinatorName(shardedCluster)}}
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(roleSelectorForBGCluster(coordinator, primaryRole))); err != nil {
+		return nil, err
 	}
-
-	return nil
+	for _, pod := range pods.Items {
+		encoded := pod.Annotations[topology.ReportAnnotation]
+		if encoded == "" || pod.DeletionTimestamp != nil {
+			continue
+		}
+		report := &topology.Report{}
+		if err := json.Unmarshal([]byte(encoded), report); err != nil {
+			return nil, fmt.Errorf("failed to parse the report of pod %s: %w", pod.Name, err)
+		}
+		return report, nil
+	}
+	return nil, nil
 }

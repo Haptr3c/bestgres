@@ -6,6 +6,7 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
@@ -24,9 +25,11 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 		return err
 	}
 
-	configMapNames := []string{
-		bgCluster.Name + "-config",
-		bgCluster.Name + "-leader",
+	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
+	// name would find the identity of the old one and refuse to start.
+	configMapNames := []string{}
+	for _, suffix := range []string{"-config", "-leader", "-sync", "-failover"} {
+		configMapNames = append(configMapNames, patroniObjectPrefix(bgCluster)+suffix)
 	}
 
 	for _, cmName := range configMapNames {
@@ -84,7 +87,7 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	log := ctrl.LoggerFrom(ctx)
 	configMapKey := "postgres.yaml"
 
-	spiloConfig, err := r.createSpiloConfiguration()
+	spiloConfig, err := r.createSpiloConfiguration(bgCluster)
 	if err != nil {
 		return err
 	}
@@ -142,14 +145,28 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	})
 }
 
-func (r *BGClusterReconciler) createSpiloConfiguration() (string, error) {
-	baseConfig := map[string]interface{}{
-		"bootstrap": map[string]interface{}{
-			"initdb": []map[string]string{
-				{"auth-host": "scram-sha-256"},
-				{"auth-local": "trust"},
-			},
+func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster) (string, error) {
+	bootstrap := map[string]interface{}{
+		"initdb": []map[string]string{
+			{"auth-host": "scram-sha-256"},
+			{"auth-local": "trust"},
 		},
+	}
+	baseConfig := map[string]interface{}{"bootstrap": bootstrap}
+
+	if group, sharded := citusGroup(bgCluster); sharded {
+		// This turns on Patroni's Citus support. It is passed as configuration and not as PATRONI_*
+		// variables, because Spilo removes those before it starts Patroni.
+		baseConfig["citus"] = map[string]interface{}{
+			"group":    group,
+			"database": bgCluster.Annotations[topology.DatabaseAnnotation],
+		}
+		// Citus moves shards with logical replication
+		bootstrap["dcs"] = map[string]interface{}{
+			"postgresql": map[string]interface{}{
+				"parameters": map[string]string{"wal_level": "logical"},
+			},
+		}
 	}
 
 	// TODO enable user-supplied configuration options

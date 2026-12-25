@@ -42,6 +42,11 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         return ctrl.Result{}, client.IgnoreNotFound(err)
     }
 
+    // The BGShardedCluster reports what to do about these. Changing anything would break them.
+    if isLegacyShardedMember(bgCluster) {
+        return ctrl.Result{}, nil
+    }
+
     // Create or update resources
     if err := r.reconcileHeadlessService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err

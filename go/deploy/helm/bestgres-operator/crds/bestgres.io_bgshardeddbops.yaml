@@ -85,10 +85,12 @@ spec:
                     minimum: 0
                     type: integer
                   op:
-                    description: Op specifies the operation to perform (e.g., benchmark,
-                      repack, restart, vacuum)
+                    description: |-
+                      Op specifies the operation to perform. rebalance spreads the shards evenly over the workers,
+                      the other operations run on every member cluster
                     enum:
                     - benchmark
+                    - rebalance
                     - repack
                     - restart
                     - vacuum

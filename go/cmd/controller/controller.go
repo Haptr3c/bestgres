@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"time"
-
 )
 
 const (
@@ -14,7 +13,6 @@ const (
 	bgClusterNameLabel                = "bgcluster.bestgres.io/name"
 	bgClusterPartOfLabel   		      = "bgcluster.bestgres.io/part-of"
 	bgClusterInitializedAnnotation 	  = "bgcluster.bestgres.io/initialized"
-	bgShardedClusterWorkersAnnotation = "bgshardedcluster.bestgres.io/workers"
 )
 
 var podName = os.Getenv("POD_NAME")
@@ -34,9 +32,7 @@ func RunController() {
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
-	// first we need to modify the spilo configuration
-	hackConfigs(bgCluster)
-	// then we run the main container command
+	// first we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {
 		code := <-exited
@@ -46,24 +42,18 @@ func RunController() {
 
 	// wait for the database to be ready
 	// otherwise we can't run any SQL commands
-	err := waitForDatabase(5 * time.Minute)
+	primary, err := waitForDatabase(5 * time.Minute)
 	if err != nil {
 		log.Printf("Error waiting for database: %v", err)
 		os.Exit(1)
 	}
 
-	// run the appropriate bootstrap commands based on the BGCluster type
-	switch {
-	case !isPartOfShardedCluster(bgCluster):
-		bootstrapStandaloneBGCluster(bgCluster, c)
-	case isWorkerNode(bgCluster):
-		bootstrapWorkerNode(bgCluster, c)
-	case isCoordinatorNode(bgCluster):
-		bootstrapCoordinatorNode(bgCluster, c)
-	default:
-		log.Println("Cannot determine BGCluster type. Exiting.")
-		os.Exit(1)
+	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
+	// can depend on the workers.
+	if isPartOfShardedCluster(bgCluster) && isCoordinatorNode(bgCluster) {
+		go newCitusManager(bgCluster, c).run()
 	}
+	bootstrapBGCluster(bgCluster, c, primary)
 
 	// The container lives as long as its main process
 	select {}
