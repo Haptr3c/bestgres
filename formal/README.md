@@ -32,6 +32,7 @@ You cannot say that Bestgres is proven correct, or free of bugs. Leave out every
 | [InterruptedRestore](InterruptedRestore.tla) | A restored cluster is only ready at the point that was asked for, and gets there however it is interrupted, since PR 6 | 3 interruptions or failures |
 | [StandbyPromotion](StandbyPromotion.tla) | A promoted standby has everything that is in the bucket, since PR 11, if no pod that was disconnected takes over during the promotion | 2 pods, 4 WAL files, 2 outages of the bucket. Standalone clusters only |
 | [ShardedStandby](ShardedStandby.tla) | All members of a sharded standby are promoted at the same restore point, if no pod that was disconnected takes over during the promotion | 2 restore points; 2 workers without failures, or 1 worker with 1 failover, or 1 worker with 1 lost coordinator pod and 1 operator restart. The number of workers does not change |
+| [VersionUpgrade](VersionUpgrade.tla) | An upgrade to a new major version keeps every confirmed write, all members of a sharded cluster change or none, clients never reach members with different versions, and the cluster always becomes available again. **Only with four fixes that PR 27 does not have**, see below | standalone with 2 instances: 2 writes, 2 node failures, 1 failed Job, 2 changes of the image. Sharded: a coordinator and 1 worker with 2 instances, 1 write, 1 node failure, 1 failed Job, 1 change of the image; or 3 members with 1 instance each and 2 changes |
 
 ### Problems the models found
 
@@ -46,6 +47,10 @@ You cannot say that Bestgres is proven correct, or free of bugs. Leave out every
 | A restore point can be `Completed` although a failover removed it, or be lost by a later one | `point-failover`, `point-failover-later` | model only | PR 6 |
 | A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only | PR 11, except for a disconnected pod (`standby-pr11-disconnected`) |
 | An operator that restarts and reads an old state could set an older target, or miss that the promotion had started. A new leader could also promote at a target it had not updated. Then the shards do not match | `sharded-first-version` | model only | the second version of the sharded standby, before it was merged |
+| If a node with a primary fails after the upgrade was prepared and before the pods stop, the upgrade converts an outdated volume and deletes the one with the latest writes | `upgrade-failover` | the Go code of the operator, in a unit test. That the Job accepts the volume: model only | open |
+| Upgrading a sharded cluster while a replica is not ready closes it to clients until the replica is ready | `upgrade-replica-down` | the Go code, in a unit test | open |
+| If the image is changed again during the upgrade of a sharded cluster, a member can wait forever, closed to clients | `upgrade-image-again` | model only | open |
+| If pod 1 was the last primary and all pods have stopped, pod 0 waits for pod 1, and Kubernetes does not start pod 1 before pod 0 is ready | `upgrade-rolled-back` | model only | open |
 
 The scenarios `drain`, `drain-old-state-checked`, `move-synchronous`, `request-pr18`, `point-pr6`, `restore-pr6`,
 `standby-pr11` and all `sharded-...` except `sharded-first-version` follow the fixed code. Whether the code is written like its model is not
@@ -81,6 +86,10 @@ Per model:
   are connected to the leader. The model counts whole WAL files, so it does not cover a pod that takes over with half a file.
 - **ShardedStandby:** the gate hands out exactly the WAL up to the restore point. The search for restore points in the
   bucket always finds the newest one. A failover and an old state of the operator are not combined in one run.
+
+- **VersionUpgrade:** a Job either works or leaves the volume as it was. `pg_upgrade` itself, extensions and backups are not modelled, and
+  switching to the converted database does not fail. Replication is synchronous. The informer cache can be late when the
+  first instance is chosen, but is up to date in all other places. A node that failed comes back, or its pod is deleted.
 
 ## Changing the code
 
