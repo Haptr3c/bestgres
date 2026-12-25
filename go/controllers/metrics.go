@@ -21,7 +21,9 @@ var (
 	clusterInstancesDesc = operatorDesc("cluster_instances", "Wanted instances", "bgcluster")
 	clusterReadyDesc     = operatorDesc("cluster_ready_instances", "Ready instances", "bgcluster")
 	clusterAvailableDesc = operatorDesc("cluster_available", "Whether the database accepts writes", "bgcluster")
-	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters with backups.", "bgcluster")
+	standbyDesc          = operatorDesc("cluster_standby", "Whether the cluster follows another one and does not accept writes", "bgcluster")
+	standbyProblemDesc   = operatorDesc("cluster_standby_problem", "Whether a standby cannot follow its source. Only for standbys.", "bgcluster")
+	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters that make backups.", "bgcluster")
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
 
@@ -29,6 +31,8 @@ var (
 	shardedAvailableDesc = operatorDesc("sharded_cluster_available", "Whether the coordinator and all workers accept writes", "bgshardedcluster")
 	shardedShardsDesc    = operatorDesc("sharded_cluster_shards", "Table shards on a worker", "bgshardedcluster", "bgcluster")
 	rebalanceFailedDesc  = operatorDesc("sharded_cluster_rebalance_failed", "Whether the latest move of shards between workers failed", "bgshardedcluster")
+	restorePointTimeDesc = operatorDesc("sharded_cluster_standby_restore_point_time_seconds",
+		"Everything the source committed before this Unix time is in the standby", "bgshardedcluster")
 )
 
 // ClusterCollector turns the resources in the operator's cache into metrics
@@ -39,8 +43,8 @@ type ClusterCollector struct {
 
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
-		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc,
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
+		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 	} {
 		descs <- desc
 	}
@@ -81,7 +85,16 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 		send(clusterReadyDesc, float64(cluster.Status.ReadyInstances), cluster.Name)
 		send(clusterAvailableDesc, boolValue(meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable)), cluster.Name)
 
-		if cluster.Spec.Backup == nil {
+		standby := cluster.Status.Standby
+		following := cluster.Spec.Standby != nil && (standby == nil || standby.Phase != bestgresv1.StandbyPromoted)
+		send(standbyDesc, boolValue(following), cluster.Name)
+		if following {
+			// While it is promoted, the message says what that waits for
+			send(standbyProblemDesc, boolValue(standby != nil && standby.Message != "" && standby.Phase != bestgresv1.StandbyPromoting), cluster.Name)
+		}
+
+		// A standby starts its own backups when it is promoted
+		if cluster.Spec.Backup == nil || following {
 			continue
 		}
 		send(archivingDesc, boolValue(cluster.Status.Backup != nil && cluster.Status.Backup.Archiving), cluster.Name)
@@ -97,6 +110,9 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 		send(shardedReadyDesc, boolValue(sharded.Status.Status == shardedClusterReady), sharded.Name)
 		send(shardedAvailableDesc, boolValue(meta.IsStatusConditionTrue(sharded.Status.Conditions, bestgresv1.ConditionAvailable)), sharded.Name)
 		send(rebalanceFailedDesc, boolValue(sharded.Status.Rebalance != nil && sharded.Status.Rebalance.State == "failed"), sharded.Name)
+		if standby := sharded.Status.Standby; followsShardedSource(sharded) && standby != nil && standby.RestorePointTime != nil {
+			send(restorePointTimeDesc, float64(standby.RestorePointTime.Unix()), sharded.Name)
+		}
 		for _, shard := range sharded.Status.Shards {
 			send(shardedShardsDesc, float64(shard.Placements), sharded.Name, shard.Name)
 		}

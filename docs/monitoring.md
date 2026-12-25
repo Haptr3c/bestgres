@@ -52,11 +52,11 @@ Without the Prometheus operator, scrape the ports above and use [alerts.yaml](..
 
 | Metrics | What they show |
 |---|---|
-| `bestgres_cluster_*` | Phase, instances, and whether archiving and backups work, for every `BGCluster` |
-| `bestgres_sharded_cluster_*` | Whether all members are ready, shards per worker, and failed rebalances |
+| `bestgres_cluster_*` | Phase, instances, and whether archiving, backups and following a source work, for every `BGCluster` |
+| `bestgres_sharded_cluster_*` | Whether all members are ready, shards per worker, failed rebalances, and how far a standby is |
 | `bestgres_pg_*` | Connections, replication lag and slots, WAL, database sizes, rows, locks and transaction age, for every instance |
 | `bestgres_volume_*` | Size and free space of the data volume |
 
-The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances and a missing operator.
+The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
 The metrics contain the names of databases, but no data or queries. They have no password, so use a NetworkPolicy if other workloads must not read them.

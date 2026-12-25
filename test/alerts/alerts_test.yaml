@@ -51,6 +51,26 @@ tests:
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresClusterDegraded", alertstate="firing"})', eval_time: 45m, exp_samples: [{labels: '{bgcluster="stuck"}', value: 1}]}
 
+- name: standbys that follow, are stuck, are down, and whose source makes no restore points
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="fine", phase="Unavailable"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby{namespace="n", bgcluster="fine"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby_problem{namespace="n", bgcluster="fine"}', values: '0x240'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="fine"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby_problem{namespace="n", bgcluster="stuck"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby{namespace="n", bgcluster="down"}', values: '1x240'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="down"}', values: '0x240'}
+  - {series: 'bestgres_sharded_cluster_standby_restore_point_time_seconds{namespace="n", bgshardedcluster="recent"}', values: '0+60x240'}
+  - {series: 'bestgres_sharded_cluster_standby_restore_point_time_seconds{namespace="n", bgshardedcluster="old"}', values: '0x240'}
+  promql_expr_test:
+  - expr: 'count by (alertname, bgcluster, bgshardedcluster) (ALERTS{alertstate="firing"})'
+    eval_time: 3h
+    exp_samples:
+    - {labels: '{alertname="BestgresStandbyNotFollowing", bgcluster="stuck"}', value: 1}
+    - {labels: '{alertname="BestgresStandbyNotFollowing", bgcluster="down"}', value: 1}
+    - {labels: '{alertname="BestgresShardedStandbyBehind", bgshardedcluster="old"}', value: 1}
+
 - name: the operator is gone
   interval: 1m
   input_series:
