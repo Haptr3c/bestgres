@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"log"
 	"os"
 	"time"
@@ -36,7 +37,11 @@ func RunController() {
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
-	// first we run the main container command
+	// Must happen before Patroni starts
+	data := newDataDirectory(c, bgCluster)
+	retry("check the data directory", data.prepare)
+
+	// then we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {
 		code := <-exited
@@ -57,6 +62,13 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
+	retry("record that the database is complete", data.complete)
+	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
+		retry("connect the restored member to the others", func(ctx context.Context) error {
+			return liftCitusFence(ctx, queryPsql)
+		})
+	}
+
 	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
 	// can depend on the workers.
 	if isPartOfShardedCluster(bgCluster) && isCoordinatorNode(bgCluster) {
@@ -69,4 +81,12 @@ func RunController() {
 
 	// The container lives as long as its main process
 	select {}
+}
+
+// retry repeats something that has to succeed before the start can go on
+func retry(description string, action func(ctx context.Context) error) {
+	for err := action(context.Background()); err != nil; err = action(context.Background()) {
+		log.Printf("Failed to %s, trying again: %v", description, err)
+		time.Sleep(5 * time.Second)
+	}
 }
