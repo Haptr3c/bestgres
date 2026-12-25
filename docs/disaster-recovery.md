@@ -1,7 +1,8 @@
 # Disaster recovery
 
 A standby is a `BGCluster` in another region, or in any other Kubernetes cluster, that keeps following a source
-cluster. It is read-only until you promote it.
+cluster. It is read-only until you promote it. A `BGShardedCluster` can have one too, see
+[sharded clusters](#sharded-clusters).
 
 It follows the source through the source's [backup repository](backup.md). The two clusters never connect to each other,
 so there is no network to set up between regions, and nothing in the source knows about the standby.
@@ -112,13 +113,69 @@ from the backups of the promoted cluster, and then switch over as above:
 2. Delete the old source, and its volumes when you are sure that you do not need them.
 3. Create a standby in region A with the `status.backup.path` of the promoted cluster.
 
+## Sharded clusters
+
+The shards of a sharded cluster only match each other at a [restore point](backup.md#sharded-clusters). So all members
+of a sharded standby stop at one restore point, and continue when the next one is in the bucket of every member. You can
+promote the standby at any time, and it always comes up with shards that match.
+
+**How much can be lost:** everything since the last restore point that reached the bucket. With one every minute, that is
+one to two minutes of changes.
+
+1. Turn on backups and `restorePointSchedule` in the source. `* * * * *` makes a restore point every minute.
+2. Copy the Secret `<source>-credentials` to the other Kubernetes cluster. All members share it.
+3. Create the standby, with the same `database` as the source. [examples/bgshardedcluster-standby.yaml](../examples/bgshardedcluster-standby.yaml) is a complete
+   example:
+
+```yaml
+spec:
+  shards: 2
+  standby:
+    coordinator: # and the same for each worker, in order
+      s3: {bucket: shop-backups, region: eu-west-1, endpoint: s3.eu-west-1.amazonaws.com, credentialsSecret: backup-s3}
+      path: /default/shop-coordinator/6f1c... # status.backup.path of the BGCluster shop-coordinator
+    workers:
+      - {s3: {...}, path: /default/shop-worker-0/91ab...}
+      - {s3: {...}, path: /default/shop-worker-1/c07d...}
+    credentialsSecret: shop-source
+```
+
+```
+$ kubectl get bgshardedcluster shop -o jsonpath='{.status.standby}'
+{"phase":"Following","restorePoint":"shop-202612250537-1798177032359658224","restorePointTime":"2026-12-25T05:37:12Z"}
+```
+
+`restorePointTime` is what to watch: everything the source committed up to then is safe. It stands still when the source
+cannot make restore points any more, for example because one of its workers is down.
+
+Promotion works the same, with `standby.promote: true` on the `BGShardedCluster`. The members are promoted once all of
+them are at the same restore point. As with a single cluster, check first that all pods are ready. `status` becomes
+`Ready` when they are connected to each other. There is no `force`, because without a common restore point the shards
+would not match. Once `restorePoint` has the newest one, a promotion does not need the bucket. If a member loses all its
+volumes after `phase` became `Promoting`, it cannot get back to that restore point from a newer backup. Then the
+promotion waits forever, and you need a new standby.
+
+What is different from a standalone standby:
+
+- **To switch over without losing anything**, stop your applications, create a
+  [`BGRestorePoint`](backup.md#sharded-clusters) in the source, and wait until `restorePointTime` is not older than it.
+  Then promote the standby and stop the source. Changes made after the restore point stay behind.
+- **Queries on distributed tables do not work before the promotion.** The members of the standby cannot connect to each
+  other yet, and Bestgres blocks connections to the members of the source, which the standby has a copy of the addresses
+  of.
+- **When you add a worker to the source**, the standby stays at its last restore point and says so in `message`. Wait for
+  the first backup of the new worker, then raise `shards` and add the worker to `standby.workers`. When you remove one,
+  lower both. The standby keeps its copy until all members are past the removal.
+- A member of the standby reads the same WAL file again every five seconds while it waits. That is why its log repeats
+  `invalid record length` and `waiting for WAL`. Both are normal there.
+
 ## Upgrade the source to a new major version
 
 [Upgrade](./operations.md#upgrade-to-a-new-major-version) the source, wait for its new full backup, and create a new standby
-with the new image. The old standby cannot follow any more. Delete it when the new one follows.
+with the new image. The old standby cannot follow any more. Delete it when the new one follows. This is the same for a
+sharded cluster.
 
 ## Not supported yet
 
-- Standbys of sharded clusters.
 - Streaming directly from the source, which would lose less than a minute of changes but needs a network connection
   between the regions.

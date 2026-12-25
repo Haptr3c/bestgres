@@ -58,10 +58,57 @@ type StandbyStatus struct {
 	LastTransactionTime *metav1.Time `json:"lastTransactionTime,omitempty"`
 	// WAL position up to which changes were applied
 	ReplayedLSN string `json:"replayedLSN,omitempty"`
-	// WAL segments that are in the repository and still have to be applied
+	// Restore point that a member of a sharded cluster waits at
+	RestorePoint string `json:"restorePoint,omitempty"`
+	// WAL segments that are in the repository and still have to be applied. Not used for members of
+	// a sharded cluster.
 	PendingSegments int64 `json:"pendingSegments"`
 	// Why the standby cannot follow its source, or what a promotion waits for
 	Message string `json:"message,omitempty"`
 	// When it was promoted
+	PromotionTime *metav1.Time `json:"promotionTime,omitempty"`
+}
+
+// ShardedStandbySpec makes a sharded cluster follow another one through the backup repositories of
+// its members. The source needs restore points, because the standby moves from one to the next.
+// +kubebuilder:validation:XValidation:rule="has(self.coordinator.path) && self.workers.all(w, has(w.path))",message="every repository needs a path, which is the path of that member's backups"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.promote || self.promote",message="a promoted cluster cannot become a standby again. Create a new standby instead"
+// +kubebuilder:object:generate=true
+type ShardedStandbySpec struct {
+	// Backups of the source's coordinator
+	// +kubebuilder:validation:Required
+	Coordinator BackupRepository `json:"coordinator"`
+	// Backups of the source's workers, in order. Add an entry, and raise shards, when the source
+	// gets another worker.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	Workers []BackupRepository `json:"workers"`
+	// Secret with the source cluster's passwords. It is a copy of the Secret <source>-credentials.
+	// +kubebuilder:validation:MinLength=1
+	CredentialsSecret string `json:"credentialsSecret"`
+	// Stop following the source and accept writes. This cannot be undone. It does not stop the
+	// source, so make sure that nothing writes to it any more.
+	// +kubebuilder:default=false
+	Promote bool `json:"promote"`
+	// Number of processes that every member uses to fetch files
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=999
+	// +kubebuilder:default=4
+	ProcessMax int32 `json:"processMax,omitempty"`
+}
+
+// ShardedStandbyStatus reports how far a sharded standby has followed its source
+// +kubebuilder:object:generate=true
+type ShardedStandbyStatus struct {
+	Phase StandbyPhase `json:"phase,omitempty"`
+	// Latest restore point that all members have reached
+	RestorePoint string `json:"restorePoint,omitempty"`
+	// Everything the source committed before this moment is in the standby. Later changes are lost
+	// if the source is lost now.
+	RestorePointTime *metav1.Time `json:"restorePointTime,omitempty"`
+	// Why the standby cannot follow its source, or what a promotion waits for
+	Message string `json:"message,omitempty"`
+	// When all members were promoted
 	PromotionTime *metav1.Time `json:"promotionTime,omitempty"`
 }

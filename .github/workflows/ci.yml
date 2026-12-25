@@ -257,6 +257,13 @@ jobs:
   e2e-standby:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: standby}
+          - {test: standby-sharded, database: app}
+          - {test: standby-sharded, database: postgres}
     env:
       POSTGRES_IMAGE: bestgres/postgres:e2e
       S3_IMAGE: bestgres/seaweedfs:e2e
@@ -276,7 +283,9 @@ jobs:
             helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
             kubectl rollout status deployment/bestgres-operator --timeout=120s
           done
-      - run: test/e2e/standby.sh
+      - run: test/e2e/${{ matrix.test }}.sh
+        env:
+          DATABASE: ${{ matrix.database }}
       - name: Diagnostics
         if: failure()
         run: |
@@ -284,8 +293,8 @@ jobs:
           for region in kind-region-a kind-region-b; do
             echo "=== $region"
             kubectl config use-context "$region"
-            kubectl get pods,bgclusters,bgbackups -o wide || true
-            kubectl get bgclusters,bgbackups -o yaml || true
+            kubectl get pods,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o wide || true
+            kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
             kubectl logs deployment/bestgres-operator --tail=150 || true
             for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
           done

@@ -8,13 +8,17 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strconv"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/pgbackrest"
+	"bestgres/topology"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +44,9 @@ type standbyRunner struct {
 	// replayed is the last position seen, and since is when it was first seen
 	replayed string
 	since    time.Time
+	// sharded is set for members of a sharded cluster, which move from one restore point to the next
+	sharded bool
+	gateDir string
 	// complete is the position at which nothing was missing in the repository, and completeSince is when
 	// that was first seen
 	complete      string
@@ -52,18 +59,24 @@ type standbyRunner struct {
 	query      func(ctx context.Context, database, sql string) (string, error)
 	answersOK  func(path string) bool
 	promote    func(ctx context.Context) error
+	leave      func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error
 	now        func() time.Time
 }
 
-func runStandbyLoop(c client.Client, clusterName string) {
+func runStandbyLoop(c client.Client, bgCluster *bestgresv1.BGCluster) {
 	r := &standbyRunner{
 		Client:     c,
-		cluster:    types.NamespacedName{Name: clusterName, Namespace: namespace},
+		cluster:    client.ObjectKeyFromObject(bgCluster),
+		sharded:    isPartOfShardedCluster(bgCluster),
+		gateDir:    pgbackrest.StandbyGateDir,
 		pgbackrest: querySourceRepository,
 		query:      queryPsql,
 		answersOK:  patroniAnswersOK,
 		promote:    leaveStandbyCluster,
-		now:        time.Now,
+		leave: func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			return leaveSourceMembers(ctx, c, bgCluster)
+		},
+		now: time.Now,
 	}
 	for {
 		done, err := r.step(context.Background())
@@ -80,7 +93,7 @@ func runStandbyLoop(c client.Client, clusterName string) {
 // step returns true when the cluster is promoted, because nothing is left to do then.
 func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 	primary := r.answersOK("/primary")
-	if !primary && !r.answersOK("/standby-leader") {
+	if !primary && !r.answersOK("/standby-leader") && !r.sharded {
 		return false, nil
 	}
 	bgCluster := &bestgresv1.BGCluster{}
@@ -88,15 +101,34 @@ func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("reading the cluster: %w", err)
 	}
 
+	if standbyPromoted(bgCluster) {
+		if r.sharded {
+			// Every pod has its own copy of this setting. The leader has removed the source's
+			// addresses, so the replicas do not need to be blocked any more.
+			if err := liftCitusFence(ctx, r.query); err != nil {
+				return false, fmt.Errorf("allowing connections between members: %w", err)
+			}
+		}
+		return true, nil
+	}
+	if !primary && r.sharded && !r.answersOK("/standby-leader") {
+		return false, nil
+	}
 	if primary {
-		if old := bgCluster.Status.Standby; old != nil && old.Phase == bestgresv1.StandbyPromoted {
-			return true, nil
+		if r.sharded {
+			if err := r.leave(ctx, bgCluster); err != nil {
+				return false, fmt.Errorf("removing the addresses of the source: %w", err)
+			}
+			if err := liftCitusFence(ctx, r.query); err != nil {
+				return false, fmt.Errorf("allowing connections between members: %w", err)
+			}
 		}
 		log.Println("Standby: promoted, this cluster accepts writes now")
 		status := bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoted}
 		if old := bgCluster.Status.Standby; old != nil {
 			status.LastTransactionTime = old.LastTransactionTime
 			status.ReplayedLSN = old.ReplayedLSN
+			status.RestorePoint = old.RestorePoint
 			if old.Message == forcedMessage {
 				status.Message = old.Message
 			}
@@ -110,7 +142,13 @@ func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 	if spec := bgCluster.Spec.Standby; spec != nil && spec.Promote {
 		return false, r.promoteWhenComplete(ctx, bgCluster, spec.Force)
 	}
-	if old := bgCluster.Status.Standby; old != nil && old.Phase == bestgresv1.StandbyFollowing && r.now().Before(r.nextStatus) {
+	target, err := standbyTarget(bgCluster)
+	if err != nil {
+		return false, err
+	}
+	// The other members wait for one that has not reached its target, so that is checked every time
+	if old := bgCluster.Status.Standby; old != nil && old.Phase == bestgresv1.StandbyFollowing && r.now().Before(r.nextStatus) &&
+		(target == nil || target.Name == old.RestorePoint) {
 		return false, nil
 	}
 	r.nextStatus = r.now().Add(standbyStatusInterval)
@@ -119,7 +157,11 @@ func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	status := position.status(bestgresv1.StandbyFollowing)
-	if err := r.compare(position, &status); err != nil {
+	if r.sharded {
+		if err := r.checkRestorePoint(bgCluster, &status); err != nil {
+			return false, err
+		}
+	} else if err := r.compare(position, &status); err != nil {
 		status.Message = fmt.Sprintf("cannot read the source's backup repository: %v", err)
 	}
 	return false, r.patchStatus(ctx, bgCluster, status)
@@ -137,6 +179,9 @@ const forcedMessage = "promoted with force, so changes that were only in the sou
 func (r *standbyRunner) promoteWhenComplete(ctx context.Context, bgCluster *bestgresv1.BGCluster, force bool) error {
 	if r.left {
 		return nil // Patroni is promoting it
+	}
+	if r.sharded {
+		return r.promoteAtRestorePoint(ctx, bgCluster)
 	}
 	status := bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoting}
 	position, err := r.position(ctx)
@@ -157,6 +202,33 @@ func (r *standbyRunner) promoteWhenComplete(ctx context.Context, bgCluster *best
 	if status.Message != "" && !force {
 		return nil
 	}
+	return r.leaveStandby(ctx)
+}
+
+// promoteAtRestorePoint promotes a member of a sharded cluster. The operator asks for that when all
+// members have reached the same restore point, but the leader can be another pod by now. No WAL is
+// needed from here on, so it does not matter whether the repository can be read.
+func (r *standbyRunner) promoteAtRestorePoint(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	position, err := r.position(ctx)
+	if err != nil {
+		return err
+	}
+	status := position.status(bestgresv1.StandbyPromoting)
+	if err := r.checkRestorePoint(bgCluster, &status); err != nil {
+		return err
+	}
+	if status.Message == "" && status.RestorePoint == "" {
+		status.Message = "the promotion waits until the restore point is reached"
+	} else if status.Message == "" && position.Behind > 0 {
+		status.Message = fmt.Sprintf("the promotion waits for %d replicas to catch up", position.Behind)
+	}
+	if err := r.patchStatus(ctx, bgCluster, status); err != nil || status.Message != "" {
+		return err
+	}
+	return r.leaveStandby(ctx)
+}
+
+func (r *standbyRunner) leaveStandby(ctx context.Context) error {
 	if err := r.promote(ctx); err != nil {
 		return fmt.Errorf("promoting: %w", err)
 	}
@@ -301,7 +373,7 @@ func (r *standbyRunner) compare(position *standbyPosition, status *bestgresv1.St
 	if err != nil {
 		return err
 	}
-	newest, err := segmentNumber(archive.Max, position.SegmentSize)
+	newest, err := topology.SegmentNumber(archive.Max, position.SegmentSize)
 	if err != nil {
 		return err
 	}
@@ -314,21 +386,44 @@ func (r *standbyRunner) compare(position *standbyPosition, status *bestgresv1.St
 	return nil
 }
 
-// segmentNumber returns the position of a WAL segment, counted in segments. The first eight digits
-// of its name are the timeline.
-func segmentNumber(name string, segmentSize int64) (int64, error) {
-	if len(name) != 24 || segmentSize <= 0 {
-		return 0, fmt.Errorf("unexpected WAL segment %q of %d bytes", name, segmentSize)
+// standbyTarget returns how far the operator allows this member to replay, or nil if it did not say yet.
+func standbyTarget(bgCluster *bestgresv1.BGCluster) (*topology.StandbyTarget, error) {
+	encoded := bgCluster.Annotations[topology.StandbyTargetAnnotation]
+	if encoded == "" {
+		return nil, nil
 	}
-	high, err := strconv.ParseInt(name[8:16], 16, 64)
+	target := &topology.StandbyTarget{}
+	if err := json.Unmarshal([]byte(encoded), target); err != nil {
+		return nil, fmt.Errorf("reading the target: %w", err)
+	}
+	return target, nil
+}
+
+// checkRestorePoint tells whether a member of a sharded cluster has replayed up to its target.
+func (r *standbyRunner) checkRestorePoint(bgCluster *bestgresv1.BGCluster, status *bestgresv1.StandbyStatus) error {
+	// This pod's own copy of the target can be out of date, for example when its volume is full
+	target, err := standbyTarget(bgCluster)
+	if err != nil || target == nil {
+		return err
+	}
+	stop := &gateStop{}
+	if _, err := readJSON(filepath.Join(r.gateDir, gateStopFile), stop); err != nil {
+		return err
+	}
+	replayed, err := topology.ParseLSN(status.ReplayedLSN)
 	if err != nil {
-		return 0, fmt.Errorf("unexpected WAL segment %q: %w", name, err)
+		return err
 	}
-	low, err := strconv.ParseInt(name[16:], 16, 64)
-	if err != nil {
-		return 0, fmt.Errorf("unexpected WAL segment %q: %w", name, err)
+	// Between the two is only the restore point itself
+	if stop.Name == target.Name && replayed > stop.Start && replayed <= stop.End {
+		status.RestorePoint = target.Name
+		return nil
 	}
-	return high*((1<<32)/segmentSize) + low, nil
+	if r.now().Sub(r.since) >= standbyStuckAfter {
+		status.Message = fmt.Sprintf("cannot replay up to restore point %s; the database log has the cause. "+
+			"If WAL is missing, or the source lost changes in a failover that the standby already had, create a new standby", target.Name)
+	}
+	return nil
 }
 
 func (r *standbyRunner) patchStatus(ctx context.Context, bgCluster *bestgresv1.BGCluster, status bestgresv1.StandbyStatus) error {
@@ -365,4 +460,36 @@ func leaveStandbyCluster(ctx context.Context) error {
 		return fmt.Errorf("Patroni answered %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// leaveSourceMembers makes a promoted member of a sharded cluster forget the addresses of the
+// source's members, which may still be running. Patroni registers the new addresses, and may already
+// have started.
+func leaveSourceMembers(ctx context.Context, c client.Client, bgCluster *bestgresv1.BGCluster) error {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(namespace),
+		client.MatchingLabels{bgClusterPartOfLabel: bgCluster.Labels[bgClusterPartOfLabel]}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/opt/patroni/bin/python", "/usr/local/lib/bestgres/post_init.py", "dbname=postgres user=postgres")
+	cmd.Env = append(os.Environ(), "BESTGRES_OWN_ADDRESSES="+ownAddresses(pods.Items))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// ownAddresses lists the pods as group:address. The group matters, because Kubernetes clusters often use
+// the same range of pod addresses. Then a member of the source can have the address that another member
+// has here, and queries would go to the wrong one.
+func ownAddresses(pods []corev1.Pod) string {
+	addresses := []string{}
+	for _, pod := range pods {
+		if group := pod.Labels[topology.GroupLabel]; group != "" && pod.Status.PodIP != "" {
+			addresses = append(addresses, group+":"+pod.Status.PodIP)
+		}
+	}
+	return strings.Join(addresses, ",")
 }

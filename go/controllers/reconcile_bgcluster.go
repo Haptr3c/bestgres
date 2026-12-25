@@ -38,6 +38,9 @@ func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, s
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
 	}
+	if followsShardedSource(sharded) {
+		spec.Standby = memberStandby(sharded, sharded.Spec.Standby.Coordinator)
+	}
 	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, spec)
 }
 
@@ -65,6 +68,9 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
 			spec.Restore = &sharded.Spec.Restore.Workers[index]
 		}
+		if followsShardedSource(sharded) && index < len(sharded.Spec.Standby.Workers) {
+			spec.Standby = memberStandby(sharded, sharded.Spec.Standby.Workers[index])
+		}
 		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), spec); err != nil {
 			return nil, nil, err
 		}
@@ -91,7 +97,11 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 			continue
 		}
 		if !isBeingDeleted(worker) && worker.DeletionTimestamp == nil && !stopping {
-			if err := r.retireWorker(ctx, sharded, worker, group, report); err != nil {
+			retire := func() error { return r.retireWorker(ctx, sharded, worker, group, report) }
+			if followsShardedSource(sharded) {
+				retire = func() error { return r.retireStandbyWorker(ctx, sharded, worker, group) }
+			}
+			if err := retire(); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -132,6 +142,10 @@ func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *
 		return nil
 	}
 
+	return r.markAndDeleteWorker(ctx, worker, group)
+}
+
+func (r *BGShardedClusterReconciler) markAndDeleteWorker(ctx context.Context, worker *bestgresv1.BGCluster, group int) error {
 	// The update fails if the worker has changed, for example because it is wanted again
 	if worker.Annotations == nil {
 		worker.Annotations = map[string]string{}
@@ -140,7 +154,7 @@ func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *
 	if err := r.Update(ctx, worker); err != nil {
 		return err
 	}
-	logger.Info("Deleting retired worker and its volumes", "BGCluster.Name", worker.Name)
+	log.FromContext(ctx).Info("Deleting retired worker and its volumes", "BGCluster.Name", worker.Name)
 	return r.deleteWorker(ctx, worker, group)
 }
 
@@ -241,6 +255,12 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 	}
 	// Only read when a member is created
 	spec.Restore = member.Spec.Restore
+	if spec.Standby == nil || member.Spec.Standby == nil {
+		spec.Standby = member.Spec.Standby
+	} else {
+		// All members are promoted together, see reconcileStandby
+		spec.Standby.Promote = member.Spec.Standby.Promote
+	}
 	if member.DeletionTimestamp != nil || isBeingDeleted(member) || equality.Semantic.DeepEqual(member.Spec, spec) {
 		return nil
 	}
