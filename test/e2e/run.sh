@@ -236,9 +236,8 @@ if kubectl logs sh-worker-0-0 -c sh-worker-0 | grep "Started command"; then fail
 wait_for 180 200000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM load"
 [[ "$(rows)" == 1000 ]] || fail "wrong row count after the forced delete"
 kubectl delete pod slow
-# With less to write, the next replica does not have to wait minutes for a checkpoint. Citus refuses
-# schema changes until it has sent its metadata to the worker at its new address.
-wait_for 90 ok sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load; SELECT 'ok'"
+# With less to write, the next replica does not have to wait minutes for a checkpoint
+sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load"
 
 step "A worker starts again after everything in its container was killed"
 # Files that the server leaves behind name its process. With PID 1 in them, that process always exists.

@@ -118,7 +118,7 @@ Shards move with logical replication, so reads and writes continue. This needs a
 
 To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
 
-After a worker restarts or fails over, Citus refuses schema changes for a few seconds, until it has synced that worker. The error says that a node "is out of sync". Queries already work again, so just retry the schema change.
+After a worker restarts or fails over, Citus refuses schema changes until it has synced that worker, which can take up to about two minutes. The error says that a node "is out of sync". Queries already work again, so just retry the schema change.
 
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 
