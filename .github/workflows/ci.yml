@@ -113,6 +113,44 @@ jobs:
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l 'app.kubernetes.io/managed-by=bestgres-operator' -o name) $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
 
+  e2e-failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/failure/go.mod
+          cache-dependency-path: test/failure/go.sum
+      - name: Test the history checker
+        run: cd test/failure && go vet . && go test .
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+          docker build --provenance=false -t bestgres/postgres:e2e images/postgres
+          docker build --provenance=false -t bestgres/failure:e2e test/failure
+      - name: Create cluster
+        run: |
+          kind create cluster --wait 120s --config test/failure/kind.yaml
+          kind load docker-image docker.io/bestgres/operator:e2e bestgres/postgres:e2e bestgres/failure:e2e
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - name: Break a synchronous and an asynchronous cluster
+        run: test/failure/ci.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,bgclusters -o wide --show-labels || true
+          kubectl logs deployment/bestgres-operator --tail=100 || true
+          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=200 | grep -v STATEMENT || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failure-histories
+          path: /tmp/failure-results
+
   # The commands of the README, with the images and the chart of this commit
   quickstart:
     runs-on: ubuntu-latest

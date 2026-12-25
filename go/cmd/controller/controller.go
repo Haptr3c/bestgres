@@ -54,6 +54,8 @@ func RunController() {
 		os.Exit(code)
 	}()
 
+	go runFence()
+
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But
 	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
