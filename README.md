@@ -65,8 +65,6 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 
 `make test` runs the unit tests and a part of the [recovery tests](./docs/recovery-tests.md). Those run the operator against a simulated cluster where it crashes, reads old data and loses requests at random, and check that no data is lost and that everything recovers. `test/e2e` has the tests for a real cluster.
 
-## Checked models
-
 The steps that can lose data, such as deleting a drained worker, are modelled in TLA+ and checked in every order of events, within limits. [formal](./formal/README.md) has the models, the results, and what they do not cover.
 
 ## Principles
