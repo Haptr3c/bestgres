@@ -44,12 +44,10 @@ func RunController() {
 		os.Exit(code)
 	}()
 
-	// wait for the database to be ready
-	// otherwise we can't run any SQL commands
-	err := waitForDatabase(5 * time.Minute)
-	if err != nil {
-		log.Printf("Error waiting for database: %v", err)
-		os.Exit(1)
+	// Wait for the database, because the SQL commands below need it. This can take hours when it is
+	// restored or copied from the primary, and stopping the container would start that over.
+	for waitForDatabase(5*time.Minute) != nil {
+		log.Println("The database is still not ready")
 	}
 
 	// run the appropriate bootstrap commands based on the BGCluster type
