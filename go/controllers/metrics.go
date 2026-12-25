@@ -12,11 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-var clusterPhases = []bestgresv1.ClusterPhase{
-	bestgresv1.ClusterCreating, bestgresv1.ClusterReady, bestgresv1.ClusterUpdating, bestgresv1.ClusterDegraded,
-	bestgresv1.ClusterUnavailable, bestgresv1.ClusterStopped, bestgresv1.ClusterError,
-}
-
 func operatorDesc(name, help string, labels ...string) *prometheus.Desc {
 	return prometheus.NewDesc("bestgres_"+name, help, labels, nil)
 }
@@ -79,7 +74,7 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
-		for _, phase := range clusterPhases {
+		for _, phase := range bestgresv1.ClusterPhases {
 			send(clusterPhaseDesc, boolValue(cluster.Status.Phase == phase), cluster.Name, string(phase))
 		}
 		send(clusterInstancesDesc, float64(cluster.Spec.Instances), cluster.Name)

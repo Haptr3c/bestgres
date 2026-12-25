@@ -13,7 +13,11 @@ set -euo pipefail
 image=$1
 out=${2:-scan}
 components=("${@:3}")
-[ ${#components[@]} -gt 0 ] || components=(postgresql citus pgbackrest pg_repack pgbouncer patroni)
+if [ ${#components[@]} = 0 ]; then
+  components=(postgresql citus pgbackrest pgbouncer patroni)
+  # Later versions do not need it
+  ! docker image inspect "$image" --format '{{.Config.Env}}' | grep -q 'PG_MAJOR=18' || components+=(pg_repack)
+fi
 cache=${SCAN_CACHE:-$(mktemp -d)}
 mkdir -p "$out" "$cache"
 

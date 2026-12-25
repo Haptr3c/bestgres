@@ -69,6 +69,22 @@ jobs:
           kubectl get bgclusters,bgshardedclusters,bgdbops,bgshardeddbops -o yaml | grep -v password || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=120 || true; kubectl logs "$pod" --previous --tail=60 || true; done
+          # Why shards do not move: the tasks of the last rebalance, and what the servers are busy with
+          for pod in $(kubectl get pods -l application=spilo,bgcluster.bestgres.io/part-of=sh -o name); do
+            echo "--- $pod"
+            kubectl exec client -- env PGPASSWORD="$(kubectl get secret sh-credentials -o 'jsonpath={.data.superuser-password}' | base64 -d)" PGCONNECT_TIMEOUT=5 \
+              psql -h "$(kubectl get "$pod" -o 'jsonpath={.status.podIP}')" -U postgres -d postgres -w -x \
+              -c "SELECT * FROM pg_dist_background_task WHERE status <> 'done'" \
+              -c "SELECT * FROM pg_dist_node" \
+              -c "SELECT * FROM pg_prepared_xacts" \
+              -c "SELECT * FROM pg_stat_replication" \
+              -c "SELECT * FROM pg_replication_slots" \
+              -c "SELECT * FROM pg_stat_subscription" \
+              -c "SELECT locktype, relation::regclass, mode, granted, pid FROM pg_locks WHERE NOT granted" \
+              -c "SELECT name, setting FROM pg_settings WHERE name ~ '^synchron|^wal_|^max_(wal|repl|logical|sync)'" \
+              -c "SELECT pg_current_wal_lsn(), pg_current_wal_insert_lsn(), pg_current_wal_flush_lsn()" \
+              -c "SELECT pid, backend_type, application_name, client_addr, state, wait_event_type, wait_event, now() - query_start AS age, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid()" || true
+          done
 
   e2e-features:
     strategy:
@@ -81,11 +97,14 @@ jobs:
           - {test: pooler}
           - {test: operations}
           - {test: rollout}
+          - {test: upgrade}
+          - {test: upgrade-sharded}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       POSTGRES_IMAGE: bestgres/postgres:e2e
       NEXT_IMAGE: bestgres/postgres:e2e-next
+      UPGRADE_IMAGE: bestgres/postgres:e2e-19
       S3_IMAGE: bestgres/seaweedfs:e2e
     steps:
       - uses: actions/checkout@v4
@@ -94,15 +113,20 @@ jobs:
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
+          if [[ "${{ matrix.test }}" = upgrade* ]]; then
+            docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
+          else
+            docker tag "$POSTGRES_IMAGE" "$UPGRADE_IMAGE"
+          fi
           # kind cannot load a multi-platform image of which only one platform was pulled
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
       - name: Create cluster
         run: |
           kind create cluster --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$S3_IMAGE"
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,unsafeMajorUpgrades=true
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/${{ matrix.test }}.sh
         env:
@@ -184,22 +208,27 @@ jobs:
       PGVECTOR_IMAGE: bestgres/pgvector:e2e
       PGVECTOR_NEXT_IMAGE: bestgres/pgvector:next
       POSTGIS_IMAGE: bestgres/postgis:e2e
+      UPGRADE_IMAGE: bestgres/postgres:e2e-19
+      PGVECTOR_UPGRADE_IMAGE: bestgres/pgvector:next-19
     steps:
       - uses: actions/checkout@v4
       - name: Build images
         run: |
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           TAG=e2e docker buildx bake -f images/docker-bake.hcl --provenance=false --load postgres pgvector postgis
+          set -f; TAG=e2e-19 docker buildx bake -f images/docker-bake.hcl $(sed 's/^/--set *.args./' images/postgres/versions/19.env) --provenance=false --load postgres pgvector
           docker build --provenance=false -t "$PGVECTOR_NEXT_IMAGE" --build-arg PGVECTOR_IMAGE="$PGVECTOR_IMAGE" \
+            -f test/e2e/Dockerfile.pgvector-next test/e2e
+          docker build --provenance=false -t "$PGVECTOR_UPGRADE_IMAGE" --build-arg PGVECTOR_IMAGE=bestgres/pgvector:e2e-19 \
             -f test/e2e/Dockerfile.pgvector-next test/e2e
       - name: Create cluster
         run: |
           # The first version that mounts images by default
           kind create cluster --image kindest/node:v1.35.0 --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE"
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE" "$UPGRADE_IMAGE" "$PGVECTOR_UPGRADE_IMAGE"
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,unsafeMajorUpgrades=true
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/extensions.sh
       - name: Diagnostics

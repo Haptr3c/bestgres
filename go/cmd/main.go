@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	controller "bestgres/cmd/controller"
 	"bestgres/cmd/job"
@@ -19,6 +20,10 @@ var (
 )
 
 func main() {
+	// pg_upgrade calls us under this name in images without coreutils
+	if filepath.Base(os.Args[0]) == "cp" {
+		os.Exit(job.Copy(os.Args[1:]))
+	}
 	mode := os.Getenv("MODE")
 	switch mode {
 	case "operator":

@@ -118,6 +118,15 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 		PeriodSeconds: 5, TimeoutSeconds: 1, SuccessThreshold: 1, FailureThreshold: 3,
 	}
 
+	// On the same nodes as the database. Spreading is never required, because an update needs a spare node then.
+	scheduling := bestgresv1.SchedulingSpec{SpreadOver: corev1.LabelHostname}
+	if spec := bgCluster.Spec.Scheduling; spec != nil {
+		scheduling.NodeSelector, scheduling.Tolerations = spec.NodeSelector, spec.Tolerations
+		if spec.SpreadOver != "" {
+			scheduling.SpreadOver = spec.SpreadOver
+		}
+	}
+
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels:      poolerLabels(bgCluster),
@@ -139,12 +148,14 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 				FSGroup:        ptr.To(postgresUID),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
+			NodeSelector: scheduling.NodeSelector,
+			Tolerations:  scheduling.Tolerations,
 			Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
 				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
 					Weight: 100,
 					PodAffinityTerm: corev1.PodAffinityTerm{
 						LabelSelector: &metav1.LabelSelector{MatchLabels: poolerLabels(bgCluster)},
-						TopologyKey:   corev1.LabelHostname,
+						TopologyKey:   scheduling.SpreadOver,
 					},
 				}},
 			}},

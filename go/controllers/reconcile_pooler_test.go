@@ -108,3 +108,21 @@ func TestMissingPoolersDegradeTheCluster(t *testing.T) {
 		t.Errorf("got %s %q", cluster.Status.Phase, cluster.Status.Message)
 	}
 }
+
+func TestPoolersRunOnTheNodesOfTheDatabase(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Spec.Pooler = poolerSpec()
+	cluster.Spec.Scheduling = &bestgresv1.SchedulingSpec{
+		NodeSelector: map[string]string{"pool": "databases"},
+		Tolerations:  []corev1.Toleration{{Key: "databases", Operator: corev1.TolerationOpExists}},
+		Spread:       bestgresv1.SpreadRequired,
+		SpreadOver:   corev1.LabelTopologyZone,
+	}
+	pod := poolerPodTemplate(cluster, "image", "hash").Spec
+	spread := pod.Affinity.PodAntiAffinity
+	if pod.NodeSelector["pool"] != "databases" || len(pod.Tolerations) != 1 ||
+		spread.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm.TopologyKey != corev1.LabelTopologyZone ||
+		len(spread.RequiredDuringSchedulingIgnoredDuringExecution) != 0 {
+		t.Errorf("unexpected placement: %v %v %+v", pod.NodeSelector, pod.Tolerations, spread)
+	}
+}

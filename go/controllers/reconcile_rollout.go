@@ -63,8 +63,13 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 	}
 
 	if step.switchover != nil {
+		if behind, err := r.memberNotInSync(ctx, bgCluster, step.switchover.Name); err != nil {
+			return rolloutStep{}, err
+		} else if behind != "" {
+			return rolloutStep{message: "waiting for " + behind + " to be in sync", updating: step.updating}, nil
+		}
 		logger.Info("Requesting a switchover", "Leader", step.switchover.Name)
-		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name)
+		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name, "")
 	}
 	logger.Info("Replacing outdated pod", "Pod.Name", step.replace.Name)
 	// The precondition keeps this from deleting the replacement pod
@@ -122,7 +127,8 @@ func nextRolloutStep(pods []corev1.Pod, revision, statefulSet string, instances 
 	if waitingFor == "" {
 		waitingFor = missingPod(pods, statefulSet, instances)
 	}
-	if len(outdated) == 0 && len(pods) == instances && waitingFor == "" {
+	// Without a primary it is not done, so that the operator looks again and can clear a stuck switchover
+	if len(outdated) == 0 && len(pods) == instances && waitingFor == "" && (primary != nil || instances == 0) {
 		return rolloutStep{done: true}
 	}
 	if waitingFor != "" {
@@ -208,9 +214,13 @@ func isStartFailure(reason string) bool {
 	return reason != "" && reason != "ContainerCreating" && reason != "PodInitializing"
 }
 
-// requestSwitchover asks Patroni to hand over to the replica that is furthest ahead, in the way that
-// patronictl does. Patroni removes the request when it is done, or when no replica is good enough.
-func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader string) error {
+// requestSwitchover asks Patroni to hand over, in the way that patronictl does. Without a candidate it
+// is to the replica that is furthest ahead. Patroni removes the request when it is done, or when no replica is good enough.
+func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader, candidate string) error {
+	request := map[string]string{"leader": leader}
+	if candidate != "" {
+		request["member"] = candidate
+	}
 	cm := &corev1.ConfigMap{}
 	key := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-failover", Namespace: bgCluster.Namespace}
 	err := r.Get(ctx, key, cm)
@@ -219,7 +229,7 @@ func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *
 		if group := bgCluster.Labels[topology.GroupLabel]; group != "" {
 			labels[topology.GroupLabel] = group
 		}
-		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: labels, Annotations: map[string]string{"leader": leader}}}
+		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: labels, Annotations: request}}
 		if err := ctrl.SetControllerReference(bgCluster, cm, r.Scheme); err != nil {
 			return err
 		}
@@ -234,7 +244,9 @@ func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *
 	if cm.Annotations == nil {
 		cm.Annotations = map[string]string{}
 	}
-	cm.Annotations["leader"] = leader
+	for key, value := range request {
+		cm.Annotations[key] = value
+	}
 	return r.Update(ctx, cm)
 }
 
@@ -266,9 +278,11 @@ func (r *BGClusterReconciler) memberBefore(ctx context.Context, bgCluster *bestg
 		if !known || other >= group {
 			continue
 		}
+		// Its new image is still being checked
+		upcoming := member.Status.Image != wantedImage(member.Spec.Image) && upgradeRunning(member)
 		if step, _, err := rolloutStepOf(ctx, r.uncached(), member); err != nil {
 			return "", err
-		} else if !step.done {
+		} else if upcoming || !step.done {
 			return member.Name, nil
 		}
 	}

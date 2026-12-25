@@ -1,10 +1,12 @@
 # Bestgres database image
 
-PostgreSQL 18, Citus, Patroni, pgBackRest, pg_repack and PgBouncer, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
+PostgreSQL 18 or 19, Citus, Patroni, pgBackRest, pg_repack and PgBouncer, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
 
 ```bash
 make postgres-image                                # bestgres/postgres:18
 images/postgres/scan.sh bestgres/postgres:18 scan  # SBOM, Trivy and Grype
+# PostgreSQL 19
+docker build $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t bestgres/postgres:19 images/postgres
 ```
 
 ## How findings stay low
@@ -20,7 +22,7 @@ Every change on `main` and every Monday run publishes the scanned image for amd6
 
 | Tag | |
 |---|---|
-| `18` | Latest build, moves with every publish |
+| `18`, `19` | Latest build of a major version, moves with every publish |
 | `18.7-<date>.<run>.<attempt>` | One build, never reused. Use this or a digest in production |
 
 The SBOM and the scan reports are attached to the workflow run.
@@ -43,7 +45,7 @@ The variable names follow Spilo, but data directories do not carry over from a S
 
 ## Updating
 
-- PostgreSQL, Citus, pgBackRest, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
+- PostgreSQL, Citus, pgBackRest, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
 - Patroni: change `requirements.in` and compile it with the command written there.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.

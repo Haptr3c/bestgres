@@ -114,6 +114,7 @@ from the backups of the promoted cluster, and then switch over as above:
 
 ## Not supported yet
 
+- [Upgrading](./operations.md#upgrade-to-a-new-major-version) the source to a new major version.
 - Standbys of sharded clusters.
 - Streaming directly from the source, which would lose less than a minute of changes but needs a network connection
   between the regions.

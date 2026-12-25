@@ -4,6 +4,7 @@ package v1
 
 import (
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -54,6 +55,17 @@ type BGClusterSpec struct {
 	PatroniLogLevel string `json:"patroniLogLevel,omitempty"`
 	// +kubebuilder:default={}
 	BootstrapSQL []string `json:"bootstrapSQL,omitempty"`
+	// CPU and memory of every database pod. Without memory settings here, PostgreSQL keeps its
+	// small defaults. With them, shared_buffers defaults to a quarter and effective_cache_size to
+	// three quarters of the memory request, or of the limit if there is no request.
+	// +kubebuilder:validation:Optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+	// PostgreSQL settings
+	// +kubebuilder:validation:Optional
+	Postgresql *PostgresqlSpec `json:"postgresql,omitempty"`
+	// Which nodes the pods run on
+	// +kubebuilder:validation:Optional
+	Scheduling *SchedulingSpec `json:"scheduling,omitempty"`
 	// Continuous backup to object storage
 	// +kubebuilder:validation:Optional
 	Backup *BackupSpec `json:"backup,omitempty"`
@@ -103,7 +115,8 @@ type PoolerSpec struct {
 // ImageSpec defines the Image-specific configuration
 type ImageSpec struct {
 	// Full image reference, including the registry. Without it the cluster follows the default image
-	// of the operator, so an operator upgrade can also update the database image.
+	// of the operator, so an operator upgrade can also update the database image. An image with another major version of
+	// PostgreSQL is refused.
 	// +kubebuilder:validation:Optional
 	Tag string `json:"tag,omitempty"`
 	// +kubebuilder:default="/home/postgres"
@@ -137,6 +150,9 @@ const (
 	ClusterReady ClusterPhase = "Ready"
 	// ClusterUpdating means that the database works, and that pods are being replaced after a change
 	ClusterUpdating ClusterPhase = "Updating"
+	// ClusterUpgrading means that the database is converted to a new major version of PostgreSQL. It is
+	// not available for a part of that time.
+	ClusterUpgrading ClusterPhase = "Upgrading"
 	// ClusterDegraded means that the database works, but instances or poolers are missing
 	ClusterDegraded ClusterPhase = "Degraded"
 	// ClusterUnavailable means that there is no primary, so nothing can be written
@@ -146,6 +162,11 @@ const (
 	// ClusterError means that the operator cannot apply the specification
 	ClusterError ClusterPhase = "Error"
 )
+
+// ClusterPhases are all phases. The metrics report each of them, so new ones belong here too.
+var ClusterPhases = []ClusterPhase{
+	ClusterCreating, ClusterReady, ClusterUpdating, ClusterUpgrading, ClusterDegraded, ClusterUnavailable, ClusterStopped, ClusterError,
+}
 
 // Condition types of BGCluster and BGShardedCluster
 const (
@@ -161,7 +182,7 @@ const (
 // BGClusterStatus defines the observed state of BGCluster
 // +kubebuilder:object:generate=true
 type BGClusterStatus struct {
-	// Creating, Ready, Updating, Degraded, Unavailable, Stopped or Error
+	// Creating, Ready, Updating, Upgrading, Degraded, Unavailable, Stopped or Error
 	// +kubebuilder:validation:Optional
 	Phase ClusterPhase `json:"phase,omitempty"`
 	// What is wrong or what the cluster is waiting for
@@ -178,7 +199,8 @@ type BGClusterStatus struct {
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	Nodes []string `json:"nodes"`
+	// +kubebuilder:validation:Optional
+	Nodes []string `json:"nodes,omitempty"`
 	// Number of instances that are ready to serve connections
 	// +kubebuilder:validation:Optional
 	ReadyInstances int32 `json:"readyInstances"`
@@ -192,12 +214,86 @@ type BGClusterStatus struct {
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionStatus `json:"extensions,omitempty"`
+	// The database image in use. It follows spec.image when that was checked and the database upgraded.
+	// +kubebuilder:validation:Optional
+	Image string `json:"image,omitempty"`
+	// The latest change of the image
+	// +kubebuilder:validation:Optional
+	Upgrade *UpgradeStatus `json:"upgrade,omitempty"`
+}
+
+// UpgradePhase is a step of an upgrade
+type UpgradePhase string
+
+const (
+	UpgradeChecking    UpgradePhase = "Checking"
+	UpgradeChecked     UpgradePhase = "Checked" // only in sharded clusters, like Quiescing, Converted and Started
+	UpgradePreparing   UpgradePhase = "Preparing"
+	UpgradeQuiescing   UpgradePhase = "Quiescing"
+	UpgradeStopping    UpgradePhase = "Stopping"
+	UpgradeConverting  UpgradePhase = "Converting"
+	UpgradeConverted   UpgradePhase = "Converted"
+	UpgradeRollingBack UpgradePhase = "RollingBack"
+	UpgradeSwitching   UpgradePhase = "Switching"
+	UpgradeStarting    UpgradePhase = "Starting"
+	UpgradeStarted     UpgradePhase = "Started"
+	UpgradeFinishing   UpgradePhase = "Finishing"
+	UpgradeCompleted   UpgradePhase = "Completed"
+	UpgradeFailed      UpgradePhase = "Failed"
+)
+
+// IsStopping tells whether a major version upgrade makes the cluster unavailable now or soon. The other
+// members of a sharded cluster must not depend on it then.
+func (u *UpgradeStatus) IsStopping() bool {
+	if u == nil || u.MajorVersion == 0 {
+		return false
+	}
+	switch u.Phase {
+	case UpgradeChecking, UpgradeChecked, UpgradeCompleted, UpgradeFailed:
+		return false
+	}
+	return true
+}
+
+// UpgradeStatus is the progress of a change to another image
+// +kubebuilder:object:generate=true
+type UpgradeStatus struct {
+	// Checking, Preparing, Stopping, Converting, RollingBack, Switching, Starting, Finishing, Completed or
+	// Failed. The members of a sharded cluster also wait for each other in Checked, Quiescing, Converted
+	// and Started.
+	Phase UpgradePhase `json:"phase"`
+	// The image to change to
+	Image string `json:"image"`
+	// PostgreSQL versions of the images
+	FromVersion string `json:"fromVersion,omitempty"`
+	ToVersion   string `json:"toVersion,omitempty"`
+	// The major version to upgrade to. Not set if it stays the same
+	MajorVersion int32 `json:"majorVersion,omitempty"`
+	// The extension images to change to, and the ones that the instances have
+	// +kubebuilder:validation:Optional
+	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// +kubebuilder:validation:Optional
+	RunningExtensions []ExtensionSpec `json:"runningExtensions,omitempty"`
+	// What is happening, or why it failed
+	Message string `json:"message,omitempty"`
+	// Why the upgrade is rolled back
+	Failure string `json:"failure,omitempty"`
+	// System identifiers of the database before and after an upgrade to another major version
+	FromSystemID string `json:"fromSystemID,omitempty"`
+	SystemID     string `json:"systemID,omitempty"`
+	// +kubebuilder:validation:Optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +kubebuilder:validation:Optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
 
 // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
 func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	*out = *in
 	out.Image = in.Image.DeepCopy()
+	out.Resources = in.Resources.DeepCopy()
+	out.Postgresql = in.Postgresql.DeepCopy()
+	out.Scheduling = in.Scheduling.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
 	out.Standby = in.Standby.DeepCopy()

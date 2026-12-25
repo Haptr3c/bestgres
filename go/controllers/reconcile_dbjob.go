@@ -156,23 +156,26 @@ func createDbJob(name string, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1
 	if err != nil {
 		return nil, err
 	}
-	password := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password",
-	}}
 	return createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
 		{Name: "MODE", Value: "job"},
 		{Name: dbjob.SpecVariable, Value: string(encoded)},
 		{Name: dbjob.HostVariable, Value: bgCluster.Name},
 		{Name: dbjob.ReplicaHostVariable, Value: bgCluster.Name + "-repl"},
 		{Name: "PGUSER", Value: "postgres"},
-		{Name: "PGPASSWORD", ValueFrom: password},
+		{Name: "PGPASSWORD", ValueFrom: superuserPassword(bgCluster)},
 	})
+}
+
+func superuserPassword(bgCluster *bestgresv1.BGCluster) *corev1.EnvVarSource {
+	return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password",
+	}}
 }
 
 // createDatabaseImageJob returns a Job that runs our own binary in the database image, which has the
 // PostgreSQL programs.
 func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retries int32, env []corev1.EnvVar) (*batchv1.Job, error) {
-	image, err := databaseImage(bgCluster)
+	image, err := runningImage(bgCluster)
 	if err != nil {
 		return nil, err
 	}

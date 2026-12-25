@@ -47,11 +47,12 @@ gap="$(sql roll "SELECT round(max(extract(epoch FROM gap))::numeric, 1) FROM (SE
 echo "$confirmed writes were confirmed, none is lost, and the longest gap was $gap s"
 [[ "$(sql roll "SELECT $gap < 20")" == t ]] || fail "writes were not possible for $gap s"
 
-step "An image that does not exist stops at the first replica, and can be corrected"
+step "An image that does not exist reaches no pod, and can be corrected"
 kubectl patch bgcluster roll --type merge -p '{"spec": {"image": {"tag": "bestgres/does-not-exist:1"}}}'
-wait_for 120 2 field bgcluster roll '{.status.readyInstances}'
-sleep 20
-[[ "$(images roll | tr ' ' '\n' | grep -c "$NEXT_IMAGE")" == 2 ]] || fail "more than one pod was replaced"
+image_problem() { [[ "$(field bgcluster roll '{.status.message}')" == "checking the image bestgres/does-not-exist:1: "* ]] && echo yes; }
+wait_for 120 yes image_problem
+[[ "$(images roll)" == "$NEXT_IMAGE $NEXT_IMAGE $NEXT_IMAGE" ]] || fail "a pod was replaced"
+wait_for 10 3 field bgcluster roll '{.status.readyInstances}'
 sql roll "INSERT INTO t DEFAULT VALUES"
 kubectl patch bgcluster roll --type merge -p "{\"spec\": {\"image\": {\"tag\": \"$NEXT_IMAGE\"}}}"
 wait_for 300 "$NEXT_IMAGE $NEXT_IMAGE $NEXT_IMAGE 3" settled roll
