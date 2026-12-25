@@ -364,8 +364,11 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 
 	cluster.Spec.Image.RunAsRoot = true
 	pod = r.createPodTemplateSpec(cluster).Spec
-	if *pod.SecurityContext.RunAsUser != 0 || pod.Containers[0].SecurityContext != nil {
-		t.Error("runAsRoot did not lift the restrictions")
+	if pod.SecurityContext != nil || pod.Containers[0].SecurityContext != nil {
+		t.Error("runAsRoot must leave the user to the image")
+	}
+	if *pod.InitContainers[0].SecurityContext.RunAsUser != 0 {
+		t.Error("the init container cannot write to a volume that belongs to root")
 	}
 	checkMountsHaveVolumes(t, r, cluster)
 }
