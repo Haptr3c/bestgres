@@ -12,6 +12,7 @@ import (
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
 
+	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -98,6 +99,33 @@ func TestStandaloneClusterHasNoCitusSettings(t *testing.T) {
 	}
 	if strings.Contains(config, "citus") || patroniScope(cluster) != "db" {
 		t.Errorf("scope %s, configuration:\n%s", patroniScope(cluster), config)
+	}
+}
+
+// Spilo analyzes all tables when a primary starts, and Citus must not repeat that on other members
+func TestSpiloAnalyzesOnlyLocally(t *testing.T) {
+	for _, test := range []struct{ sharded, spilo bool }{{true, true}, {true, false}, {false, true}} {
+		cluster := newCluster("sh-worker-0", 1)
+		cluster.Spec.Image.RunAsRoot = test.spilo
+		if test.sharded {
+			cluster.Labels = map[string]string{topology.GroupLabel: "1"}
+		}
+		text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := struct {
+			Postgresql struct {
+				Callbacks map[string]string `yaml:"callbacks"`
+			} `yaml:"postgresql"`
+		}{}
+		if err := yaml.Unmarshal([]byte(text), &config); err != nil {
+			t.Fatal(err)
+		}
+		script := config.Postgresql.Callbacks["on_role_change"]
+		if changed := script == spiloRoleChange; changed != (test.sharded && test.spilo) || !changed && script != "" {
+			t.Errorf("%+v: got %q", test, script)
+		}
 	}
 }
 
