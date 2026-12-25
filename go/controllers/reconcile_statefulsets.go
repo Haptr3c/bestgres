@@ -5,6 +5,7 @@ import (
 	"bestgres/topology"
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -99,13 +100,16 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
 	replicas := bgCluster.Spec.Instances
+	annotations := maps.Clone(labels)
+	// Tells a StatefulSet that already follows the current spec from one that is still to be updated
+	annotations[topology.ClusterGenerationAnnotation] = strconv.FormatInt(bgCluster.Generation, 10)
 
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        bgCluster.Name,
 			Namespace:   bgCluster.Namespace,
 			Labels:      labels,
-			Annotations: labels,
+			Annotations: annotations,
 		},
 		Spec: appsv1.StatefulSetSpec{
 			MinReadySeconds: 10,

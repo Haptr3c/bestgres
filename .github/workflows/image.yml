@@ -35,11 +35,15 @@ jobs:
         run: python3 -m unittest discover -s images/postgres/tests
       # No build cache, so that every run installs the latest Ubuntu fixes
       - name: Build
-        run: docker buildx build --no-cache --pull --load -t bestgres/postgres:ci images/postgres
+        run: |
+          docker buildx build --no-cache --pull --load -t bestgres/postgres:ci \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            images/postgres
       - name: Programs start as an unprivileged user on a read-only filesystem
         run: |
           for command in "postgres --version" "initdb --version" "pg_dump --version" "pg_basebackup --version" \
-              "pg_rewind --version" "psql --version" "patroni --version" "pgbackrest version" "openssl version"; do
+              "pg_rewind --version" "psql --version" "patroni --version" "pgbackrest version" "pg_repack --version" "pgbench --version" "openssl version"; do
             docker run --rm --read-only --cap-drop ALL --network none --entrypoint /usr/bin/sh bestgres/postgres:ci -c "$command"
           done
           docker image inspect bestgres/postgres:ci --format 'User {{.Config.User}}, {{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -99,8 +103,6 @@ jobs:
           # 18 moves with every publish. The dated tag is never reused.
           dated="$version-$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           docker buildx imagetools create \
-            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$IMAGE:18" -t "$IMAGE:$dated" "$IMAGE:18-amd64" "$IMAGE:18-arm64"
           digest=$(docker buildx imagetools inspect "$IMAGE:$dated" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

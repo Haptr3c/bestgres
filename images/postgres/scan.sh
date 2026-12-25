@@ -54,7 +54,7 @@ fetch grype "https://github.com/anchore/grype/releases/download/v0.124.0/grype_0
   -o "spdx-json=$out/sbom.spdx.json" -o "syft-json=$out/sbom.syft.json"
 
 status=0
-for name in postgresql citus pgbackrest patroni; do
+for name in postgresql citus pgbackrest pg_repack patroni; do
   grep -q "\"name\": *\"$name\"" "$out/sbom.spdx.json" || { echo "The SBOM does not list $name" >&2; status=1; }
 done
 

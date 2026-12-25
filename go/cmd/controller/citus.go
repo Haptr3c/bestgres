@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,7 +17,10 @@ import (
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -150,11 +154,17 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		requestID:    coordinator.Annotations[topology.RebalanceRequestAnnotation],
 	}
 
-	// The pods must be listed before the nodes, see topology.Report.RunningGroups
+	// The order matters: a worker that was already scaled to 0, then has no pods, and then is not
+	// registered in Citus can never be registered again. See topology.Report.IsGone.
+	stopped, err := m.listScaledDownWorkers(ctx)
+	if err != nil {
+		return err
+	}
 	running, primaries, err := m.listWorkerPods(ctx)
 	if err != nil {
 		return err
 	}
+	stopped = slices.DeleteFunc(stopped, func(worker topology.StoppedWorker) bool { return slices.Contains(running, worker.Group) })
 	state.primaries = primaries
 	if err := m.readCitus(ctx, &state); err != nil {
 		return err
@@ -176,7 +186,7 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		}
 	}
 
-	report := buildReport(state, running)
+	report := buildReport(state, stopped)
 	report.Generation = sharded.Generation
 	report.Request = m.request
 	report.Error = m.lastError
@@ -432,8 +442,8 @@ func (m *citusManager) trackMissing(state citusState, now time.Time) {
 	}
 }
 
-func buildReport(state citusState, running []int) *topology.Report {
-	report := &topology.Report{Groups: []topology.Group{}, RunningGroups: running}
+func buildReport(state citusState, stopped []topology.StoppedWorker) *topology.Report {
+	report := &topology.Report{Groups: []topology.Group{}, Stopped: stopped}
 	for _, node := range state.nodes {
 		if node.Role == "primary" && !strings.HasPrefix(node.Host, topology.RestoredHostPrefix) {
 			report.Groups = append(report.Groups, topology.Group{
@@ -447,6 +457,47 @@ func buildReport(state citusState, running []int) *topology.Report {
 		}
 	}
 	return report
+}
+
+// listScaledDownWorkers returns the workers whose StatefulSet will not create pods again unless the
+// BGCluster changes. The client has no cache, so this is the current state.
+func (m *citusManager) listScaledDownWorkers(ctx context.Context) ([]topology.StoppedWorker, error) {
+	workers := &bestgresv1.BGClusterList{}
+	if err := m.client.List(ctx, workers, client.InNamespace(namespace),
+		client.MatchingLabels{bgClusterPartOfLabel: m.shardedName, bgClusterRoleLabel: "worker"}); err != nil {
+		return nil, fmt.Errorf("failed to list workers: %w", err)
+	}
+	stopped := []topology.StoppedWorker{}
+	for i := range workers.Items {
+		worker := &workers.Items[i]
+		group, err := strconv.Atoi(worker.Labels[topology.GroupLabel])
+		if err != nil || worker.Spec.Instances != 0 {
+			continue
+		}
+		sts := &appsv1.StatefulSet{}
+		if err := m.client.Get(ctx, client.ObjectKeyFromObject(worker), sts); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue // the operator will create it
+			}
+			return nil, fmt.Errorf("failed to get StatefulSet: %w", err)
+		}
+		if isScaledDown(worker, sts) {
+			stopped = append(stopped, topology.StoppedWorker{Group: group, UID: worker.UID, Generation: worker.Generation})
+		}
+	}
+	return stopped, nil
+}
+
+// isScaledDown tells whether the StatefulSet belongs to the current BGCluster spec, asks for no pods,
+// and its controller has seen that. An older StatefulSet can also have 0 replicas, from an earlier
+// time the worker was scaled down, while the operator is still about to change it.
+func isScaledDown(worker *bestgresv1.BGCluster, sts *appsv1.StatefulSet) bool {
+	return worker.Spec.Instances == 0 &&
+		metav1.IsControlledBy(sts, worker) &&
+		sts.Annotations[topology.ClusterGenerationAnnotation] == strconv.FormatInt(worker.Generation, 10) &&
+		sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 &&
+		sts.Status.ObservedGeneration >= sts.Generation &&
+		sts.Status.Replicas == 0
 }
 
 // listWorkerPods returns the worker groups that have pods, and the address of every ready primary

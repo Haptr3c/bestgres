@@ -41,6 +41,20 @@ for member in shop-coordinator shop-worker-0 shop-worker-1; do
   wait_for 240 Completed field bgbackup "$member-initial" '{.status.phase}'
 done
 
+step "Failover of a worker starts a new timeline"
+wait_for 240 2 field bgcluster shop-worker-1 '{.status.readyInstances}'
+kubectl delete pod "$(primary shop-worker-1)" --wait=false
+# Either pod can be the next primary
+wait_for 120 00000002 app shop-worker-1 "SELECT left(pg_walfile_name(pg_current_wal_lsn()), 8)"
+# Citus refuses new tables until it has told all workers about the new primary
+knows_primary() {
+  [[ "$(app shop-coordinator "SELECT nodename FROM pg_dist_node WHERE groupid = 2 AND noderole = 'primary'
+    AND (SELECT bool_and(metadatasynced) FROM pg_dist_node WHERE noderole = 'primary')")" == \
+    "$(kubectl get pod "$(primary shop-worker-1)" -o 'jsonpath={.status.podIP}')" ]] && echo yes
+}
+wait_for 120 yes knows_primary
+wait_for 240 Ready field bgshardedcluster shop '{.status.status}'
+
 step "Make a restore point while transactions span all workers"
 app shop-coordinator "CREATE TABLE events (id bigserial PRIMARY KEY, name text); SELECT create_distributed_table('events', 'id')" >/dev/null
 app shop-coordinator "CREATE TABLE counters (id int PRIMARY KEY, n int); SELECT create_distributed_table('counters', 'id')" >/dev/null
@@ -59,6 +73,7 @@ echo "The restore point is between update $at_least and $at_most"
 
 step "Restore next to the running source, with an extra worker"
 restore="$(field bgrestorepoint manual '{.status.restore}')"
+[[ "$(field bgrestorepoint manual '{.status.restore.workers[*].targetTimeline}')" == "1 2" ]] || fail "wrong timelines"
 sharded copy 3 1 "restore: $restore"
 wait_for 600 Ready field bgshardedcluster copy '{.status.status}'
 wait_for 60 before names copy-coordinator

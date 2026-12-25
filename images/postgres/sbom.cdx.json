@@ -16,6 +16,13 @@
       "version": "@PGBACKREST_VERSION@",
       "cpe": "cpe:2.3:a:pgbackrest:pgbackrest:@PGBACKREST_VERSION@:*:*:*:*:*:*:*",
       "purl": "pkg:github/pgbackrest/pgbackrest@release/@PGBACKREST_VERSION@"
+    },
+    {
+      "type": "application",
+      "name": "pg_repack",
+      "version": "@PG_REPACK_VERSION@",
+      "cpe": "cpe:2.3:a:reorg:pg_repack:@PG_REPACK_VERSION@:*:*:*:*:postgresql:*:*",
+      "purl": "pkg:github/reorg/pg_repack@ver_@PG_REPACK_VERSION@"
     }
   ]
 }
