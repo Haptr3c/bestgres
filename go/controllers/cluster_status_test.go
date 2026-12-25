@@ -169,3 +169,19 @@ func TestPodUpdatesOfPatroniAreIgnored(t *testing.T) {
 		t.Error("a failover does not start a reconciliation")
 	}
 }
+
+func TestStandbyDoesNotClaimToAcceptWrites(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Annotations = map[string]string{initializedAnnotation: "true"}
+	cluster.Spec.Standby = &bestgresv1.StandbySpec{}
+	state := clusterState{pods: []corev1.Pod{*newPod(cluster, "db-0", primaryRole, time.Now(), true)}}
+	computeClusterStatus(cluster, state)
+	if cluster.Status.Phase != bestgresv1.ClusterReady || meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable) {
+		t.Errorf("unexpected status %+v", cluster.Status)
+	}
+	cluster.Status.Standby = &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoted}
+	computeClusterStatus(cluster, state)
+	if !meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable) {
+		t.Errorf("a promoted cluster accepts writes, but the status is %+v", cluster.Status)
+	}
+}

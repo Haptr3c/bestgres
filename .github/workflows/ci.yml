@@ -187,7 +187,7 @@ jobs:
           for region in region-a region-b; do
             kind create cluster --name "$region" --wait 120s
             kind load docker-image --name "$region" docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$S3_IMAGE"
-            helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+            helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
             kubectl rollout status deployment/bestgres-operator --timeout=120s
           done
       - run: test/e2e/standby.sh

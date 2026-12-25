@@ -27,8 +27,6 @@ spec:
   volumeSpec:
     persistentVolumeSize: "1Gi"
     storageClass: "hostpath"
-  image:
-    tag: bestgres/postgres:18
   standby:
     repository:
       s3:
