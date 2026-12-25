@@ -119,7 +119,7 @@ func SetupControllers(mgr ctrl.Manager, namespace string) error {
 	for _, controller := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&controllers.BGClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader()},
 		&controllers.BGDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader()},
-		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace},
+		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader()},
 		&controllers.BGShardedDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace},
 		&controllers.BackupReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()},
 	} {
