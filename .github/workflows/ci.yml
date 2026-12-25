@@ -70,6 +70,10 @@ jobs:
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=120 || true; kubectl logs "$pod" --previous --tail=60 || true; done
 
   e2e-backup:
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [backup, backup-sharded]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -91,11 +95,11 @@ jobs:
         run: |
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
           kubectl rollout status deployment/bestgres-operator --timeout=120s
-      - run: test/e2e/backup.sh
+      - run: test/e2e/${{ matrix.test }}.sh
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods,bgclusters,bgbackups -o wide || true
-          kubectl get bgclusters,bgbackups -o yaml || true
+          kubectl get pods,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o wide || true
+          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done

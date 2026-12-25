@@ -48,10 +48,11 @@ func addBackupConfiguration(config map[string]interface{}, bgCluster *bestgresv1
 	}
 
 	if bgCluster.Spec.Restore != nil {
+		_, sharded := citusGroup(bgCluster)
 		bootstrap := section(config, "bootstrap")
 		bootstrap["method"] = "pgbackrest_restore"
 		bootstrap["pgbackrest_restore"] = map[string]interface{}{
-			"command":                     pgbackrest.RestoreCommand(bgCluster.Spec.Restore),
+			"command":                     pgbackrest.RestoreCommand(bgCluster.Spec.Restore, sharded),
 			"no_params":                   true,
 			"keep_existing_recovery_conf": true,
 		}

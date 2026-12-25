@@ -92,7 +92,7 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
-- [ ] restore a sharded cluster to one consistent point
+- [x] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
 - [ ] (maybe) add support for arbitrary pg extensions via oci image

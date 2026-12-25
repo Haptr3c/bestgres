@@ -46,7 +46,7 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
             {
                 APIGroups: []string{"bestgres.io"},
                 Resources: []string{"bgclusters"},
-                ResourceNames: []string{bgCluster.Name},
+                // Not limited to its own name, because a coordinator also checks the backups of its workers
                 Verbs:     []string{"get", "list"},
             },
             {
@@ -69,12 +69,12 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
             },
             {
                 APIGroups: []string{"bestgres.io"},
-                Resources: []string{"bgbackups"},
+                Resources: []string{"bgbackups", "bgrestorepoints"},
                 Verbs:     []string{"get", "list", "delete"},
             },
             {
                 APIGroups: []string{"bestgres.io"},
-                Resources: []string{"bgbackups/status"},
+                Resources: []string{"bgbackups/status", "bgrestorepoints/status"},
                 Verbs:     []string{"get", "patch"},
             },
         },
