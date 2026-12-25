@@ -1,0 +1,37 @@
+name: Recovery tests
+
+# CI runs a few of these tests with fixed seeds. This looks for new failures with new seeds.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Number of random runs
+        default: "20000"
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Random faults
+        working-directory: go
+        env:
+          SIM_SEED: ${{ github.run_id }}000000
+          SIM_RUNS: ${{ inputs.runs || '20000' }}
+        run: go test ./cmd/controller -run TestRecoveryFromRandomFaults -timeout 60m
+      - name: Crash and stale cache at every write
+        if: always()
+        working-directory: go
+        env:
+          SIM_EVERY: "1"
+        run: go test ./cmd/controller -run EveryWrite -timeout 60m

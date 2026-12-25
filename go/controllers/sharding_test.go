@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func newShardedCluster(shards int32) *bestgresv1.BGShardedCluster {
@@ -205,6 +206,43 @@ func TestShrinkingDeletesWorkerOnlyWhenEmptyAndUnregistered(t *testing.T) {
 	}
 }
 
+func TestStaleCacheDoesNotDeleteTheVolumesOfANewWorker(t *testing.T) {
+	ctx := context.Background()
+	sharded := newShardedCluster(1)
+	current, scheme := newFakeClient(t, sharded)
+	if _, err := (&BGShardedClusterReconciler{Client: current, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	worker := get(t, current, "sh-worker-0", &bestgresv1.BGCluster{})
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: "pgdata-sh-worker-0-0", Namespace: testNamespace, Labels: labelsForBGCluster(worker),
+	}}
+	if err := current.Create(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+
+	// After a restart the cache can still show the worker that the new one replaced
+	old := worker.DeepCopy()
+	old.UID = "uid-old"
+	old.Annotations[deletingAnnotation] = "true"
+	cached := interceptor.NewClient(current.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if workers, ok := list.(*bestgresv1.BGClusterList); ok {
+				workers.Items = []bestgresv1.BGCluster{*old}
+				return nil
+			}
+			return c.List(ctx, list, options...)
+		},
+	})
+	r := &BGShardedClusterReconciler{Client: cached, Scheme: scheme, APIReader: current}
+	if _, _, err := r.reconcileWorkers(ctx, sharded, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, current, "pgdata-sh-worker-0-0", &corev1.PersistentVolumeClaim{}) {
+		t.Error("the volume of the new worker was deleted")
+	}
+}
+
 func TestWorkerWantedAgainIsScaledBackUp(t *testing.T) {
 	ctx := context.Background()
 	sharded := newShardedCluster(2)
@@ -269,6 +307,10 @@ func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
 		return get(t, c, name, &bestgresv1.BGShardedDbOps{}).Status.Status
 	}
 	requested := func() string {
+		t.Helper()
+		if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+			t.Fatal(err)
+		}
 		return get(t, c, "sh-coordinator", &bestgresv1.BGCluster{}).Annotations[topology.RebalanceRequestAnnotation]
 	}
 
@@ -286,12 +328,30 @@ func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
 	if got := status("first"); got != dbOpsCompleted {
 		t.Errorf("first when finished: %q", got)
 	}
+	if got := requested(); got != "" {
+		t.Errorf("request %q would run again after a restart of the coordinator", got)
+	}
 	if status("second"); requested() != "uid-second" {
 		t.Error("second did not get its turn")
 	}
 	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-second", State: topology.RequestFailed, Message: "no primary key"}})
 	if got := status("second"); got != dbOpsFailed || get(t, c, "second", &bestgresv1.BGShardedDbOps{}).Status.Message != "no primary key" {
 		t.Errorf("second when failed: %q", got)
+	}
+
+	third := operation("third")
+	third.UID = "uid-third"
+	if err := c.Create(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if status("third"); requested() != "uid-third" {
+		t.Error("third was not requested")
+	}
+	if err := c.Delete(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if got := requested(); got != "" {
+		t.Errorf("request %q of a deleted operation is still there", got)
 	}
 }
 
