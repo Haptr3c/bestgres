@@ -1,0 +1,53 @@
+name: Database image
+
+on:
+  pull_request:
+    paths: ['images/postgres/**', '.github/workflows/image.yml']
+  push:
+    branches: [main]
+    paths: ['images/postgres/**', '.github/workflows/image.yml']
+  schedule:
+    # New advisories and Ubuntu fixes arrive without a change in this repository
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Entrypoint tests
+        run: python3 -m unittest discover -s images/postgres/tests
+      # No build cache, so that every run installs the latest Ubuntu fixes
+      - name: Build
+        run: docker buildx build --no-cache --pull --load -t bestgres/postgres:ci images/postgres
+      - name: Programs start as an unprivileged user on a read-only filesystem
+        run: |
+          for command in "postgres --version" "initdb --version" "pg_dump --version" "pg_basebackup --version" \
+              "pg_rewind --version" "psql --version" "patroni --version" "pgbackrest version" "openssl version"; do
+            docker run --rm --read-only --cap-drop ALL --network none --entrypoint /usr/bin/sh bestgres/postgres:ci -c "$command"
+          done
+          docker image inspect bestgres/postgres:ci --format 'User {{.Config.User}}, {{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scan and write the SBOM
+        run: |
+          set -o pipefail
+          images/postgres/scan.sh bestgres/postgres:ci scan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: List findings
+        if: always()
+        run: cat scan/trivy.txt scan/grype.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sbom-and-scan-${{ matrix.arch }}
+          path: scan/

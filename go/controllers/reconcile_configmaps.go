@@ -84,7 +84,7 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	log := ctrl.LoggerFrom(ctx)
 	configMapKey := "postgres.yaml"
 
-	spiloConfig, err := r.createSpiloConfiguration()
+	spiloConfig, err := r.createSpiloConfiguration(bgCluster)
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	})
 }
 
-func (r *BGClusterReconciler) createSpiloConfiguration() (string, error) {
+func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster) (string, error) {
 	baseConfig := map[string]interface{}{
 		"bootstrap": map[string]interface{}{
 			"initdb": []map[string]string{
@@ -150,6 +150,19 @@ func (r *BGClusterReconciler) createSpiloConfiguration() (string, error) {
 				{"auth-local": "trust"},
 			},
 		},
+	}
+
+	// Spilo images get this from hackConfigs, which keeps the libraries that Spilo preloads itself
+	if bgCluster.Labels["bgcluster.bestgres.io/part-of"] != "" && !bgCluster.Spec.Image.RunAsRoot {
+		baseConfig["postgresql"] = map[string]interface{}{
+			"parameters": map[string]string{"shared_preload_libraries": "citus"},
+		}
+		// Citus commits across nodes with prepared transactions. Patroni only takes this setting from the DCS.
+		baseConfig["bootstrap"].(map[string]interface{})["dcs"] = map[string]interface{}{
+			"postgresql": map[string]interface{}{
+				"parameters": map[string]int{"max_prepared_transactions": 200},
+			},
+		}
 	}
 
 	// TODO enable user-supplied configuration options

@@ -1,0 +1,64 @@
+"""Run with: python3 -m unittest discover -s images/postgres/tests"""
+
+import os
+import sys
+import unittest
+
+LIB = os.path.join(os.path.dirname(__file__), "../rootfs/usr/local/lib/bestgres")
+sys.path.insert(0, LIB)
+
+import entrypoint  # noqa: E402
+
+ENV = {
+    "POD_NAME": "db-0", "POD_IP": "10.0.0.5", "POD_NAMESPACE": "prod", "SCOPE": "db",
+    "DCS_ENABLE_KUBERNETES_API": "true", "KUBERNETES_USE_CONFIGMAPS": "true",
+    "PGPASSWORD_SUPERUSER": "su", "PGPASSWORD_STANDBY": "st",
+}
+
+
+class BuildConfig(unittest.TestCase):
+    def build(self, **extra):
+        return entrypoint.build_config({**ENV, **extra})
+
+    def test_role_labels_come_from_the_operator(self):
+        config = self.build(KUBERNETES_LEADER_LABEL_VALUE="master")["kubernetes"]
+        self.assertEqual(config["leader_label_value"], "master")
+        self.assertEqual(config["labels"], {"application": "spilo"})
+        self.assertEqual(config["namespace"], "prod")
+        self.assertFalse(config["use_endpoints"])
+
+    def test_network_logins_always_need_a_password(self):
+        for rule in self.build()["postgresql"]["pg_hba"]:
+            if rule.startswith("host"):
+                self.assertTrue(rule.endswith("scram-sha-256"), rule)
+
+    def test_unsafe_api_calls_are_limited_to_members(self):
+        restapi = self.build()["restapi"]
+        self.assertTrue(restapi["allowlist"] and restapi["allowlist_include_members"])
+
+    def test_ipv6(self):
+        config = self.build(POD_IP="fd00::5")
+        self.assertEqual(config["postgresql"]["connect_address"], "[fd00::5]:5432")
+
+    def test_override_merges_and_keeps_unknown_sections(self):
+        config = self.build(SPILO_CONFIGURATION="""
+            citus: {group: 1, database: postgres}
+            postgresql: {parameters: {shared_preload_libraries: citus}}
+            bootstrap:
+              dcs: {ttl: 60}
+              initdb: [{auth-host: md5}, {encoding: SQL_ASCII}]
+        """)
+        self.assertEqual(config["citus"], {"group": 1, "database": "postgres"})
+        self.assertEqual(config["postgresql"]["parameters"]["shared_preload_libraries"], "citus")
+        self.assertEqual(config["postgresql"]["parameters"]["ssl"], "on")
+        self.assertEqual(config["bootstrap"]["dcs"]["ttl"], 60)
+        self.assertEqual(config["bootstrap"]["dcs"]["loop_wait"], 10)
+        initdb = config["bootstrap"]["initdb"]
+        self.assertIn({"auth-host": "md5"}, initdb)
+        self.assertIn({"encoding": "SQL_ASCII"}, initdb)
+        self.assertNotIn({"encoding": "UTF8"}, initdb)
+        self.assertIn("data-checksums", initdb)
+
+
+if __name__ == "__main__":
+    unittest.main()

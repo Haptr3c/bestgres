@@ -10,4 +10,4 @@ spec:
     storageClass: "hostpath"
   patroniLogLevel: "INFO"
   image:
-    tag: spilo:16
+    tag: bestgres/postgres:18

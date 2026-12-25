@@ -18,9 +18,18 @@ spec:
         {{- include "labels" . | nindent 8 }}
     spec:
       serviceAccountName: bestgres-operator
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Chart.Name }}
           image: {{ include "operatorImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
             {{- include "envVars" . | nindent 12 }}
