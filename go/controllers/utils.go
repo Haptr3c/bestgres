@@ -3,17 +3,15 @@ package controllers
 import (
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
-	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
-	"log"
 	"math/big"
 	"os"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func getOperatorImage() (string) {
@@ -22,6 +20,26 @@ func getOperatorImage() (string) {
         imageName = "bestgres/operator:latest"
     }
     return imageName
+}
+
+// databaseImage returns the image of the cluster, or the default that the operator was installed with
+func databaseImage(bgCluster *bestgresv1.BGCluster) (string, error) {
+	if image := bgCluster.Spec.Image.Tag; image != "" {
+		return image, nil
+	}
+	if image := os.Getenv("DATABASE_IMAGE"); image != "" {
+		return image, nil
+	}
+	return "", fmt.Errorf("spec.image.tag is empty and the operator has no DATABASE_IMAGE to use instead")
+}
+
+// imagePullSecrets returns the Secrets for private registries that the operator was installed with
+func imagePullSecrets() []corev1.LocalObjectReference {
+	var secrets []corev1.LocalObjectReference
+	for _, name := range strings.FieldsFunc(os.Getenv("IMAGE_PULL_SECRETS"), func(r rune) bool { return r == ',' }) {
+		secrets = append(secrets, corev1.LocalObjectReference{Name: name})
+	}
+	return secrets
 }
 
 
@@ -107,8 +125,13 @@ func shardedCredentialsSecretName(shardedClusterName string) string {
 	return shardedClusterName + "-credentials"
 }
 
+// isPodReady tells whether the database in a pod can be used. The readiness probe is not enough: for
+// the leader, Patroni reports that it is ready even while PostgreSQL is still starting.
 func isPodReady(pod *corev1.Pod) bool {
 	if pod.DeletionTimestamp != nil {
+		return false
+	}
+	if state := postgresState(pod); state != "" && state != "running" {
 		return false
 	}
 	for _, condition := range pod.Status.Conditions {
@@ -119,6 +142,18 @@ func isPodReady(pod *corev1.Pod) bool {
 	return false
 }
 
+// postgresState is the state of PostgreSQL that Patroni publishes in an annotation of its pod, for
+// example "running" or "starting". It is empty before Patroni started.
+func postgresState(pod *corev1.Pod) string {
+	member := struct {
+		State string `json:"state"`
+	}{}
+	if json.Unmarshal([]byte(pod.Annotations["status"]), &member) != nil {
+		return ""
+	}
+	return member.State
+}
+
 func getPodNames(pods []corev1.Pod) []string {
 	podNames := []string{}
 	for _, pod := range pods {
@@ -127,10 +162,3 @@ func getPodNames(pods []corev1.Pod) []string {
 	return podNames
 }
 
-func refreshContext(bgCluster *bestgresv1.BGCluster, c client.Client) *bestgresv1.BGCluster {
-	err := c.Get(context.TODO(), types.NamespacedName{Name: bgCluster.Name, Namespace: bgCluster.Namespace}, bgCluster)
-	if err != nil {
-		log.Printf("Error refreshing BGCluster: %v", err)
-	}
-	return bgCluster
-}

@@ -8,9 +8,6 @@ spec:
   instances: 2
   volumeSpec:
     persistentVolumeSize: "1Gi"
-    storageClass: "hostpath"
-  image:
-    tag: bestgres/postgres:18
   extensions:
     - name: pgvector
       image: ghcr.io/haptr3c/bestgres/pgvector:18

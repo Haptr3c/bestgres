@@ -16,11 +16,11 @@ import (
 func TestExtensionImagesAreMountedReadOnly(t *testing.T) {
 	r := &BGClusterReconciler{}
 	cluster := newCluster("db", 1)
-	before := r.createPodTemplateSpec(cluster).Spec.Containers[0]
+	before := r.createPodTemplateSpec(cluster, "db").Spec.Containers[0]
 	cluster.Spec.Extensions = []bestgresv1.ExtensionSpec{{Name: "pgvector", Image: "pgvector:18", SharedPreloadLibraries: []string{"vector"}}}
 	checkMountsHaveVolumes(t, r, cluster)
 
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "db").Spec
 	image := pod.Volumes[len(pod.Volumes)-1].Image
 	if image == nil || image.Reference != "pgvector:18" {
 		t.Fatalf("the image is not mounted: %+v", pod.Volumes)

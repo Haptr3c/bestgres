@@ -114,7 +114,9 @@ func TestSharedParametersOfRunningCluster(t *testing.T) {
 func TestChangedParametersRestartPods(t *testing.T) {
 	r := &BGClusterReconciler{}
 	cluster := newCluster("db", 1)
-	hash := func() string { return r.createPodTemplateSpec(cluster).Annotations[parametersHashAnnotation] }
+	hash := func() string {
+		return r.createPodTemplateSpec(cluster, "postgres").Annotations[parametersHashAnnotation]
+	}
 
 	cluster.Spec.Postgresql = &bestgresv1.PostgresqlSpec{Parameters: map[string]bestgresv1.ParameterValue{"work_mem": "4MB", "jit": "off"}}
 	first := hash()
@@ -125,7 +127,7 @@ func TestChangedParametersRestartPods(t *testing.T) {
 	if hash() == first {
 		t.Error("a changed parameter does not restart the pods")
 	}
-	if _, ok := r.createPodTemplateSpec(cluster).Labels[parametersHashAnnotation]; ok {
+	if _, ok := r.createPodTemplateSpec(cluster, "postgres").Labels[parametersHashAnnotation]; ok {
 		t.Error("the hash must not be a label")
 	}
 }
@@ -135,7 +137,7 @@ func TestInstancesAreKeptApart(t *testing.T) {
 	cluster := newCluster("db", 2)
 	cluster.Spec.Resources = memory("1Gi")
 
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "postgres").Spec
 	apart := pod.Affinity.PodAntiAffinity
 	if len(apart.PreferredDuringSchedulingIgnoredDuringExecution) != 1 || len(apart.RequiredDuringSchedulingIgnoredDuringExecution) != 0 {
 		t.Errorf("instances should prefer separate nodes: %+v", apart)
@@ -150,7 +152,7 @@ func TestInstancesAreKeptApart(t *testing.T) {
 	cluster.Spec.Scheduling = &bestgresv1.SchedulingSpec{
 		Spread: bestgresv1.SpreadRequired, SpreadOver: corev1.LabelTopologyZone, NodeSelector: map[string]string{"disk": "nvme"},
 	}
-	pod = r.createPodTemplateSpec(cluster).Spec
+	pod = r.createPodTemplateSpec(cluster, "postgres").Spec
 	apart = pod.Affinity.PodAntiAffinity
 	required := apart.RequiredDuringSchedulingIgnoredDuringExecution
 	if len(required) != 1 || required[0].TopologyKey != corev1.LabelTopologyZone || pod.NodeSelector["disk"] != "nvme" {

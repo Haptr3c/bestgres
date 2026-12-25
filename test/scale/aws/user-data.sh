@@ -76,7 +76,7 @@ nodes:
 YAML
 kind create cluster --config /tmp/kind.yaml --wait 180s
 kind load docker-image docker.io/bestgres/operator:e2e bestgres/postgres:e2e
-helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
 kubectl rollout status deployment/bestgres-operator --timeout=180s
 
 iostat -xmt 30 > "$RESULTS/iostat-during.txt" &

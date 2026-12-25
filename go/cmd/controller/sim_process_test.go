@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 )
 
 var errProcessDead = errors.New("this process has crashed")
@@ -293,6 +294,13 @@ func (m *simManager) GetAPIReader() client.Reader {
 	m.clients++
 	return &simClient{process: m.process, caller: fmt.Sprint(m.clients), direct: true}
 }
+
+// GetEventRecorder returns a recorder that drops the Kubernetes events, because nothing depends on them
+func (m *simManager) GetEventRecorder(string) recorder.EventRecorder { return simEvents{} }
+
+type simEvents struct{ recorder.EventRecorder }
+
+func (simEvents) Eventf(runtime.Object, runtime.Object, string, string, string, string, ...any) {}
 
 type simCache struct {
 	cache.Cache
