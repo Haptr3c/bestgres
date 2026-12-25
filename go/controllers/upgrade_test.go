@@ -2,9 +2,10 @@ package controllers
 
 import (
 	"context"
-	"os"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/dbjob"
@@ -20,16 +21,13 @@ import (
 )
 
 const (
-	image18 = "postgres:18"
-	image19 = "postgres:19"
+	image18   = "postgres:18"
+	image19   = "postgres:19"
+	imageNext = "postgres:19-next"
 
 	version18 = `{"message":"","version":"18.7","major":18,"citusVersion":"14.4-1"}`
 	version19 = `{"message":"","version":"19.0","major":19,"citusVersion":"15.0-1"}`
 )
-
-func init() {
-	os.Setenv(majorUpgradesVariable, "true")
-}
 
 // upgradeTest drives an upgrade by playing Kubernetes and Patroni
 type upgradeTest struct {
@@ -49,7 +47,8 @@ func newUpgradeTest(t *testing.T, instances int32, change func(*bestgresv1.BGClu
 	c, scheme := newFakeClient(t, cluster,
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: testNamespace,
 			Annotations: map[string]string{"initialize": "1", "history": "[]", "config": "{}"}}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-leader", Namespace: testNamespace}})
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-leader", Namespace: testNamespace,
+			Annotations: map[string]string{"leader": "db-0", "transitions": "0", "optime": "4096"}}})
 	return upgradeTest{t, c, scheme}
 }
 
@@ -126,6 +125,28 @@ func (u upgradeTest) addPod(name, role, image string) *corev1.Pod {
 	return pod
 }
 
+// lead records a primary like Patroni. An empty name is what is left after it stopped.
+func (u upgradeTest) lead(member, name string, transitions int) {
+	u.Helper()
+	leader := get(u.T, u.Client, patroniObjectPrefix(get(u.T, u.Client, member, &bestgresv1.BGCluster{}))+"-leader", &corev1.ConfigMap{})
+	leader.Annotations["leader"], leader.Annotations["transitions"] = name, fmt.Sprint(transitions)
+	if name == "" {
+		delete(leader.Annotations, "leader")
+	}
+	if err := u.Update(context.Background(), leader); err != nil {
+		u.Fatal(err)
+	}
+}
+
+func (u upgradeTest) setImage(name, image string) {
+	u.Helper()
+	cluster := get(u.T, u.Client, name, &bestgresv1.BGCluster{})
+	cluster.Spec.Image.Tag = image
+	if err := u.Update(context.Background(), cluster); err != nil {
+		u.Fatal(err)
+	}
+}
+
 func (u upgradeTest) remove(objects ...client.Object) {
 	u.Helper()
 	for _, object := range objects {
@@ -150,7 +171,7 @@ func TestMajorUpgrade(t *testing.T) {
 	u.finishJob(dbjob.OpVersion, batchv1.JobComplete, version19, version18)
 	u.expect(bestgresv1.UpgradePreparing, 2, image18)
 	failover := get(t, u.Client, "db-failover", &corev1.ConfigMap{})
-	if failover.Annotations["leader"] != "db-1" || failover.Annotations["member"] != "db-0" {
+	if failover.Annotations["leader"] != "db-1" || failover.Annotations["member"] != "" {
 		t.Fatalf("switchover request = %v", failover.Annotations)
 	}
 
@@ -160,6 +181,7 @@ func TestMajorUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	u.lead("db", "db-0", 1)
 	u.expect(bestgresv1.UpgradeStopping, 1, image18) // the primary stops last
 	u.remove(second)
 	u.expect(bestgresv1.UpgradeStopping, 0, image18)
@@ -195,6 +217,67 @@ func TestMajorUpgrade(t *testing.T) {
 	}
 	if want := "upgraded PostgreSQL from 18.7 to 19.0. 1 extension updated"; cluster.Status.Upgrade.Message != want || cluster.Status.Image != image19 {
 		t.Errorf("status = %+v", cluster.Status)
+	}
+}
+
+// Only the volume of the first instance is converted, and the others are deleted. So the upgrade must end
+// if another instance was the primary in between, even if that one gave the role back.
+func TestUpgradeEndsIfThePrimaryChanges(t *testing.T) {
+	for name, change := range map[string]func(upgradeTest){
+		"another primary":            func(u upgradeTest) { u.lead("db", "db-1", 1) },
+		"another one that stopped":   func(u upgradeTest) { u.lead("db", "", 1) },
+		"there and back":             func(u upgradeTest) { u.lead("db", "db-0", 2) },
+		"no record of the primaries": func(u upgradeTest) { u.remove(get(u.T, u.Client, "db-leader", &corev1.ConfigMap{})) },
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, all stopped: %v", name, stopped), func(t *testing.T) {
+				u := newUpgradeTest(t, 2, nil)
+				first, second := u.addPod("db-0", primaryRole, image18), u.addPod("db-1", "replica", image18)
+				u.expect(bestgresv1.UpgradeChecking, 2, image18)
+				u.finishJob(dbjob.OpVersion, batchv1.JobComplete, version19, version18)
+				u.reconcile()
+				u.expect(bestgresv1.UpgradeStopping, 1, image18)
+				if stopped {
+					u.remove(second)
+					u.expect(bestgresv1.UpgradeStopping, 0, image18)
+					u.remove(first)
+				}
+				change(u)
+				cluster := u.expect(bestgresv1.UpgradeFailed, 2, image18)
+				if !strings.Contains(cluster.Status.Message, "the primary changed") {
+					t.Errorf("message = %q", cluster.Status.Message)
+				}
+			})
+		}
+	}
+}
+
+func TestUpgradeCanBeTakenBackBeforeTheConversion(t *testing.T) {
+	u := newUpgradeTest(t, 2, nil)
+	first := u.addPod("db-0", primaryRole, image18) // the replica never starts
+	u.expect(bestgresv1.UpgradeChecking, 2, image18)
+	u.finishJob(dbjob.OpVersion, batchv1.JobComplete, version19, version18)
+	u.expect(bestgresv1.UpgradePreparing, 2, image18)
+	u.setImage("db", image18)
+	u.reconcile()
+	if cluster := u.reconcile(); cluster.Status.Upgrade != nil {
+		t.Fatalf("upgrade = %+v", cluster.Status.Upgrade)
+	}
+
+	second := u.addPod("db-1", "replica", image18)
+	time.Sleep(time.Until(first.CreationTimestamp.Add(2 * time.Second))) // Jobs are named after the second
+	u.setImage("db", image19)
+	u.expect(bestgresv1.UpgradeChecking, 2, image18)
+	u.finishJob(dbjob.OpVersion, batchv1.JobComplete, version19, version18)
+	u.reconcile()
+	u.expect(bestgresv1.UpgradeStopping, 1, image18)
+	u.remove(second)
+	u.expect(bestgresv1.UpgradeStopping, 0, image18)
+	// The node of the first one is gone, and its pod stays
+	u.setImage("db", image18)
+	u.reconcile()
+	if cluster := u.reconcile(); cluster.Status.Upgrade != nil || *get(t, u.Client, "db", &appsv1.StatefulSet{}).Spec.Replicas != 2 {
+		t.Fatalf("upgrade = %+v", cluster.Status.Upgrade)
 	}
 }
 
@@ -363,26 +446,6 @@ func TestDefaultImageDoesNotUpgradeTheDatabase(t *testing.T) {
 	}
 	if upgrade := u.reconcile().Status.Upgrade; upgrade == nil || upgrade.Phase == bestgresv1.UpgradeFailed {
 		t.Errorf("no second attempt: %+v", upgrade)
-	}
-}
-
-func TestMajorUpgradesAreOff(t *testing.T) {
-	u := newUpgradeTest(t, 2, nil)
-	t.Setenv(majorUpgradesVariable, "")
-	u.addPod("db-0", primaryRole, image18)
-	u.addPod("db-1", "replica", image18)
-	u.expect(bestgresv1.UpgradeChecking, 2, image18)
-	u.finishJob("version", batchv1.JobComplete, version19, version18)
-	cluster := u.expect(bestgresv1.UpgradeFailed, 2, image18)
-	if cluster.Status.Phase != bestgresv1.ClusterReady || !strings.Contains(cluster.Status.Message, "Set spec.image.tag to "+image18) {
-		t.Errorf("%s: %q", cluster.Status.Phase, cluster.Status.Message)
-	}
-	cluster.Spec.Image.Tag = image18
-	if err := u.Update(t.Context(), cluster); err != nil {
-		t.Fatal(err)
-	}
-	if upgrade := u.reconcile().Status.Upgrade; upgrade != nil {
-		t.Errorf("upgrade = %+v", upgrade)
 	}
 }
 
