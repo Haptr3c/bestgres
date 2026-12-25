@@ -91,7 +91,7 @@ func (r *BackupReconciler) reconcileConfigSecret(ctx context.Context, bgCluster 
 		if err != nil {
 			return err
 		}
-		conf, err := pgbackrest.BackupConfig(backup, bgCluster.Namespace, bgCluster.Name, creds)
+		conf, err := pgbackrest.BackupConfig(bgCluster, creds)
 		if err != nil {
 			return fmt.Errorf("invalid backup settings: %w", err)
 		}
@@ -148,7 +148,7 @@ func (r *BackupReconciler) reconcileConfigSecret(ctx context.Context, bgCluster 
 func sameRepository(bgCluster *bestgresv1.BGCluster) bool {
 	to, from := bgCluster.Spec.Backup.Repository, bgCluster.Spec.Restore.Repository
 	return to.S3.Endpoint == from.S3.Endpoint && to.S3.Bucket == from.S3.Bucket &&
-		pgbackrest.RepositoryPath(to, bgCluster.Namespace, bgCluster.Name) == from.Path
+		pgbackrest.RepositoryPath(bgCluster) == from.Path
 }
 
 func (r *BackupReconciler) readCredentials(ctx context.Context, namespace string, repo bestgresv1.BackupRepository) (pgbackrest.Credentials, error) {
@@ -189,8 +189,8 @@ func (r *BackupReconciler) reconcileSchedules(ctx context.Context, bgCluster *be
 		return 0, err
 	}
 	hasBackup := false
-	for _, b := range backups.Items {
-		hasBackup = hasBackup || b.Spec.BGCluster == bgCluster.Name
+	for i := range backups.Items {
+		hasBackup = hasBackup || backups.Items[i].BelongsTo(bgCluster)
 	}
 	if !hasBackup {
 		if err := r.createBackup(ctx, bgCluster, bgCluster.Name+"-initial", bestgresv1.BackupFull); err != nil {

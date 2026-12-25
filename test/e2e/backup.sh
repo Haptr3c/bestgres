@@ -34,9 +34,9 @@ metadata: {name: $1}
 spec: {bgCluster: $2, type: $3}
 YAML
 }
-repository() {
+repository() { # [path]
   cat <<YAML
-{s3: {bucket: backups, region: us-east-1, endpoint: "s3:8333", pathStyle: true, credentialsSecret: s3, caSecret: s3-ca}, encryptionSecret: backup-key, path: $1}
+{s3: {bucket: backups, region: us-east-1, endpoint: "s3:8333", pathStyle: true, credentialsSecret: s3, caSecret: s3-ca}, encryptionSecret: backup-key${1:+, path: $1}}
 YAML
 }
 # cluster <name> <instances> <extra spec, as a YAML flow map body>
@@ -88,10 +88,12 @@ for _ in $(seq 20); do
 done
 
 step "A new cluster archives WAL and takes a first full backup"
-cluster src 2 "backup: {repository: $(repository /src), schedules: [{cron: '*/5 * * * *', type: incremental}]}"
+cluster src 2 "backup: {repository: $(repository), schedules: [{cron: '*/5 * * * *', type: incremental}]}"
 wait_for 240 Completed field bgbackup src-initial '{.status.phase}'
 wait_for 90 true field bgcluster src '{.status.backup.archiving}'
 [[ -n "$(field bgcluster src '{.status.backup.earliestRestoreTime}')" ]] || fail "no earliest restore time"
+src_path="$(field bgcluster src '{.status.backup.path}')"
+[[ "$src_path" == /default/src/* ]] || fail "unexpected backup path $src_path"
 wait_for 180 2 field bgcluster src '{.status.readyInstances}'
 
 step "Write data around a moment, a restore point and an incremental backup"
@@ -128,13 +130,18 @@ incr="$(field bgbackup src-incr '{.status.label}')"
 sleep 5
 kubectl delete bgcluster src
 kubectl delete pvc -l bgcluster.bestgres.io/name=src --wait=false 2>/dev/null || true
-cluster to-time 2 "restore: {repository: $(repository /src), targetTime: '$moment'}, backup: {repository: $(repository /to-time)}"
-cluster to-name 1 "restore: {repository: $(repository /src), targetName: before-three, backupLabel: $incr}"
-cluster to-latest 1 "restore: {repository: $(repository /src)}"
+cluster to-time 2 "restore: {repository: $(repository "$src_path"), targetTime: '$moment'}, backup: {repository: $(repository /to-time)}"
+cluster to-name 1 "restore: {repository: $(repository "$src_path"), targetName: before-three, backupLabel: $incr}"
+cluster to-latest 1 "restore: {repository: $(repository "$src_path")}"
 wait_for 240 one rows to-time
 wait_for 240 one,two rows to-name
 wait_for 240 one,two,three,four,five rows to-latest
 sql to-time "INSERT INTO t (name) VALUES ('new')"
+
+step "A new cluster with the name of a deleted one starts its own backups"
+cluster src 1 "backup: {repository: $(repository)}"
+wait_for 180 Completed field bgbackup src-initial '{.status.phase}'
+[[ "$(field bgcluster src '{.status.backup.path}')" != "$src_path" ]] || fail "the old backup path was reused"
 
 step "The restored cluster uses its own passwords"
 login() { kubectl exec "$(primary to-time)" -- psql "host=to-time dbname=postgres user=$1 password=$2" -Atqc "SELECT 'ok'"; }
@@ -155,7 +162,8 @@ wait_for 240 2 field bgcluster to-time '{.status.readyInstances}'
 wait_for 60 1 sql to-time "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'"
 
 step "A cluster cannot back up over the backups it is restored from"
-cluster unsafe 1 "restore: {repository: $(repository /src)}, backup: {repository: $(repository /src)}"
+# The operator checks paths, so an explicit one is needed to try this
+cluster unsafe 1 "restore: {repository: $(repository "$src_path")}, backup: {repository: $(repository "$src_path")}"
 unsafe() { field bgcluster unsafe '{.status.backup.message}' | grep -o 'use the same repository path'; }
 wait_for 60 "use the same repository path" unsafe
 

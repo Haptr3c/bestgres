@@ -66,7 +66,7 @@ spec:
                           path:
                             description: |-
                               Path of this cluster's backups inside the bucket. Every cluster needs its own.
-                              Defaults to /<namespace>/<cluster name>.
+                              Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
                             pattern: ^(/[A-Za-z0-9._-]+)+$
                             type: string
                           s3:
@@ -224,7 +224,7 @@ spec:
                           path:
                             description: |-
                               Path of this cluster's backups inside the bucket. Every cluster needs its own.
-                              Defaults to /<namespace>/<cluster name>.
+                              Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
                             pattern: ^(/[A-Za-z0-9._-]+)+$
                             type: string
                           s3:
@@ -334,7 +334,7 @@ spec:
                           path:
                             description: |-
                               Path of this cluster's backups inside the bucket. Every cluster needs its own.
-                              Defaults to /<namespace>/<cluster name>.
+                              Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
                             pattern: ^(/[A-Za-z0-9._-]+)+$
                             type: string
                           s3:
@@ -492,7 +492,7 @@ spec:
                           path:
                             description: |-
                               Path of this cluster's backups inside the bucket. Every cluster needs its own.
-                              Defaults to /<namespace>/<cluster name>.
+                              Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
                             pattern: ^(/[A-Za-z0-9._-]+)+$
                             type: string
                           s3:

@@ -41,6 +41,7 @@ type backupRunner struct {
 	client.Client
 	cluster     types.NamespacedName
 	pod         string
+	current     *bestgresv1.BGCluster // as read by the latest step
 	stanzaReady bool
 	retryAfter  time.Time
 	nextStatus  time.Time
@@ -78,6 +79,7 @@ func (r *backupRunner) step(ctx context.Context) error {
 	if err := r.Get(ctx, r.cluster, bgCluster); err != nil {
 		return fmt.Errorf("reading the cluster: %w", err)
 	}
+	r.current = bgCluster
 	if bgCluster.Spec.Backup == nil {
 		r.stanzaReady = false
 		return nil
@@ -238,7 +240,7 @@ func (r *backupRunner) listBackups(ctx context.Context) ([]bestgresv1.BGBackup, 
 	}
 	var backups []bestgresv1.BGBackup
 	for _, b := range list.Items {
-		if b.Spec.BGCluster == r.cluster.Name && b.DeletionTimestamp.IsZero() {
+		if b.BelongsTo(r.current) && b.DeletionTimestamp.IsZero() {
 			backups = append(backups, b)
 		}
 	}
@@ -251,7 +253,7 @@ func (r *backupRunner) listBackups(ctx context.Context) ([]bestgresv1.BGBackup, 
 // updateStatus reports what the cluster can be restored to. A problem passed in takes the
 // place of checking the repository.
 func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.BGCluster, problem string) error {
-	status := &bestgresv1.ClusterBackupStatus{Message: problem}
+	status := &bestgresv1.ClusterBackupStatus{Message: problem, Path: pgbackrest.RepositoryPath(bgCluster)}
 	if old := bgCluster.Status.Backup; old != nil && problem != "" {
 		status.EarliestRestoreTime = old.EarliestRestoreTime
 		status.LastArchivedTime = old.LastArchivedTime

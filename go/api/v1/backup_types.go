@@ -30,7 +30,7 @@ type BackupRepository struct {
 	// +kubebuilder:validation:Required
 	S3 S3Repository `json:"s3"`
 	// Path of this cluster's backups inside the bucket. Every cluster needs its own.
-	// Defaults to /<namespace>/<cluster name>.
+	// Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
 	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9._-]+)+$`
 	// +kubebuilder:validation:Optional
 	Path string `json:"path,omitempty"`
@@ -134,6 +134,8 @@ type RestoreSpec struct {
 type ClusterBackupStatus struct {
 	// Whether WAL is reaching the repository
 	Archiving bool `json:"archiving"`
+	// Path of the backups in the bucket, for use in restore.repository.path
+	Path string `json:"path,omitempty"`
 	// Why archiving or backups are not working
 	Message string `json:"message,omitempty"`
 	// Earliest moment the cluster can be restored to
@@ -162,6 +164,13 @@ type BGBackup struct {
 
 	Spec   BGBackupSpec   `json:"spec,omitempty"`
 	Status BGBackupStatus `json:"status,omitempty"`
+}
+
+// BelongsTo tells whether this is a backup of the given cluster, and not of a deleted one that
+// had the same name.
+func (in *BGBackup) BelongsTo(bgCluster *BGCluster) bool {
+	return in.Namespace == bgCluster.Namespace && in.Spec.BGCluster == bgCluster.Name &&
+		(in.Status.StartTime == nil || !in.Status.StartTime.Before(&bgCluster.CreationTimestamp))
 }
 
 // BGBackupSpec defines the backup to take

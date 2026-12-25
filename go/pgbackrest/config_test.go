@@ -17,17 +17,24 @@ func repository() bestgresv1.BackupRepository {
 	}, EncryptionSecret: "key"}
 }
 
+func cluster(backup bestgresv1.BackupSpec) *bestgresv1.BGCluster {
+	return &bestgresv1.BGCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "ns", UID: "uid"},
+		Spec:       bestgresv1.BGClusterSpec{Backup: &backup},
+	}
+}
+
 func TestBackupConfig(t *testing.T) {
 	days := int32(14)
 	creds := Credentials{AccessKeyID: "id", SecretAccessKey: "secret", Passphrase: "pass", CA: "pem"}
-	conf, err := BackupConfig(&bestgresv1.BackupSpec{
+	conf, err := BackupConfig(cluster(bestgresv1.BackupSpec{
 		Repository: repository(), Retention: bestgresv1.BackupRetention{Days: &days},
-	}, "ns", "main", creds)
+	}), creds)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range []string{
-		"repo1-path=/ns/main", "repo1-s3-endpoint=s3.example.com", "repo1-storage-port=9000",
+		"repo1-path=/ns/main/uid", "repo1-s3-endpoint=s3.example.com", "repo1-storage-port=9000",
 		"repo1-s3-uri-style=path", "repo1-s3-key=id", "repo1-s3-key-secret=secret",
 		"repo1-cipher-pass=pass", "repo1-storage-ca-file=/etc/pgbackrest/ca.crt",
 		"repo1-retention-full-type=time", "repo1-retention-full=14",
@@ -40,7 +47,7 @@ func TestBackupConfig(t *testing.T) {
 
 func TestInstanceRoleNeedsNoCredentials(t *testing.T) {
 	repo := bestgresv1.BackupRepository{S3: bestgresv1.S3Repository{Bucket: "b", Region: "r", Endpoint: "e"}}
-	conf, err := BackupConfig(&bestgresv1.BackupSpec{Repository: repo}, "ns", "main", Credentials{})
+	conf, err := BackupConfig(cluster(bestgresv1.BackupSpec{Repository: repo}), Credentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

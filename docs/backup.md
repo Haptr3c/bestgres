@@ -34,7 +34,9 @@ spec:
 - Without `retention`, the two newest full backups are kept.
 - Keep a copy of the encryption passphrase outside the cluster. Backups are unreadable without it.
 
-Backups are stored under `/<namespace>/<cluster>` unless you set `repository.path`. Deleting a
+Backups are stored under `/<namespace>/<cluster>/<UID>` unless you set `repository.path`. The UID keeps a
+cluster that is deleted and created again apart from its old backups. `status.backup.path` shows the path. Note it
+down, or find it by listing the bucket if the cluster is gone. Deleting a
 cluster or a `BGBackup` never deletes stored backups. Only the retention settings do, so remove
 the files of a cluster you no longer need yourself.
 
@@ -42,7 +44,7 @@ the files of a cluster you no longer need yourself.
 
 ```
 $ kubectl get bgcluster bgcluster -o jsonpath='{.status.backup}'
-{"archiving":true,"earliestRestoreTime":"2026-12-25T00:30:25Z","lastArchivedTime":"...","lastBackup":"20261225-003024F"}
+{"archiving":true,"earliestRestoreTime":"2026-12-25T00:30:25Z","lastArchivedTime":"...","lastBackup":"20261225-003024F","path":"/default/bgcluster/6f1c..."}
 $ kubectl get bgbackups
 ```
 
@@ -80,7 +82,7 @@ spec:
     repository:
       s3: {bucket: my-backups, region: us-east-1, endpoint: s3.us-east-1.amazonaws.com, credentialsSecret: backup-s3}
       encryptionSecret: backup-key
-      path: /default/bgcluster # the source cluster's path
+      path: /default/bgcluster/6f1c... # the source cluster's status.backup.path
     targetTime: "2026-12-25T10:30:00Z"
 ```
 
@@ -93,8 +95,7 @@ spec:
 
 - `restore` is only read when the cluster is created. Changing it later does nothing.
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
-- To back up the new cluster, give it a `backup` section with its own path. Bestgres refuses to reuse the source's path.
-- Restoring under the original name therefore needs an explicit `backup.repository.path`.
+- To back up the new cluster, give it a `backup` section too. Bestgres refuses to reuse the source's path.
 
 ## Not supported yet
 

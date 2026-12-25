@@ -40,19 +40,21 @@ func SecretName(cluster string) string {
 	return cluster + "-pgbackrest"
 }
 
-// RepositoryPath returns the repository's path, or the default for the cluster.
-func RepositoryPath(repo bestgresv1.BackupRepository, namespace, cluster string) string {
-	if repo.Path != "" {
-		return repo.Path
+// RepositoryPath returns where a cluster's own backups are stored. The default includes the
+// UID, because a cluster or shard that is deleted and created again under the same name is a
+// different database, which cannot archive to the old one's path.
+func RepositoryPath(bgCluster *bestgresv1.BGCluster) string {
+	if path := bgCluster.Spec.Backup.Repository.Path; path != "" {
+		return path
 	}
-	return "/" + namespace + "/" + cluster
+	return "/" + bgCluster.Namespace + "/" + bgCluster.Name + "/" + string(bgCluster.UID)
 }
 
 // BackupConfig renders the configuration for archiving and backing up a cluster.
-func BackupConfig(spec *bestgresv1.BackupSpec, namespace, cluster string, creds Credentials) (string, error) {
+func BackupConfig(bgCluster *bestgresv1.BGCluster, creds Credentials) (string, error) {
 	c := &config{}
-	path := RepositoryPath(spec.Repository, namespace, cluster)
-	c.repository(spec.Repository, path, creds, CAKey)
+	spec := bgCluster.Spec.Backup
+	c.repository(spec.Repository, RepositoryPath(bgCluster), creds, CAKey)
 	c.set("repo1-bundle", "y")
 	c.set("repo1-block", "y")
 

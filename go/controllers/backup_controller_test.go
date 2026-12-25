@@ -96,6 +96,19 @@ func TestScheduledBackups(t *testing.T) {
 	}
 }
 
+func TestBackupsOfADeletedNamesakeDoNotCount(t *testing.T) {
+	started := metav1.NewTime(backupClusterCreated.Add(-time.Hour))
+	old := &bestgresv1.BGBackup{ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "ns"},
+		Spec: bestgresv1.BGBackupSpec{BGCluster: "main"}, Status: bestgresv1.BGBackupStatus{StartTime: &started}}
+	r := backupReconciler(t, credentials("id"), old, backupCluster())
+	if _, err := reconcileBackup(r, backupClusterCreated); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupNames(t, r); got != "main-initial old" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestOldMissedScheduleIsSkipped(t *testing.T) {
 	existing := &bestgresv1.BGBackup{ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: "ns"}, Spec: bestgresv1.BGBackupSpec{BGCluster: "main"}}
 	r := backupReconciler(t, credentials("id"), existing, backupCluster(bestgresv1.BackupSchedule{Cron: "0 2 * * *", Type: "full"}))
@@ -142,7 +155,7 @@ func TestRotatedCredentialsReachThePods(t *testing.T) {
 func TestBackupProblemsAreReported(t *testing.T) {
 	unsafe := backupCluster()
 	unsafe.Spec.Restore = &bestgresv1.RestoreSpec{Repository: unsafe.Spec.Backup.Repository}
-	unsafe.Spec.Restore.Repository.Path = "/ns/main" // the default path of this cluster's own backups
+	unsafe.Spec.Restore.Repository.Path = "/ns/main/uid" // the default path of this cluster's own backups
 
 	for want, r := range map[string]*BackupReconciler{
 		"same repository path": backupReconciler(t, credentials("id"), unsafe),
