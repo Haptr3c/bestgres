@@ -72,9 +72,8 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
-	if primary {
-		ensurePasswords(isPartOfShardedCluster(bgCluster))
-	}
+	passwordsDone := primary && ensurePasswords(isPartOfShardedCluster(bgCluster))
+	go keepPasswords(isPartOfShardedCluster(bgCluster), passwordsDone)
 	retry("record that the database is complete", data.complete)
 	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
 		retry("connect the restored member to the others", func(ctx context.Context) error {
