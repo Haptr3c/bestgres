@@ -24,6 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
+- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters
@@ -56,6 +57,10 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 
 By default, a commit is confirmed once a replica has it too, so a failover loses no confirmed write. See [replication and data loss](docs/replication.md) for the modes and their cost. The claim is [tested](test/failure/README.md) by killing, freezing and cutting off instances while clients write.
 
+## Checked models
+
+The steps that can lose data, such as deleting a drained worker, are modelled in TLA+ and checked in every order of events, within limits. [formal](./formal/README.md) has the models, the results, and what they do not cover.
+
 ## Principles
 
 - Minimal dependencies for security and simplicity
@@ -83,6 +88,7 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 - [x] fix replicas
 - [x] add db restart bgdbops
 - [x] add db restart bgshardeddbops
+- [x] add vacuum, repack and benchmark ([guide](./docs/operations.md))
 - [ ] add spindown safety
   - [ ] add finalizers
   - [x] add clean db shutdown handling
@@ -96,7 +102,7 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
-- [ ] restore a sharded cluster to one consistent point
+- [x] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
 - [ ] (maybe) add support for arbitrary pg extensions via oci image

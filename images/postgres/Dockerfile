@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Bestgres database image: PostgreSQL, Citus, Patroni and pgBackRest.
+# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest and pg_repack.
 #
-# PostgreSQL, Citus and pgBackRest are compiled with only the features we use.
+# PostgreSQL, Citus, pgBackRest and pg_repack are compiled with only the features we use.
 # The final image starts from scratch and holds a short list of Ubuntu LTS
 # packages, unpacked with their dpkg metadata so vulnerability scanners still
 # see them. There is no package manager, bash, coreutils, perl or pip.
@@ -15,6 +15,7 @@ ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fa
 ARG POSTGRES_TAG=REL_18_7
 ARG CITUS_VERSION=14.4.1
 ARG PGBACKREST_VERSION=2.60.2
+ARG PG_REPACK_VERSION=1.5.3
 
 ########################################################################
 FROM ${UBUNTU} AS base
@@ -75,6 +76,14 @@ RUN PKG_CONFIG_PATH="${PG_PREFIX}/lib/pkgconfig" \
  && install -D -m 0755 /src/pgbackrest-build/src/pgbackrest /out/usr/bin/pgbackrest
 
 ########################################################################
+# pg_repack
+FROM postgres AS pgrepack
+ARG PG_REPACK_VERSION
+ADD --checksum=6902ab313aeb49227867087dca99cf107f7be23b https://github.com/reorg/pg_repack.git#ver_${PG_REPACK_VERSION} /src/pg_repack
+RUN make -s -C /src/pg_repack \
+ && make -s -C /src/pg_repack install DESTDIR=/out
+
+########################################################################
 # Patroni, with every dependency pinned by hash. To build behind a proxy that
 # re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
 FROM postgres AS patroni
@@ -94,10 +103,11 @@ RUN bash /src/build-rootfs.sh /src/packages.txt /rootfs
 
 COPY --from=citus /out/ /out/
 COPY --from=pgbackrest /out/ /out/
+COPY --from=pgrepack /out/ /out/
 COPY --from=patroni /opt/patroni/ /out/opt/patroni/
 RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cd "/out${PG_PREFIX}" \
- && rm -rf include lib/pgxs lib/pkgconfig share/doc share/man bin/{ecpg,pg_config,pgbench} \
+ && rm -rf include lib/pgxs lib/pkgconfig share/doc share/man bin/{ecpg,pg_config} \
  && find lib -name '*.a' -delete \
  && find /out -type f \( -name '*.so*' -o -path '*/bin/*' \) \
       -exec sh -c 'if head -c4 "$1" | grep -q ELF; then strip --strip-unneeded "$1"; fi' _ {} \; \
@@ -105,11 +115,11 @@ RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cp -a /out/. /rootfs/
 COPY rootfs/ /rootfs/
 # Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
-ARG CITUS_VERSION PGBACKREST_VERSION
+ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION
 COPY sbom.cdx.json /src/
 RUN mkdir -p /rootfs/usr/share/sbom \
  && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
-      /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
+      -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
 
 RUN chmod 0755 /rootfs/launch.sh \
  && echo "${PG_PREFIX}/lib" > /rootfs/etc/ld.so.conf.d/postgresql.conf \

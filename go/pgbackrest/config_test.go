@@ -78,7 +78,7 @@ func TestRestoreCommand(t *testing.T) {
 		"--set=L --type=name --target=n --target-action=promote restore":                {TargetName: "n", BackupLabel: "L"},
 		"--type=lsn --target=0/1 --target-action=promote restore":                       {TargetLSN: "0/1"},
 	} {
-		if got := RestoreCommand(&spec); got != prefix+want {
+		if got := RestoreCommand(&spec, false); got != prefix+want {
 			t.Errorf("got %q, want %q", got, prefix+want)
 		}
 	}

@@ -44,11 +44,22 @@ rules:
   - update
   - watch
 - apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
   - bestgres.io
   resources:
   - bgbackups
   - bgclusters
   - bgdbops
+  - bgrestorepoints
   - bgshardedclusters
   - bgshardeddbops
   verbs:
@@ -65,6 +76,7 @@ rules:
   - bgbackups/status
   - bgclusters/status
   - bgdbops/status
+  - bgrestorepoints/status
   - bgshardedclusters/status
   - bgshardeddbops/status
   verbs:

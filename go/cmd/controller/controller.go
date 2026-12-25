@@ -59,6 +59,7 @@ func RunController() {
 	// can depend on the workers.
 	if isPartOfShardedCluster(bgCluster) && isCoordinatorNode(bgCluster) {
 		go newCitusManager(bgCluster, c).run()
+		go runRestorePointLoop(c, bgCluster)
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
 
