@@ -260,8 +260,8 @@ spec:
                       tag:
                         description: |-
                           Full image reference, including the registry. Without it the cluster follows the default image
-                          of the operator, so an operator upgrade can also update the database image. An image with another major version of
-                          PostgreSQL is refused.
+                          of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+                          upgrades the database, but only if it is set here.
                         type: string
                       workingDir:
                         default: /home/postgres
@@ -1019,6 +1019,150 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              standby:
+                description: Create the cluster as a copy that follows another one,
+                  usually in another region
+                properties:
+                  coordinator:
+                    description: Backups of the source's coordinator
+                    properties:
+                      encryptionSecret:
+                        description: |-
+                          Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                          changed later, and backups cannot be read if it is lost.
+                        type: string
+                      path:
+                        description: |-
+                          Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                          Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                      s3:
+                        description: S3Repository describes a bucket on S3 or a compatible
+                          service.
+                        properties:
+                          bucket:
+                            pattern: ^[A-Za-z0-9.-]+$
+                            type: string
+                          caSecret:
+                            description: Secret whose "ca.crt" key is trusted for
+                              the endpoint's certificate
+                            type: string
+                          credentialsSecret:
+                            description: |-
+                              Secret with the keys "access-key-id" and "secret-access-key".
+                              Leave out to use the credentials of the node's instance role.
+                            type: string
+                          endpoint:
+                            description: Host name, with an optional port. The service
+                              must use TLS.
+                            pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                            type: string
+                          pathStyle:
+                            description: Put the bucket in the path instead of the
+                              host name, as most self-hosted services need
+                            type: boolean
+                          region:
+                            pattern: ^[A-Za-z0-9-]+$
+                            type: string
+                        required:
+                        - bucket
+                        - endpoint
+                        - region
+                        type: object
+                    required:
+                    - s3
+                    type: object
+                  credentialsSecret:
+                    description: Secret with the source cluster's passwords. It is
+                      a copy of the Secret <source>-credentials.
+                    minLength: 1
+                    type: string
+                  processMax:
+                    default: 4
+                    description: Number of processes that every member uses to fetch
+                      files
+                    format: int32
+                    maximum: 999
+                    minimum: 1
+                    type: integer
+                  promote:
+                    default: false
+                    description: |-
+                      Stop following the source and accept writes. This cannot be undone. It does not stop the
+                      source, so make sure that nothing writes to it any more.
+                    type: boolean
+                  workers:
+                    description: |-
+                      Backups of the source's workers, in order. Add an entry, and raise shards, when the source
+                      gets another worker.
+                    items:
+                      description: BackupRepository locates one cluster's backups
+                        in object storage.
+                      properties:
+                        encryptionSecret:
+                          description: |-
+                            Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                            changed later, and backups cannot be read if it is lost.
+                          type: string
+                        path:
+                          description: |-
+                            Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                            Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                          pattern: ^(/[A-Za-z0-9._-]+)+$
+                          type: string
+                        s3:
+                          description: S3Repository describes a bucket on S3 or a
+                            compatible service.
+                          properties:
+                            bucket:
+                              pattern: ^[A-Za-z0-9.-]+$
+                              type: string
+                            caSecret:
+                              description: Secret whose "ca.crt" key is trusted for
+                                the endpoint's certificate
+                              type: string
+                            credentialsSecret:
+                              description: |-
+                                Secret with the keys "access-key-id" and "secret-access-key".
+                                Leave out to use the credentials of the node's instance role.
+                              type: string
+                            endpoint:
+                              description: Host name, with an optional port. The service
+                                must use TLS.
+                              pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                              type: string
+                            pathStyle:
+                              description: Put the bucket in the path instead of the
+                                host name, as most self-hosted services need
+                              type: boolean
+                            region:
+                              pattern: ^[A-Za-z0-9-]+$
+                              type: string
+                          required:
+                          - bucket
+                          - endpoint
+                          - region
+                          type: object
+                      required:
+                      - s3
+                      type: object
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                required:
+                - coordinator
+                - credentialsSecret
+                - promote
+                - workers
+                type: object
+                x-kubernetes-validations:
+                - message: every repository needs a path, which is the path of that
+                    member's backups
+                  rule: has(self.coordinator.path) && self.workers.all(w, has(w.path))
+                - message: a promoted cluster cannot become a standby again. Create
+                    a new standby instead
+                  rule: '!oldSelf.promote || self.promote'
               workers:
                 description: Worker nodes configuration
                 properties:
@@ -1222,8 +1366,8 @@ spec:
                       tag:
                         description: |-
                           Full image reference, including the registry. Without it the cluster follows the default image
-                          of the operator, so an operator upgrade can also update the database image. An image with another major version of
-                          PostgreSQL is refused.
+                          of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+                          upgrades the database, but only if it is set here.
                         type: string
                       workingDir:
                         default: /home/postgres
@@ -1680,8 +1824,18 @@ spec:
                 && has(self.workers.backup))'
             - message: use coordinator.pooler, because clients connect to the coordinator
               rule: '!has(self.workers.pooler)'
-            - message: a sharded cluster cannot be a standby yet
+            - message: use spec.standby, which keeps all members at the same point
               rule: '!has(self.coordinator.standby) && !has(self.workers.standby)'
+            - message: set restore or standby, not both
+              rule: '!has(self.restore) || !has(self.standby)'
+            - message: standby can only be set when the cluster is created
+              rule: has(oldSelf.standby) || !has(self.standby)
+            - message: standby can only be removed after the cluster was promoted.
+                Set standby.promote to promote it
+              rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+            - message: a standby needs as many shards as standby.workers has entries
+              rule: '!has(self.standby) || self.standby.promote || size(self.standby.workers)
+                == self.shards'
             - message: use spec.extensions, because all members need the same extensions
               rule: '!has(self.coordinator.extensions) && !has(self.workers.extensions)'
           status:
@@ -1811,6 +1965,31 @@ spec:
                   - state
                   type: object
                 type: array
+              standby:
+                description: ShardedStandbyStatus reports how far a sharded standby
+                  has followed its source
+                properties:
+                  message:
+                    description: Why the standby cannot follow its source, or what
+                      a promotion waits for
+                    type: string
+                  phase:
+                    description: StandbyPhase is the state of a standby cluster
+                    type: string
+                  promotionTime:
+                    description: When all members were promoted
+                    format: date-time
+                    type: string
+                  restorePoint:
+                    description: Latest restore point that all members have reached
+                    type: string
+                  restorePointTime:
+                    description: |-
+                      Everything the source committed before this moment is in the standby. Later changes are lost
+                      if the source is lost now.
+                    format: date-time
+                    type: string
+                type: object
               status:
                 description: Ready, Progressing, Error or Unsupported
                 type: string

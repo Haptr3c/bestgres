@@ -41,6 +41,7 @@ type restorePointRunner struct {
 	query     func(ctx context.Context, database, sql string) (string, error)
 	isPrimary func() bool
 	sleep     func(time.Duration)
+	publish   func(point *topology.StandbyPoint, position topology.LSN) error
 }
 
 func runRestorePointLoop(c client.Client, coordinator *bestgresv1.BGCluster) {
@@ -51,6 +52,7 @@ func runRestorePointLoop(c client.Client, coordinator *bestgresv1.BGCluster) {
 		query:     queryPsql,
 		isPrimary: func() bool { return patroniAnswersOK("/primary") },
 		sleep:     time.Sleep,
+		publish:   publishStandbyPoint,
 	}
 	for {
 		if err := r.step(context.Background()); err != nil {
@@ -108,17 +110,22 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 	if err := r.checkGroups(ctx, len(members)); err != nil {
 		return err
 	}
-	before, err := r.onAllNodes(ctx, len(members), "SELECT pg_walfile_name(pg_current_wal_insert_lsn())")
+	standby, err := r.startStandbyPoint(ctx, name, members)
 	if err != nil {
-		return fmt.Errorf("reading the timelines: %w", err)
+		return err
 	}
 
 	// Transactions that ended before this are certainly included
 	now := metav1.Now()
 	log.Printf("Creating restore point %s", name)
 	// Citus holds back commits that span several nodes while it does this
-	if _, err := r.query(ctx, r.database, "SELECT citus_create_restore_point("+quoteLiteral(name)+")"); err != nil {
+	output, err := r.query(ctx, r.database, "SELECT citus_create_restore_point("+quoteLiteral(name)+")")
+	if err != nil {
 		return fmt.Errorf("creating the restore point: %w", err)
+	}
+	position, err := topology.ParseLSN(output)
+	if err != nil {
+		return err
 	}
 	if err := r.patch(ctx, point, bestgresv1.BGRestorePointStatus{Phase: bestgresv1.RestorePointArchiving, Time: &now}); err != nil {
 		return err
@@ -127,8 +134,7 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 	if err := r.checkGroups(ctx, len(members)); err != nil {
 		return err
 	}
-	written, err := r.waitForArchive(ctx, len(members))
-	if err != nil {
+	if err := r.waitForArchive(ctx, standby); err != nil {
 		return err
 	}
 	specs := append([]*bestgresv1.RestoreSpec{}, &restore.Coordinator)
@@ -136,14 +142,15 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 		specs = append(specs, &restore.Workers[i])
 	}
 	for group, spec := range specs {
-		if written[group][:walTimelineLength] != before[group][:walTimelineLength] {
-			// The new primary may not have received the restore point
-			return fmt.Errorf("Citus group %d: there was a failover", group)
-		}
 		// A later failover can start a newer timeline from before the restore point
-		if spec.TargetTimeline, err = strconv.ParseInt(written[group][:walTimelineLength], 16, 64); err != nil {
-			return fmt.Errorf("Citus group %d: unexpected WAL file name %q", group, written[group])
+		if spec.TargetTimeline, err = strconv.ParseInt(standby.Members[group].Timeline, 16, 64); err != nil {
+			return fmt.Errorf("Citus group %d: unexpected timeline: %w", group, err)
 		}
+	}
+	// A standby in another region can only learn about it through the bucket
+	standby.Time = now.Time
+	if err := r.publish(standby, position); err != nil {
+		return fmt.Errorf("announcing the restore point to standbys: %w", err)
 	}
 	return r.patch(ctx, point, bestgresv1.BGRestorePointStatus{
 		Phase: bestgresv1.RestorePointCompleted, Time: &now, Restore: restore,
@@ -211,38 +218,81 @@ func (r *restorePointRunner) checkGroups(ctx context.Context, members int) error
 	return nil
 }
 
-// waitForArchive waits until all WAL written so far, and so the restore point, is in the backup
-// repository of every member. It returns the last of these WAL files by Citus group.
-func (r *restorePointRunner) waitForArchive(ctx context.Context, members int) (map[int]string, error) {
-	written, err := r.onAllNodes(ctx, members, "SELECT pg_walfile_name(pg_switch_wal())")
+// startStandbyPoint notes the WAL position of every member before the restore point is made.
+func (r *restorePointRunner) startStandbyPoint(ctx context.Context, name string, members []*bestgresv1.BGCluster) (*topology.StandbyPoint, error) {
+	size, err := r.query(ctx, r.database, "SELECT pg_size_bytes(current_setting('wal_segment_size'))")
 	if err != nil {
-		return nil, fmt.Errorf("finishing the WAL file: %w", err)
+		return nil, fmt.Errorf("reading the WAL file size: %w", err)
 	}
-	for group, file := range written {
-		if len(file) != walNameLength {
-			return nil, fmt.Errorf("Citus group %d: unexpected WAL file name %q", group, file)
+	point := &topology.StandbyPoint{Name: name}
+	if point.SegmentSize, err = strconv.ParseInt(strings.TrimSpace(size), 10, 64); err != nil {
+		return nil, fmt.Errorf("unexpected WAL file size: %w", err)
+	}
+	positions, err := r.onAllNodes(ctx, len(members), "SELECT l || ' ' || pg_walfile_name(l) FROM pg_current_wal_insert_lsn() l")
+	if err != nil {
+		return nil, fmt.Errorf("reading the WAL positions: %w", err)
+	}
+	for group, member := range members {
+		from, file, err := parsePosition(positions[group])
+		if err != nil {
+			return nil, err
+		}
+		point.Members = append(point.Members, topology.StandbyPosition{
+			Path: pgbackrest.RepositoryPath(member), Timeline: file[:walTimelineLength], From: from,
+		})
+	}
+	return point, nil
+}
+
+// parsePosition reads a WAL position followed by the name of its file.
+func parsePosition(text string) (topology.LSN, string, error) {
+	position, file, _ := strings.Cut(strings.TrimSpace(text), " ")
+	lsn, err := topology.ParseLSN(position)
+	if err == nil && !walFileName.MatchString(file) {
+		err = fmt.Errorf("unexpected WAL file name %q", file)
+	}
+	return lsn, file, err
+}
+
+// waitForArchive waits until all WAL written so far, and so the restore point, is in the backup
+// repository of every member. It adds the end of that WAL to the point.
+func (r *restorePointRunner) waitForArchive(ctx context.Context, point *topology.StandbyPoint) error {
+	members := len(point.Members)
+	switched, err := r.onAllNodes(ctx, members, "SELECT l || ' ' || pg_walfile_name(l) FROM pg_switch_wal() l")
+	if err != nil {
+		return fmt.Errorf("finishing the WAL file: %w", err)
+	}
+	written := map[int]string{}
+	for group := range point.Members {
+		member := &point.Members[group]
+		if member.To, written[group], err = parsePosition(switched[group]); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(written[group], member.Timeline) {
+			// The new primary may not have received the restore point
+			return fmt.Errorf("Citus group %d: there was a failover", group)
 		}
 	}
 	for start := time.Now(); ; r.sleep(2 * time.Second) {
 		archived, err := r.onAllNodes(ctx, members, "SELECT last_archived_wal FROM pg_stat_archiver")
 		if err != nil {
-			return nil, fmt.Errorf("reading the archiving status: %w", err)
+			return fmt.Errorf("reading the archiving status: %w", err)
 		}
 		waiting := -1
 		for group := 0; group < members; group++ {
 			done, err := walArchived(written[group], archived[group])
 			if err != nil {
-				return nil, fmt.Errorf("Citus group %d: %w", group, err)
+				return fmt.Errorf("Citus group %d: %w", group, err)
 			}
 			if !done {
 				waiting = group
 			}
 		}
 		if waiting < 0 {
-			return written, nil
+			return nil
 		}
 		if time.Since(start) > restorePointArchiveTimeout {
-			return nil, fmt.Errorf("the WAL of Citus group %d did not reach the backup repository in time", waiting)
+			return fmt.Errorf("the WAL of Citus group %d did not reach the backup repository in time", waiting)
 		}
 	}
 }
@@ -335,7 +385,8 @@ func liftCitusFence(ctx context.Context, query func(ctx context.Context, databas
 		return err
 	}
 	if _, err := query(ctx, "postgres", `ALTER SYSTEM RESET citus.node_conninfo;
-ALTER SYSTEM RESET citus.enable_ddl_propagation`); err != nil {
+ALTER SYSTEM RESET citus.enable_ddl_propagation;
+ALTER SYSTEM RESET citus.node_connection_timeout`); err != nil {
 		return err
 	}
 	// Daemons that started just before the first reload can miss it or not be listed yet

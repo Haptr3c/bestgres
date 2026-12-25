@@ -1,0 +1,67 @@
+---
+# A copy of a sharded cluster in another region. See docs/disaster-recovery.md
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backup-s3
+stringData:
+  access-key-id: "change-me"
+  secret-access-key: "change-me"
+---
+# A copy of the Secret <source>-credentials
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bgshardedcluster-source
+stringData:
+  superuser-password: "change-me"
+  replication-password: "change-me"
+  admin-password: "change-me"
+---
+apiVersion: bestgres.io/v1
+kind: BGShardedCluster
+metadata:
+  name: bgshardedcluster-standby
+spec:
+  shards: 2
+  # The source needs restore points too, because the standby moves from one to the next
+  restorePointSchedule: "* * * * *"
+  standby:
+    # The paths are in status.backup.path of the source's BGClusters
+    coordinator:
+      s3: &source
+        bucket: my-backups
+        region: us-east-1
+        endpoint: s3.us-east-1.amazonaws.com
+        credentialsSecret: backup-s3
+      path: /default/bgshardedcluster-coordinator/change-me
+    workers:
+      - s3: *source
+        path: /default/bgshardedcluster-worker-0/change-me
+      - s3: *source
+        path: /default/bgshardedcluster-worker-1/change-me
+    credentialsSecret: bgshardedcluster-source
+    # Set this to true to stop following the source and accept writes
+    promote: false
+  coordinator:
+    instances: 1
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+      storageClass: hostpath
+    # Starts when the standby is promoted
+    backup: &backup
+      repository:
+        s3:
+          bucket: my-other-backups
+          region: us-west-2
+          endpoint: s3.us-west-2.amazonaws.com
+          credentialsSecret: backup-s3
+      schedules:
+        - cron: "0 2 * * *"
+          type: full
+  workers:
+    instances: 2
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+      storageClass: hostpath
+    backup: *backup

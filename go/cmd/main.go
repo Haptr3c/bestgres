@@ -11,6 +11,7 @@ import (
 	"bestgres/cmd/job"
 	operator "bestgres/cmd/operator"
 	"bestgres/cmd/pooler"
+	"bestgres/pgbackrest"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -20,6 +21,10 @@ var (
 )
 
 func main() {
+	// PostgreSQL runs this in a pod, where MODE is set for the main process
+	if len(os.Args) > 1 && os.Args[1] == pgbackrest.StandbyWALGetArgument {
+		os.Exit(controller.RunStandbyWALGet(os.Args[2:]))
+	}
 	// pg_upgrade calls us under this name in images without coreutils
 	if filepath.Base(os.Args[0]) == "cp" {
 		os.Exit(job.Copy(os.Args[1:]))

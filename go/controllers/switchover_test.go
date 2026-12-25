@@ -135,10 +135,10 @@ func TestUpgradeWaitsForSynchronousReplicas(t *testing.T) {
 		t.Errorf("got %q, %v", message, err)
 	}
 	setPatroniState(t, c, prefix+"-sync", map[string]string{"leader": "db-1", "sync_standby": "db-0", "quorum": "0"})
-	if message, err := r.prepareUpgrade(ctx, cluster); err != nil || message != "switching over to db-0" {
+	if message, err := r.prepareUpgrade(ctx, cluster); err != nil || message != "switching over until db-0 is the primary" {
 		t.Errorf("got %q, %v", message, err)
 	}
-	if request := get(t, c, prefix+"-failover", &corev1.ConfigMap{}).Annotations; request["leader"] != "db-1" || request["member"] != "db-0" {
+	if request := get(t, c, prefix+"-failover", &corev1.ConfigMap{}).Annotations; request["leader"] != "db-1" || request["member"] != "" {
 		t.Errorf("unexpected request: %v", request)
 	}
 }

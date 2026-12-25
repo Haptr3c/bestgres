@@ -4,7 +4,8 @@ groups:
 - name: bestgres-clusters
   rules:
   - alert: BestgresClusterUnavailable
-    expr: bestgres_cluster_phase{phase="Unavailable"} == 1
+    # Members of a sharded standby have no primary until the promotion
+    expr: bestgres_cluster_phase{phase="Unavailable"} == 1 unless on (namespace, bgcluster) bestgres_cluster_standby == 1
     for: 1m
     labels: {severity: critical}
     annotations:
@@ -45,6 +46,27 @@ groups:
     annotations:
       summary: Moving shards in {{ $labels.bgshardedcluster }} failed
       description: The reason is in status.rebalance.message of the BGShardedCluster.
+
+- name: bestgres-standbys
+  rules:
+  - alert: BestgresStandbyNotFollowing
+    expr: |
+      bestgres_cluster_standby_problem == 1
+      or
+      bestgres_cluster_ready_instances == 0 and on (namespace, bgcluster) bestgres_cluster_standby == 1
+    for: 15m
+    labels: {severity: critical}
+    annotations:
+      summary: The standby {{ $labels.bgcluster }} does not follow its source
+      description: Changes since then are lost if the source is lost. The reason is in status.standby.message or status.message of the BGCluster.
+  - alert: BestgresShardedStandbyBehind
+    # Raise this if the source makes restore points less often than every hour
+    expr: time() - bestgres_sharded_cluster_standby_restore_point_time_seconds > 2 * 3600
+    for: 5m
+    labels: {severity: critical}
+    annotations:
+      summary: The standby {{ $labels.bgshardedcluster }} is {{ $value | humanizeDuration }} behind its source
+      description: Changes since then are lost if the source is lost. The reason is in status.standby.message of the BGShardedCluster, or the source cannot make restore points.
 
 - name: bestgres-backups
   rules:

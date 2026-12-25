@@ -255,6 +255,9 @@ func test() error {
 			if !result.Safe() {
 				unsafe++
 			}
+			if *maxOutage > 0 && result.Outage > *maxOutage {
+				return fmt.Errorf("%s: no write was confirmed for %v", f.name, result.Outage)
+			}
 		}
 	}
 	if unsafe > 0 && *expect == "safe" {

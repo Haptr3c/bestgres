@@ -39,14 +39,14 @@ The SBOM and the scan reports are attached to the workflow run.
 | Extra configuration | `SPILO_CONFIGURATION`, YAML that is merged over the generated Patroni configuration. `PATRONI_*` variables win over both |
 | TLS | Self-signed certificate by default. Set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use your own |
 | Access | Local socket as `postgres` by peer authentication, everything else by SCRAM password |
-| Patroni API | Reads are open. Calls that change the cluster are accepted only from the pod itself and from cluster members |
+| Patroni API | Reads are open. Calls that change the cluster need a password that is derived from the superuser's, and all but `/failsafe` must come from a cluster member. `patronictl` inside the pod does that by itself |
 
 The variable names follow Spilo, but data directories do not carry over from a Spilo cluster. Move data with `pg_dump` or logical replication.
 
 ## Updating
 
 - PostgreSQL, Citus, pgBackRest, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
-- Patroni: change `requirements.in` and compile it with the command written there.
+- Patroni: change `requirements.in` and compile it with the command written there. The build fails if one of [its patches](patches) no longer applies.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.
 

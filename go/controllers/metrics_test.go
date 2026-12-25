@@ -54,7 +54,7 @@ bestgres_cluster_phase{bgcluster="db",phase="Stopped"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Unavailable"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Updating"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Upgrading"} 0
-# HELP bestgres_cluster_wal_archiving Whether WAL reaches the backup repository. Only for clusters with backups.
+# HELP bestgres_cluster_wal_archiving Whether WAL reaches the backup repository. Only for clusters that make backups.
 # TYPE bestgres_cluster_wal_archiving gauge
 bestgres_cluster_wal_archiving{bgcluster="db"} 1
 # HELP bestgres_sharded_cluster_rebalance_failed Whether the latest move of shards between workers failed
@@ -71,5 +71,48 @@ bestgres_sharded_cluster_shards{bgcluster="sh-worker-0",bgshardedcluster="sh"} 3
 	}
 	if problems, err := testutil.CollectAndLint(collector); err != nil || len(problems) > 0 {
 		t.Errorf("metric names: %v %v", problems, err)
+	}
+}
+
+func TestStandbyMetrics(t *testing.T) {
+	standby := func(name string, status *bestgresv1.StandbyStatus) *bestgresv1.BGCluster {
+		cluster := newCluster(name, 1)
+		cluster.Spec.Backup, cluster.Spec.Standby, cluster.Status.Standby = &bestgresv1.BackupSpec{}, &bestgresv1.StandbySpec{}, status
+		return cluster
+	}
+	reached := metav1.NewTime(time.Unix(1000, 0))
+	sharded := &bestgresv1.BGShardedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "sh", Namespace: testNamespace},
+		Spec:       bestgresv1.BGShardedClusterSpec{Standby: &bestgresv1.ShardedStandbySpec{}},
+		Status:     bestgresv1.BGShardedClusterStatus{Standby: &bestgresv1.ShardedStandbyStatus{RestorePointTime: &reached}},
+	}
+	c, _ := newFakeClient(t, sharded, standby("new", nil),
+		standby("stuck", &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyFollowing, Message: "cannot read the repository"}),
+		standby("promoting", &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoting, Message: "waits for replicas"}),
+		standby("promoted", &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoted, Message: "promoted with force"}))
+
+	expected := `
+# HELP bestgres_cluster_standby Whether the cluster follows another one and does not accept writes
+# TYPE bestgres_cluster_standby gauge
+bestgres_cluster_standby{bgcluster="new"} 1
+bestgres_cluster_standby{bgcluster="promoted"} 0
+bestgres_cluster_standby{bgcluster="promoting"} 1
+bestgres_cluster_standby{bgcluster="stuck"} 1
+# HELP bestgres_cluster_standby_problem Whether a standby cannot follow its source. Only for standbys.
+# TYPE bestgres_cluster_standby_problem gauge
+bestgres_cluster_standby_problem{bgcluster="new"} 0
+bestgres_cluster_standby_problem{bgcluster="promoting"} 0
+bestgres_cluster_standby_problem{bgcluster="stuck"} 1
+# HELP bestgres_cluster_wal_archiving Whether WAL reaches the backup repository. Only for clusters that make backups.
+# TYPE bestgres_cluster_wal_archiving gauge
+bestgres_cluster_wal_archiving{bgcluster="promoted"} 0
+# HELP bestgres_sharded_cluster_standby_restore_point_time_seconds Everything the source committed before this Unix time is in the standby
+# TYPE bestgres_sharded_cluster_standby_restore_point_time_seconds gauge
+bestgres_sharded_cluster_standby_restore_point_time_seconds{bgshardedcluster="sh"} 1000
+`
+	if err := testutil.CollectAndCompare(&ClusterCollector{Client: c, Namespace: testNamespace}, strings.NewReader(expected),
+		"bestgres_cluster_standby", "bestgres_cluster_standby_problem", "bestgres_cluster_wal_archiving",
+		"bestgres_sharded_cluster_standby_restore_point_time_seconds"); err != nil {
+		t.Error(err)
 	}
 }

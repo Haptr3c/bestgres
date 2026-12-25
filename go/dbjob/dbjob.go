@@ -44,6 +44,9 @@ type Spec struct {
 	// MajorChanged is set after an upgrade to another major version
 	MajorChanged bool `json:"majorChanged,omitempty"`
 
+	// LastPosition in the write-ahead log, in bytes, that the volume must contain to be converted
+	LastPosition string `json:"lastPosition,omitempty"`
+
 	Benchmark *bestgresv1.BenchmarkSpec `json:"benchmark,omitempty"`
 	Repack    *bestgresv1.RepackSpec    `json:"repack,omitempty"`
 	Vacuum    *bestgresv1.VacuumSpec    `json:"vacuum,omitempty"`

@@ -23,10 +23,9 @@ var errNoSuchKey = errors.New("has no key")
 
 // sourcePassword reads a password that a standby shares with its source, because its roles are a
 // copy of the source's.
-func sourcePassword(ctx context.Context, c client.Client, bgCluster *bestgresv1.BGCluster, key string) ([]byte, error) {
-	name := bgCluster.Spec.Standby.CredentialsSecret
+func sourcePassword(ctx context.Context, c client.Client, namespace, name, key string) ([]byte, error) {
 	secret := &corev1.Secret{}
-	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: bgCluster.Namespace}, secret); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, secret); err != nil {
 		return nil, fmt.Errorf("reading the source's passwords from standby.credentialsSecret: %w", err)
 	}
 	if len(secret.Data[key]) == 0 {
@@ -37,8 +36,8 @@ func sourcePassword(ctx context.Context, c client.Client, bgCluster *bestgresv1.
 
 // standbyPassword is the source's password, or a new one for the pooler if the source has none, as
 // before Bestgres had a pooler. The controller sets that one when the standby is promoted.
-func standbyPassword(ctx context.Context, c client.Client, bgCluster *bestgresv1.BGCluster, key string) ([]byte, error) {
-	password, err := sourcePassword(ctx, c, bgCluster, key)
+func standbyPassword(ctx context.Context, c client.Client, namespace, name, key string) ([]byte, error) {
+	password, err := sourcePassword(ctx, c, namespace, name, key)
 	if key == poolerPasswordKey && errors.Is(err, errNoSuchKey) {
 		return randomPassword(key)
 	}
@@ -53,7 +52,7 @@ func (r *BackupReconciler) reconcileStandbyStatus(ctx context.Context, bgCluster
 		return nil
 	}
 	for _, key := range sharedCredentialKeys {
-		if _, err := sourcePassword(ctx, r.Client, bgCluster, key); err != nil {
+		if _, err := sourcePassword(ctx, r.Client, bgCluster.Namespace, bgCluster.Spec.Standby.CredentialsSecret, key); err != nil {
 			return r.reportError(ctx, bgCluster, err)
 		}
 	}
@@ -72,12 +71,17 @@ func patchStandbyStatus(ctx context.Context, c client.Client, bgCluster *bestgre
 	return c.Status().Patch(ctx, bgCluster, client.MergeFrom(before))
 }
 
+func ownerOf(object client.Object, kind string) []ctrl.Request {
+	owner := metav1.GetControllerOf(object)
+	if owner == nil || owner.Kind != kind {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: object.GetNamespace()}}}
+}
+
 // clustersOfSecret finds the owner of a Secret, and the standbys that wait for their source's passwords
 func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
-	requests := []ctrl.Request{}
-	if owner := metav1.GetControllerOf(secret); owner != nil && owner.Kind == "BGCluster" {
-		requests = append(requests, ctrl.Request{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: secret.GetNamespace()}})
-	}
+	requests := ownerOf(secret, "BGCluster")
 	clusters := &bestgresv1.BGClusterList{}
 	if err := r.List(ctx, clusters, client.InNamespace(secret.GetNamespace())); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "Unable to list clusters for a changed secret")

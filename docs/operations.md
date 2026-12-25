@@ -62,17 +62,54 @@ A changed image, or any other change to the pods, is rolled out by the operator,
 - The members of a sharded cluster take turns, the coordinator first.
 - Meanwhile the [status](./monitoring.md#status) of the `BGCluster` is `Updating`, and `status.message` says what the operator is doing or waiting for.
 
-Before any instance gets a new image, a Job checks that the image starts and which versions it has. If the major version
-of PostgreSQL changes, or the image does not work, nothing is changed and `status.message` says why. If the image has a newer version
+Before any instance gets a new image, a Job checks that the image starts and which versions it has. If the PostgreSQL version
+goes back, or the image does not work, nothing is changed and `status.message` says why. If the image has a newer version
 of Citus, extensions are updated after the rollout.
 
 ## Upgrade to a new major version
 
-Bestgres does not upgrade a running database to a new major version of PostgreSQL yet. That is planned for a later release.
-An image with a new major version is refused: the pods keep the old one, and `status.message` says so. Set the old image again then.
+Set an image with the new version, such as `ghcr.io/haptr3c/bestgres/postgres:19`:
 
-Until then, create a new `BGCluster` with the new image and move the data with `pg_dump` and `pg_restore`, or with logical
-replication.
+```
+$ kubectl patch bgcluster bgcluster --type merge -p '{"spec": {"image": {"tag": "ghcr.io/haptr3c/bestgres/postgres:19"}}}'
+$ kubectl get bgcluster bgcluster -o 'jsonpath={.status.upgrade}'
+{"phase":"Completed","fromVersion":"18.7","toVersion":"19.0","message":"upgraded PostgreSQL from 18.7 to 19.0. ..."}
+```
+
+The operator stops all instances, converts the database with `pg_upgrade --link`, and starts again. The database is unavailable
+in the meantime, usually for a minute or two. The time depends on the number of tables and not on their size, because table
+files are not copied. No image has to contain two versions: the old programs come from the old image.
+
+- **Before the point of no return,** any problem rolls back. The old version starts again, and `status.upgrade` says what is
+  wrong. Common reasons are prepared transactions, and extensions that the new image does not have. To try again, set the old
+  image and then the new one.
+- You can also set the old image again yourself until the conversion starts. The upgrade ends then.
+- **If another instance becomes the primary** before all have stopped, for example because a node fails, the upgrade ends and the
+  old version starts again. Only the volume of the first instance is converted, and the others are deleted after that, so it must
+  have every write. A Job also checks that the volume reaches the last position in the write-ahead log that the primary recorded.
+- If the first instance is not the primary, the primary hands over first. That can take more than one handover, because Patroni
+  chooses the next primary. Writes pause for a few seconds each time.
+- `spec.instances` must be at least 1.
+- **After the point of no return,** the way back is a restore into a new cluster. Take a [backup](./backup.md) before you upgrade.
+- Replicas are copied again from the primary after it started, so there is no failover until that is done.
+- With backups configured, a new full backup is taken. Backups from before the upgrade stay in the same repository, and
+  restoring them needs the old image.
+- Extensions are updated, and statistics that `pg_upgrade` cannot transfer are collected, while the database is in use again.
+- Settings from `ALTER SYSTEM` are kept, unless the new version does not have them.
+- Upgrades from one major version straight to any later one work, if the image also has a version of Citus that can read the
+  metadata of the old one.
+- **In a sharded cluster,** set the same image for the coordinator and the workers. All members are converted at the same time,
+  and either all of them change or none. If one member cannot be converted, the others roll back as well. The cluster stays in
+  use until all members are ready for it, for example while one waits for a replica. Then the operator
+  closes the Services, ends the connections of clients and finishes distributed transactions. An upgrade waits for a shard
+  rebalance that is running, and a change of `shards` waits for the upgrade.
+  For up to two minutes afterwards, Citus refuses new distributed tables, as it does after a failover.
+- **With [extension images](./extensions.md),** change `spec.image` and `spec.extensions` in one step, with an extension image for the
+  new version for every entry. Otherwise nothing is changed, and `status.upgrade` names the entry. To go back after a failed
+  upgrade, set both back.
+- **A [standby](./disaster-recovery.md)** cannot follow its source to another major version. Create a new standby after you upgraded
+  the source. Keep the old one until then: it still has the database from just before the upgrade.
+- Images that run as root, like Spilo, are not upgraded this way. They keep running the version of the database.
 
 ## Number of instances
 

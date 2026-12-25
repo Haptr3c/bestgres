@@ -15,7 +15,7 @@ import (
 
 // upgradePhases is the way through a successful upgrade
 var upgradePhases = []bestgresv1.UpgradePhase{
-	bestgresv1.UpgradeChecking, bestgresv1.UpgradeChecked, bestgresv1.UpgradePreparing, bestgresv1.UpgradeQuiescing,
+	bestgresv1.UpgradeChecking, bestgresv1.UpgradeChecked, bestgresv1.UpgradePreparing, bestgresv1.UpgradePrepared, bestgresv1.UpgradeQuiescing,
 	bestgresv1.UpgradeStopping, bestgresv1.UpgradeConverting, bestgresv1.UpgradeConverted, bestgresv1.UpgradeSwitching,
 	bestgresv1.UpgradeStarting, bestgresv1.UpgradeStarted, bestgresv1.UpgradeFinishing, bestgresv1.UpgradeCompleted,
 }
@@ -52,14 +52,16 @@ func closedForUpgrade(bgCluster *bestgresv1.BGCluster) bool {
 // because they cannot work with each other in between, and one of them alone cannot go back:
 //
 //	Checked      wait until all members can use the new image
-//	Quiescing    wait until all members are prepared and closed to clients. Then a Job on the coordinator
-//	             ends what is left of distributed transactions
+//	Prepared     wait until all members are prepared. Clients can work until then, however long it takes
+//	Quiescing    wait until all members are closed to clients. Then a Job on the coordinator ends what is
+//	             left of distributed transactions
 //	Converted    wait until all members are converted. If one failed, all roll back
 //	Started      wait until all members run before clients come back
 //
 // Only this controller changes these phases, one BGCluster at a time, and it reads them from the API
-// server. So a member that has seen the others in a phase can rely on them not going back. waiting is
-// true if this member cannot do its next step.
+// server. A member that gives up before its conversion becomes Failed, and all others follow, because none
+// goes on from Converted without it. So a member that has seen all others in Converted can rely on them not
+// going back. waiting is true if this member cannot do its next step.
 func (r *BGClusterReconciler) upgradeTogether(ctx context.Context, bgCluster *bestgresv1.BGCluster) (message string, waiting bool, err error) {
 	if _, sharded := citusGroup(bgCluster); !sharded || !upgradeRunning(bgCluster) || bgCluster.Status.Upgrade.MajorVersion == 0 {
 		return "", false, nil
@@ -71,18 +73,23 @@ func (r *BGClusterReconciler) upgradeTogether(ctx context.Context, bgCluster *be
 		return "", false, err
 	}
 
-	lost, behind, started := "", "", false
+	lost, behind, notStarted, started, closing := "", "", "", false, false
 	for i := range members.Items {
 		member := &members.Items[i]
 		if member.UID == bgCluster.UID {
 			continue
 		}
 		started = started || upgradeRunning(member) && reachedPhase(member, upgrade.Image, bestgresv1.UpgradePreparing)
+		closing = closing || upgradeRunning(member) && reachedPhase(member, upgrade.Image, bestgresv1.UpgradeQuiescing)
 		if other := member.Status.Upgrade; other != nil && other.Image == upgrade.Image &&
 			(other.Phase == bestgresv1.UpgradeFailed || other.Phase == bestgresv1.UpgradeRollingBack) {
 			lost = member.Name + ": " + cmp.Or(other.Failure, other.Message)
 		} else if !reachedPhase(member, upgrade.Image, bestgresv1.UpgradeChecked) && upgrade.Phase != bestgresv1.UpgradeChecked {
 			lost = member.Name + " no longer takes part" // It failed, and was already told to go back to the old image
+		}
+		// One that is done can already have the next image, so look only for those that still upgrade
+		if other := member.Status.Upgrade; upgradeRunning(member) && other.Image == upgrade.Image && !reachedPhase(member, upgrade.Image, bestgresv1.UpgradeStarted) {
+			notStarted = member.Name
 		}
 		if behind == "" && !reachedPhase(member, upgrade.Image, upgrade.Phase) {
 			behind = member.Name
@@ -95,16 +102,14 @@ func (r *BGClusterReconciler) upgradeTogether(ctx context.Context, bgCluster *be
 	}
 	switch upgrade.Phase {
 	case bestgresv1.UpgradeChecked:
-		if started {
-			// The others rely on this member, also if its image was changed again
-			upgrade.Phase = bestgresv1.UpgradePreparing
-			return "preparing the upgrade to PostgreSQL " + upgrade.ToVersion, true, nil
-		}
 		if wantedImage(bgCluster.Spec.Image) != upgrade.Image {
-			return "", false, nil
+			return "", false, nil // The others notice that this one no longer takes part
 		}
 		if lost != "" {
 			return fail()
+		}
+		if started {
+			return "", false, nil // The others found that all are ready
 		}
 		if behind != "" {
 			return fmt.Sprintf("waiting for %s to be ready for the image %s", behind, upgrade.Image), true, nil
@@ -123,12 +128,46 @@ func (r *BGClusterReconciler) upgradeTogether(ctx context.Context, bgCluster *be
 		if lost != "" {
 			return fail()
 		}
+	case bestgresv1.UpgradePrepared:
+		if lost != "" {
+			return fail()
+		}
+		if wantedImage(bgCluster.Spec.Image) != upgrade.Image {
+			return "", false, nil
+		}
+		// The first one that sees all others prepared goes ahead. From then on clients are kept out, so
+		// nobody may wait or go back to Preparing. A problem that comes up now ends the upgrade.
+		if !closing {
+			if problem, _, err := r.leaderChanged(ctx, bgCluster); err != nil {
+				return "", false, err
+			} else if problem != "" {
+				upgrade.Phase, upgrade.LeaderTerm = bestgresv1.UpgradePreparing, ""
+				return "preparing again, because " + problem, true, nil
+			}
+			if behind != "" {
+				return "waiting for " + behind + " to be prepared", true, nil
+			}
+		}
+		upgrade.Phase = bestgresv1.UpgradeQuiescing
+		return "keeping clients out", true, nil
 	case bestgresv1.UpgradeQuiescing:
 		if lost != "" {
 			return fail()
 		}
+		if wantedImage(bgCluster.Spec.Image) != upgrade.Image {
+			return "", false, nil
+		}
+		if problem, _, err := r.leaderChanged(ctx, bgCluster); err != nil {
+			return "", false, err
+		} else if problem != "" {
+			return endUpgrade(bgCluster, problem), true, nil
+		}
 		if group, _ := citusGroup(bgCluster); group == topology.CoordinatorGroup && behind != "" {
-			return "waiting for " + behind + " to be prepared", true, nil
+			return "waiting for " + behind + " to keep clients out", true, nil
+		}
+	case bestgresv1.UpgradeStopping:
+		if lost != "" {
+			return fail()
 		}
 	case bestgresv1.UpgradeConverted:
 		if lost != "" {
@@ -140,8 +179,8 @@ func (r *BGClusterReconciler) upgradeTogether(ctx context.Context, bgCluster *be
 			return "waiting for " + behind + " to be converted", true, nil
 		}
 	case bestgresv1.UpgradeStarted:
-		if behind != "" {
-			return "waiting for " + behind + " to start", true, nil
+		if notStarted != "" {
+			return "waiting for " + notStarted + " to start", true, nil
 		}
 	}
 	return "", false, nil
