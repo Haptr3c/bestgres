@@ -392,7 +392,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 	r := &BGClusterReconciler{}
 	cluster := newCluster("db", 1)
 
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "db").Spec
 	if !*pod.SecurityContext.RunAsNonRoot || *pod.SecurityContext.RunAsUser != postgresUID {
 		t.Errorf("pod may run as root: %+v", pod.SecurityContext)
 	}
@@ -404,7 +404,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 	checkMountsHaveVolumes(t, r, cluster)
 
 	cluster.Spec.Image.RunAsRoot = true
-	pod = r.createPodTemplateSpec(cluster).Spec
+	pod = r.createPodTemplateSpec(cluster, "db").Spec
 	if pod.SecurityContext != nil || pod.Containers[0].SecurityContext != nil {
 		t.Error("runAsRoot must leave the user to the image")
 	}
@@ -416,7 +416,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 
 func checkMountsHaveVolumes(t *testing.T, r *BGClusterReconciler, cluster *bestgresv1.BGCluster) {
 	t.Helper()
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "db").Spec
 	volumes := map[string]bool{}
 	for _, volume := range pod.Volumes {
 		volumes[volume.Name] = true
@@ -428,5 +428,51 @@ func checkMountsHaveVolumes(t *testing.T, r *BGClusterReconciler, cluster *bestg
 		if !volumes[mount.Name] {
 			t.Errorf("mount %s has no volume", mount.Name)
 		}
+	}
+}
+
+func TestDatabaseImageDefaultsToTheOneOfTheOperator(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Spec.Image.Tag = ""
+	t.Setenv("DATABASE_IMAGE", "")
+	if _, err := databaseImage(cluster); err == nil {
+		t.Error("expected an error without any image")
+	}
+	t.Setenv("DATABASE_IMAGE", "registry/postgres:18")
+	if image, err := databaseImage(cluster); err != nil || image != "registry/postgres:18" {
+		t.Errorf("got %q, %v", image, err)
+	}
+	cluster.Spec.Image.Tag = "own/postgres:18"
+	if image, err := databaseImage(cluster); err != nil || image != "own/postgres:18" {
+		t.Errorf("got %q, %v", image, err)
+	}
+}
+
+func TestStorageClassIsOptional(t *testing.T) {
+	r := &BGClusterReconciler{}
+	cluster := newCluster("db", 1)
+	for _, claim := range r.createVolumeClaimTemplates(cluster) {
+		if class := claim.Spec.StorageClassName; class == nil || *class != "standard" {
+			t.Errorf("%s has storage class %v", claim.Name, class)
+		}
+	}
+	cluster.Spec.VolumeSpec.StorageClass = ""
+	for _, claim := range r.createVolumeClaimTemplates(cluster) {
+		if claim.Spec.StorageClassName != nil {
+			t.Errorf("%s does not use the default storage class", claim.Name)
+		}
+	}
+}
+
+func TestPodsGetPullSecrets(t *testing.T) {
+	r := &BGClusterReconciler{}
+	cluster := newCluster("db", 1)
+	if secrets := r.createPodTemplateSpec(cluster, "db").Spec.ImagePullSecrets; len(secrets) != 0 {
+		t.Errorf("unexpected pull secrets %v", secrets)
+	}
+	t.Setenv("IMAGE_PULL_SECRETS", "one,two")
+	secrets := r.createPodTemplateSpec(cluster, "db").Spec.ImagePullSecrets
+	if len(secrets) != 2 || secrets[0].Name != "one" || secrets[1].Name != "two" {
+		t.Errorf("got pull secrets %v", secrets)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +24,26 @@ func getOperatorImage() (string) {
         imageName = "bestgres/operator:latest"
     }
     return imageName
+}
+
+// databaseImage returns the image of the cluster, or the default that the operator was installed with
+func databaseImage(bgCluster *bestgresv1.BGCluster) (string, error) {
+	if image := bgCluster.Spec.Image.Tag; image != "" {
+		return image, nil
+	}
+	if image := os.Getenv("DATABASE_IMAGE"); image != "" {
+		return image, nil
+	}
+	return "", fmt.Errorf("spec.image.tag is empty and the operator has no DATABASE_IMAGE to use instead")
+}
+
+// imagePullSecrets returns the Secrets for private registries that the operator was installed with
+func imagePullSecrets() []corev1.LocalObjectReference {
+	var secrets []corev1.LocalObjectReference
+	for _, name := range strings.FieldsFunc(os.Getenv("IMAGE_PULL_SECRETS"), func(r rune) bool { return r == ',' }) {
+		secrets = append(secrets, corev1.LocalObjectReference{Name: name})
+	}
+	return secrets
 }
 
 

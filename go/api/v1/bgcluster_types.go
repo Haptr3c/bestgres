@@ -29,8 +29,9 @@ type BGClusterSpec struct {
 	Instances int32 `json:"instances"`
 	// +kubebuilder:validation:Required
 	VolumeSpec VolumeSpec `json:"volumeSpec"`
-	// +kubebuilder:validation:Required
-	Image ImageSpec `json:"image"`
+	// The database image. Defaults to the one that this version of the operator was released with.
+	// +kubebuilder:default={}
+	Image ImageSpec `json:"image,omitempty"`
 	// +kubebuilder:default="INFO"
 	PatroniLogLevel string `json:"patroniLogLevel,omitempty"`
 	// +kubebuilder:default={}
@@ -45,8 +46,10 @@ type BGClusterSpec struct {
 
 // ImageSpec defines the Image-specific configuration
 type ImageSpec struct {
-	// +kubebuilder:validation:Required
-	Tag string `json:"tag"`
+	// Full image reference, including the registry. Without it the cluster follows the default image
+	// of the operator, so an operator upgrade can also update the database image.
+	// +kubebuilder:validation:Optional
+	Tag string `json:"tag,omitempty"`
 	// +kubebuilder:default="/home/postgres"
 	WorkingDir string `json:"workingDir,omitempty"`
 	// The command to run when the container starts
@@ -63,9 +66,9 @@ type VolumeSpec struct {
 	// The size of the persistent volume
 	// +kubebuilder:validation:Required
 	PersistentVolumeSize string `json:"persistentVolumeSize"`
-	// The storage class to use for the persistent volume
-	// +kubebuilder:validation:Required
-	StorageClass string `json:"storageClass"`
+	// The storage class to use for the persistent volume. Defaults to the default class of the Kubernetes cluster.
+	// +kubebuilder:validation:Optional
+	StorageClass string `json:"storageClass,omitempty"`
 }
 
 // BGClusterStatus defines the observed state of BGCluster
