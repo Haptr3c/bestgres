@@ -11,12 +11,14 @@ import (
 	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
@@ -31,7 +33,13 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	}
 
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
-	// name would find the identity of the old one and refuse to start.
+	// name would find the identity of the old one and refuse to start. But as long as there is a
+	// StatefulSet, it can start another instance, which would create a second, empty database without
+	// them. The garbage collector waits until both owners are gone.
+	sts := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); client.IgnoreNotFound(err) != nil {
+		return err
+	}
 	for _, cmName := range patroniConfigMapNames(bgCluster) {
 		if err := wait.ExponentialBackoff(wait.Backoff{
 			Duration: time.Second,
@@ -51,12 +59,16 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 				return false, err
 			}
 
-			// Check if the BGCluster is already the owner
-			if isOwnedByBGCluster(cm, bgCluster) {
+			before := cm.DeepCopy()
+			if sts.UID != "" {
+				if err := controllerutil.SetOwnerReference(sts, cm, r.Scheme); err != nil {
+					return false, err
+				}
+			}
+			if metav1.IsControlledBy(cm, bgCluster) && equality.Semantic.DeepEqual(before.OwnerReferences, cm.OwnerReferences) {
 				return true, nil
 			}
 
-			// Update the owner reference
 			if err := ctrl.SetControllerReference(bgCluster, cm, r.Scheme); err != nil {
 				log.Error(err, "Failed to set controller reference", "ConfigMap", cmName)
 				return false, err

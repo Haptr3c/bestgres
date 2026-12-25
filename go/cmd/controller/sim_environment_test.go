@@ -186,15 +186,28 @@ func (s *simulation) collectGarbage() bool {
 	for _, kind := range sortedKeys(s.server.objects) {
 		for _, name := range s.server.names(kind) {
 			object := s.server.objects[kind][name]
-			owner := metav1.GetControllerOf(object)
-			if owner == nil || object.GetDeletionTimestamp() != nil {
+			owners := object.GetOwnerReferences()
+			if len(owners) == 0 || object.GetDeletionTimestamp() != nil {
 				continue
 			}
-			if found := s.server.objects[owner.Kind][owner.Name]; found == nil || found.GetUID() != owner.UID {
+			alive := []metav1.OwnerReference{}
+			for _, owner := range owners {
+				if found := s.server.objects[owner.Kind][owner.Name]; found != nil && found.GetUID() == owner.UID {
+					alive = append(alive, owner)
+				}
+			}
+			if len(alive) == len(owners) {
+				continue
+			}
+			if len(alive) == 0 {
 				s.log("garbage collector deletes %s %s", kind, name)
 				s.server.must(s.server.delete(object, nil))
 				return true
 			}
+			object = object.DeepCopyObject().(client.Object)
+			object.SetOwnerReferences(alive)
+			s.server.must(s.server.update(object, false))
+			return true
 		}
 	}
 	// A volume is only released when no pod uses it
@@ -332,6 +345,9 @@ func (s *simulation) podStep(name string) bool {
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)
 		s.log("pod %s initializes %s of %s", name, volume.system, patroniPrefix(pod))
+		if find[*bestgresv1.BGCluster](s.server, pod.Labels[bgClusterNameLabel]) == nil {
+			s.leftovers[volume.system] = true
+		}
 		s.patroniWrite(pod, simSystem, volume.system)
 		return true
 	case volume.system == "" && leader != nil:
