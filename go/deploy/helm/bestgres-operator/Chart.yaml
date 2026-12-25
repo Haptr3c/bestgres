@@ -10,3 +10,5 @@ home: https://github.com/Haptr3c/bestgres
 sources:
   - https://github.com/Haptr3c/bestgres
 keywords: [postgres, postgresql, citus, patroni, operator, database]
+annotations:
+  artifacthub.io/license: Apache-2.0

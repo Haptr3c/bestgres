@@ -68,7 +68,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
   -c 'SELECT nodename, count(*) AS shards FROM citus_shards GROUP BY nodename'
 ```
 
-CI runs these commands exactly as they are written here.
+The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
 **Next steps:** [backups and point-in-time restore](docs/backup.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
@@ -178,3 +178,7 @@ Prompt:
 
 - [patroni env var settings](https://patroni.readthedocs.io/en/latest/ENVIRONMENT.html#kubernetes)
 - [spilo operator options](https://postgres-operator.readthedocs.io/en/latest/reference/operator_parameters/)
+
+## License
+
+[Apache 2.0](LICENSE). The database image also contains software under other licenses, such as Citus, which is under the AGPL 3.0.

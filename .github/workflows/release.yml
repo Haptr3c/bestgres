@@ -60,6 +60,7 @@ jobs:
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.version=$VERSION" \
+              --label org.opencontainers.image.licenses=Apache-2.0 \
               -t "operator:$arch" go
             docker image inspect "operator:$arch" --format '{{.Architecture}}' | grep -qx "$arch"
           done
@@ -131,9 +132,6 @@ jobs:
             docker push "$REGISTRY/operator:$VERSION-$arch"
           done
           docker buildx imagetools create \
-            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-            --annotation "index:org.opencontainers.image.version=$VERSION" \
             -t "$REGISTRY/operator:$VERSION" "$REGISTRY/operator:$VERSION-amd64" "$REGISTRY/operator:$VERSION-arm64"
           digest=$(docker buildx imagetools inspect "$REGISTRY/operator:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
           [[ "$digest" == sha256:* ]]
