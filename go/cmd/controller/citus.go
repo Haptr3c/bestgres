@@ -33,6 +33,9 @@ const (
 	actionRetryDelay = 30 * time.Second
 	// rebalanceRetryDelay is the pause after a rebalance or drain that started and then failed
 	rebalanceRetryDelay = 2 * time.Minute
+	// daemonTimeout is how long a transaction of the Citus maintenance daemon may take. Normally that is
+	// a matter of milliseconds.
+	daemonTimeout = time.Minute
 	// sqlTimeout is generous because planning a rebalance reads the size of every shard
 	sqlTimeout = 10 * time.Minute
 )
@@ -167,6 +170,10 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 	stopped = slices.DeleteFunc(stopped, func(worker topology.StoppedWorker) bool { return slices.Contains(running, worker.Group) })
 	state.primaries = primaries
 	if err := m.readCitus(ctx, &state); err != nil {
+		return err
+	}
+
+	if err := m.endStuckDaemon(ctx); err != nil {
 		return err
 	}
 
@@ -572,6 +579,27 @@ SELECT coalesce(json_agg(q), '[]') FROM (
                     ORDER BY task_id LIMIT 1), '') AS message
     FROM pg_dist_background_job j WHERE job_type = 'rebalance'
    ORDER BY job_id DESC LIMIT 1) q`
+
+// Citus starts the daemon again after it ended
+var stuckDaemonSQL = fmt.Sprintf(`
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+ WHERE backend_type LIKE 'Citus Maintenance Daemon%%' AND datname = current_database()
+   AND xact_start < now() - interval '%d seconds'`, int(daemonTimeout.Seconds()))
+
+// endStuckDaemon ends a maintenance daemon that waits for a member that is gone. Citus has no timeout
+// for that. If the node of a member fails, the daemon waits until the kernel gives up on the connection,
+// for 15 minutes or longer. In that time no member can join, a replaced one stays out of sync, and no
+// shards move.
+func (m *citusManager) endStuckDaemon(ctx context.Context) error {
+	output, err := queryPsql(ctx, m.database, stuckDaemonSQL)
+	if err != nil {
+		return fmt.Errorf("failed to check the Citus maintenance daemon: %w", err)
+	}
+	if ended := strings.TrimSpace(output); ended != "" && ended != "0" {
+		log.Printf("Citus: ended a maintenance daemon that was stuck for more than %s", daemonTimeout)
+	}
+	return nil
+}
 
 func (m *citusManager) readCitus(ctx context.Context, state *citusState) error {
 	output, err := queryPsql(ctx, m.database, citusNodesSQL)
