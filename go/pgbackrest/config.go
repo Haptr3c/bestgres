@@ -26,6 +26,8 @@ const (
 	// standbyStatePath keeps WAL fetched from the source apart from the cluster's own archive. After
 	// a promotion, both can have different segments with the same name.
 	standbyStatePath = statePath + "/standby"
+	// StandbyGateDir is where members of a sharded standby keep how far they may replay
+	StandbyGateDir = standbyStatePath + "/gate"
 
 	defaultFullBackups = 2
 )
@@ -104,14 +106,27 @@ func StandbyConfig(spec *bestgresv1.StandbySpec, creds Credentials) (string, err
 
 // StandbyCreateCommand restores the source's newest backup. Patroni runs it for every member of a
 // standby cluster, and sets up recovery itself.
-func StandbyCreateCommand() string {
+//
+// Members of a sharded cluster start with connections between members blocked, as in RestoreCommand,
+// and stay like that until they are promoted.
+func StandbyCreateCommand(sharded bool) string {
+	if sharded {
+		return sourceCommand("--type=standby " + strings.Join(citusFence, " ") + " restore")
+	}
 	return sourceCommand("--type=none restore")
 }
 
-// StandbyArchiveGetCommand is the restore_command of a standby cluster.
-func StandbyArchiveGetCommand() string {
+// StandbyArchiveGetCommand is the restore_command of a standby cluster. Members of a sharded cluster
+// have to stop at restore points, see StandbyWALGet in the pod's controller.
+func StandbyArchiveGetCommand(sharded bool) string {
+	if sharded {
+		return `/app/controller ` + StandbyWALGetArgument + ` %f "%p"`
+	}
 	return sourceCommand(`archive-get %f "%p"`)
 }
+
+// StandbyWALGetArgument makes the controller binary act as the restore_command of a sharded standby.
+const StandbyWALGetArgument = "standby-wal-get"
 
 func sourceCommand(command string) string {
 	return "pgbackrest --config=" + RestoreConfigPath + " --stanza=" + Stanza + " " + command
@@ -120,19 +135,27 @@ func sourceCommand(command string) string {
 // CitusFenceMarker is part of the connection settings of a member that is being restored
 const CitusFenceMarker = "sslrootcert=/bestgres-restoring"
 
+// citusFence blocks connections between members, by asking for a certificate that does not exist.
+// It also stops them from passing on DDL, because setting passwords would fail on that block.
+// Addresses that do not answer would take 30 seconds each, and Citus can hold locks meanwhile that
+// removing them needs.
+var citusFence = []string{
+	`"--recovery-option=citus.node_conninfo=sslmode=verify-ca ` + CitusFenceMarker + `"`,
+	"--recovery-option=citus.enable_ddl_propagation=off",
+	"--recovery-option=citus.node_connection_timeout=1000",
+}
+
 // RestoreCommand is the command Patroni runs in place of initdb.
 //
 // A member of a sharded cluster comes back with the addresses and password of the source's
 // members, which may still be running. Citus would connect to them in the background, for example
 // to roll back transactions it does not know. So it starts with connections between members
-// blocked, by asking for a certificate that does not exist. It also does not pass on DDL, because
-// setting the new passwords would fail on that block. post_init.py in the database image removes
-// the old addresses, and the controller in the pod lifts the block when Patroni is done.
+// blocked. post_init.py in the database image removes the old addresses, and the controller in the
+// pod lifts the block when Patroni is done.
 func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
 	if sharded {
-		args = append(args, `"--recovery-option=citus.node_conninfo=sslmode=verify-ca `+CitusFenceMarker+`"`,
-			"--recovery-option=citus.enable_ddl_propagation=off")
+		args = append(args, citusFence...)
 	}
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)

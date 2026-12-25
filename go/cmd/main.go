@@ -9,6 +9,7 @@ import (
 	controller "bestgres/cmd/controller"
 	"bestgres/cmd/job"
 	operator "bestgres/cmd/operator"
+	"bestgres/pgbackrest"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -18,6 +19,10 @@ var (
 )
 
 func main() {
+	// PostgreSQL runs this in a pod, where MODE is set for the main process
+	if len(os.Args) > 1 && os.Args[1] == pgbackrest.StandbyWALGetArgument {
+		os.Exit(controller.RunStandbyWALGet(os.Args[2:]))
+	}
 	mode := os.Getenv("MODE")
 	switch mode {
 	case "operator":

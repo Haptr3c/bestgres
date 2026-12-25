@@ -1,4 +1,8 @@
-"""Prepare a new or restored database. Patroni runs this once, on the first primary."""
+"""Prepare a new, restored or promoted database.
+
+Patroni runs this once, on the first primary. The operator's controller also runs it when a member
+of a sharded standby cluster was promoted.
+"""
 
 import os
 import sys
@@ -9,11 +13,12 @@ from psycopg2.extensions import make_dsn
 
 
 def leave_source_cluster(connstring):
-    """Make a restored member of a sharded cluster forget the members of its source.
+    """Make a restored or promoted member of a sharded cluster forget the members of its source.
 
     It has their addresses and password, and they may still be running. The operator restores it
     with a setting that blocks all connections between members, and lifts that after this. Patroni
-    then registers the new addresses.
+    then registers the new addresses. After a promotion it may have started with that, so the
+    addresses in BESTGRES_OWN_ADDRESSES are kept.
     """
     connection = psycopg2.connect(connstring)
     with connection, connection.cursor() as cursor:
@@ -39,9 +44,14 @@ def forget_members(connstring):
             "UPDATE pg_dist_authinfo SET authinfo = %s WHERE nodeid = 0 AND rolename = current_user",
             (make_dsn(password=os.environ["PGPASSWORD_SUPERUSER"]),),
         )
-        cursor.execute("DELETE FROM pg_dist_node WHERE noderole = 'secondary'")
+        own = [a for a in os.environ.get("BESTGRES_OWN_ADDRESSES", "").split(",") if a]
+        cursor.execute(
+            "DELETE FROM pg_dist_node WHERE noderole = 'secondary' AND nodename <> ALL (%s::text[])", (own,)
+        )
         # The operator waits until no name starts with this
-        cursor.execute("UPDATE pg_dist_node SET nodename = 'restored-' || nodeid")
+        cursor.execute(
+            "UPDATE pg_dist_node SET nodename = 'restored-' || nodeid WHERE nodename <> ALL (%s::text[])", (own,)
+        )
     connection.close()
 
 

@@ -637,8 +637,9 @@ spec:
                       a promotion waits for
                     type: string
                   pendingSegments:
-                    description: WAL segments that are in the repository and still
-                      have to be applied
+                    description: |-
+                      WAL segments that are in the repository and still have to be applied. Not used for members of
+                      a sharded cluster.
                     format: int64
                     type: integer
                   phase:
@@ -650,6 +651,10 @@ spec:
                     type: string
                   replayedLSN:
                     description: WAL position up to which changes were applied
+                    type: string
+                  restorePoint:
+                    description: Restore point that a member of a sharded cluster
+                      waits at
                     type: string
                 required:
                 - pendingSegments

@@ -50,6 +50,10 @@ func RunController() {
 		os.Exit(code)
 	}()
 
+	if bgCluster.Spec.Standby != nil && isPartOfShardedCluster(bgCluster) {
+		go runStandbyGateLoop(c, bgCluster)
+	}
+
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But
 	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
@@ -78,8 +82,8 @@ func RunController() {
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
 
-	if bgCluster.Spec.Standby != nil {
-		go runStandbyLoop(c, bgCluster.Name)
+	if bgCluster.Spec.Standby != nil || bgCluster.Status.Standby != nil {
+		go runStandbyLoop(c, bgCluster)
 	}
 	// The workers of a sharded cluster get their extensions from the coordinator, through Citus
 	if !isPartOfShardedCluster(bgCluster) || isCoordinatorNode(bgCluster) {

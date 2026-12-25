@@ -1,21 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end test of disaster recovery. Two Kubernetes clusters stand in for two regions. Object
-# storage runs in the second one, where it survives the loss of the first.
-# Needs the operator and the images in both clusters, see backup-lib.sh. The first cluster has to be
-# a kind cluster with one node, because the test freezes that node.
+# End-to-end test of disaster recovery for standalone clusters. See standby-lib.sh for what it needs.
 set -euo pipefail
 
-REGION_A="${REGION_A:-kind-region-a}"
-REGION_B="${REGION_B:-kind-region-b}"
-REGION_A_NODE="${REGION_A_NODE:-region-a-control-plane}"
-
-# Every kubectl call goes to the current region
-region="$REGION_A"
-kubectl() { command kubectl --context "$region" "$@"; }
-in_a() { region="$REGION_A"; }
-in_b() { region="$REGION_B"; }
-
-source "$(dirname "$0")/backup-lib.sh"
+source "$(dirname "$0")/standby-lib.sh"
 
 # cluster <name> <instances> <extra spec, as a YAML flow map body>
 cluster() {
@@ -26,42 +13,9 @@ metadata: {name: $1}
 spec: {instances: $2, volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}, image: {tag: "$POSTGRES_IMAGE"}, $3}
 YAML
 }
-# copy_secret <name> <new name>: from the current region to the other one
-copy_secret() {
-  local target="$REGION_A" secret
-  [[ "$region" == "$REGION_A" ]] && target="$REGION_B"
-  secret="$(kubectl get secret "$1" -o "go-template={apiVersion: v1, kind: Secret, metadata: {name: $2}, data: { {{- range \$k, \$v := .data}}{{\$k}}: \"{{\$v}}\", {{end -}} }}")"
-  command kubectl --context "$target" apply -f - <<<"$secret"
-}
 phase() { field bgcluster "$1" '{.status.standby.phase}'; }
-other_primary() { local p; p="$(primary "$1")"; [[ -n "$p" && "$p" != "$2" ]] && echo yes; }
-refused() { local what="$1"; shift; "$@" >/dev/null 2>&1 && fail "the API server accepted: $what"; return 0; }
 
-in_b
-start_storage
-step "Make the bucket reachable from region A"
-kubectl apply -f - <<YAML
-apiVersion: v1
-kind: Service
-metadata: {name: s3-public}
-spec: {type: NodePort, selector: {app: s3}, ports: [{port: 8333, nodePort: 30833}]}
-YAML
-address="$(kubectl get nodes -o 'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-for name in s3 s3-ca backup-key; do copy_secret "$name" "$name"; done
-in_a
-kubectl apply -f - <<YAML
-apiVersion: v1
-kind: Service
-metadata: {name: s3}
-spec: {ports: [{port: 8333}]}
----
-apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata: {name: s3, labels: {kubernetes.io/service-name: s3}}
-addressType: IPv4
-ports: [{port: 30833}]
-endpoints: [{addresses: ["$address"]}]
-YAML
+start_regions
 
 step "Region A: a cluster with backups"
 cluster src 2 "backup: {repository: $(repository)}"
@@ -130,8 +84,7 @@ sql src "INSERT INTO t (name) VALUES ('five')"
 segment="$(sql src "SELECT pg_walfile_name(pg_switch_wal())")"
 archived() { sql src "SELECT last_archived_wal >= '$segment' FROM pg_stat_archiver"; }
 wait_for 60 t archived
-docker pause "$REGION_A_NODE"
-trap 'docker unpause "$REGION_A_NODE" 2>/dev/null || true; rm -rf "${certs:-}"' EXIT
+lose_region_a
 
 step "A promotion does not skip changes that it cannot read"
 in_b
@@ -164,10 +117,10 @@ wait_for 60 one,two,three,four,five,six rows dr
 [[ "$(phase dr)" == Promoted ]] || fail "a failover changed the phase"
 
 step "Region A returns, and gets a standby of the promoted cluster"
-docker unpause "$REGION_A_NODE"
+return_region_a
+in_b
 copy_secret dr dr-passwords
 in_a
-wait_for 120 ok kubectl get --raw /readyz
 kubectl delete bgcluster src
 cluster home 1 "standby: {repository: $(repository "$dr_path"), credentialsSecret: dr-passwords}, backup: {repository: $(repository)}"
 wait_for 300 Following phase home

@@ -2,13 +2,17 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/pgbackrest"
+	"bestgres/topology"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -208,6 +212,105 @@ func TestOnlyTheStandbyLeaderActs(t *testing.T) {
 	}
 }
 
+// target sets how far the operator allows a member to replay
+func (f *standbyFixture) target(t *testing.T, name string) {
+	t.Helper()
+	cluster := &bestgresv1.BGCluster{}
+	if err := f.Get(context.Background(), f.cluster, cluster); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(topology.StandbyTarget{Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster.Annotations = map[string]string{topology.StandbyTargetAnnotation: string(encoded)}
+	if err := f.Update(context.Background(), cluster); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShardedStandbyReportsItsRestorePoint(t *testing.T) {
+	f := newStandby(t, false)
+	f.sharded, f.gateDir = true, t.TempDir()
+	write := func(name string, value any) {
+		t.Helper()
+		if err := writeJSON(filepath.Join(f.gateDir, name), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status := f.after(t, 0, false); status.RestorePoint != "" || status.Message != "" {
+		t.Errorf("there is no target yet, but got %+v", status)
+	}
+	f.target(t, "b")
+	// The new target did not reach this pod's volume. Being past the old one does not count.
+	write(gateTargetFile, topology.StandbyTarget{Name: "a"})
+	write(gateStopFile, gateStop{Name: "a", Start: 0x4000000, End: 0x4000080})
+	if status := f.after(t, time.Minute, false); status.RestorePoint != "" {
+		t.Errorf("it reached the previous restore point, but got %+v", status)
+	}
+	write(gateStopFile, gateStop{Name: "b", Start: 0x5000000, End: 0x5000080})
+	if status := f.after(t, standbyStuckAfter, false); status.RestorePoint != "" || !strings.Contains(status.Message, "restore point b") {
+		t.Errorf("it is stuck right before the restore point, but got %+v", status)
+	}
+	f.lsn = "0/5000080"
+	if status := f.after(t, time.Minute, false); status.RestorePoint != "b" || status.Message != "" {
+		t.Errorf("it reached the restore point, but got %+v", status)
+	}
+	// A new target is reported as soon as it is reached
+	f.target(t, "c")
+	write(gateStopFile, gateStop{Name: "c", Start: 0x5000080, End: 0x50000c0})
+	f.lsn = "0/50000C0"
+	if status := f.after(t, time.Second, false); status.RestorePoint != "c" {
+		t.Errorf("it reached the next restore point, but got %+v", status)
+	}
+	f.lsn = "0/5000100"
+	if status := f.after(t, time.Minute, false); status.RestorePoint != "" {
+		t.Errorf("it is past the restore point, but got %+v", status)
+	}
+}
+
+func TestPromotedShardsForgetTheSourceBeforeTheyConnect(t *testing.T) {
+	f := newStandby(t, true)
+	f.sharded, f.gateDir = true, t.TempDir()
+	steps := []string{}
+	f.leave = func(context.Context, *bestgresv1.BGCluster) error { steps = append(steps, "leave"); return nil }
+	progress := f.query
+	f.query = func(ctx context.Context, database, sql string) (string, error) {
+		switch {
+		case strings.Contains(sql, "current_setting('citus.node_conninfo')"):
+			return "sslmode=verify-ca " + pgbackrest.CitusFenceMarker, nil
+		case strings.Contains(sql, "RESET citus.node_conninfo"):
+			steps = append(steps, "lift")
+			return "", nil
+		}
+		return progress(ctx, database, sql)
+	}
+
+	// The leader that takes over may be behind the one that reported the restore point
+	f.target(t, "a")
+	if err := writeJSON(filepath.Join(f.gateDir, gateStopFile), gateStop{Name: "a", Start: 0x5000000, End: 0x5000080}); err != nil {
+		t.Fatal(err)
+	}
+	f.after(t, 0, false)
+	f.lsn, f.behind = "0/5000080", 1
+	if status := f.after(t, 0, false); f.promotions != 0 || !strings.Contains(status.Message, "1 replicas") {
+		t.Errorf("after %d promotions got %+v", f.promotions, status)
+	}
+	f.behind = 0
+	if f.after(t, 0, false); f.promotions != 1 {
+		t.Errorf("there were %d promotions", f.promotions)
+	}
+	f.role = "/primary"
+	if status := f.after(t, time.Minute, true); status.Phase != bestgresv1.StandbyPromoted || strings.Join(steps, " ") != "leave lift" {
+		t.Errorf("after %v got %+v", steps, status)
+	}
+	// Replicas have the setting too
+	f.role = "/replica"
+	if f.after(t, time.Minute, true); strings.Join(steps, " ") != "leave lift lift" {
+		t.Errorf("steps were %v", steps)
+	}
+}
+
 func TestSegmentNumber(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -218,11 +321,11 @@ func TestSegmentNumber(t *testing.T) {
 		{"0000000A0000000200000003", 16 << 20, 2*256 + 3},
 		{"000000010000000100000001", 1 << 30, 5},
 	} {
-		if got, err := segmentNumber(c.name, c.size); err != nil || got != c.want {
+		if got, err := topology.SegmentNumber(c.name, c.size); err != nil || got != c.want {
 			t.Errorf("%s: got %d, %v", c.name, got, err)
 		}
 	}
-	if _, err := segmentNumber("00000002.history", 16<<20); err == nil {
+	if _, err := topology.SegmentNumber("00000002.history", 16<<20); err == nil {
 		t.Error("a history file was accepted")
 	}
 }

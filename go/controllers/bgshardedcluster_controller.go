@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -27,6 +28,7 @@ const (
 	shardedClusterReady       = "Ready"
 	shardedClusterProgressing = "Progressing"
 	shardedClusterUnsupported = "Unsupported"
+	shardedClusterStandby     = "Standby"
 	shardedClusterError       = "Error"
 )
 
@@ -135,6 +137,14 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 		return ctrl.Result{}, err
 	}
 
+	if followsShardedSource(bgShardedCluster) {
+		next := time.Duration(0)
+		if len(retiring) > 0 {
+			next = standbyRetirementInterval
+		}
+		return ctrl.Result{RequeueAfter: next}, r.reconcileStandby(ctx, bgShardedCluster, workerClusters)
+	}
+
 	next, err := r.reconcileRestorePoints(ctx, bgShardedCluster)
 	problem := ""
 	if err != nil {
@@ -178,6 +188,7 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		CoordinatorCluster: topology.CoordinatorName(bgShardedCluster.Name),
 		WorkerClusters:     workerClusters,
 		Message:            problem,
+		Standby:            bgShardedCluster.Status.Standby,
 		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
 	}
 	available := true
@@ -272,7 +283,7 @@ func (r *BGShardedClusterReconciler) setStatus(ctx context.Context, bgShardedClu
 		return err
 	}
 	if status.Status != before {
-		recordPhase(r.Recorder, bgShardedCluster, status.Status, status.Message, status.Status == shardedClusterReady || status.Status == shardedClusterProgressing)
+		recordPhase(r.Recorder, bgShardedCluster, status.Status, status.Message, status.Status != shardedClusterError && status.Status != shardedClusterUnsupported)
 	}
 	return nil
 }
@@ -306,10 +317,11 @@ func (r *BGShardedClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bestgresv1.BGShardedCluster{}).
 		Owns(&bestgresv1.BGCluster{}).
-		Owns(&corev1.Secret{}).
 		Watches(&bestgresv1.BGShardedDbOps{}, handler.EnqueueRequestsFromMapFunc(operationToShardedCluster)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(coordinatorPodToShardedCluster),
-			builder.WithPredicates(predicate.Or(annotationChanged(topology.ReportAnnotation), roleChanged()))).
+			builder.WithPredicates(predicate.Or(annotationChanged(topology.ReportAnnotation),
+				annotationChanged(topology.StandbyPointAnnotation), roleChanged()))).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfSecret)).
 		Complete(r)
 }
 

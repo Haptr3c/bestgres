@@ -147,6 +147,9 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 	if err := m.client.Get(ctx, client.ObjectKeyFromObject(m.bgCluster), coordinator); err != nil {
 		return fmt.Errorf("failed to get BGCluster: %w", err)
 	}
+	if coordinator.Spec.Standby != nil && !standbyPromoted(coordinator) {
+		return m.publish(ctx, "") // Citus still has the addresses of the source
+	}
 	state := citusState{
 		desired:      int(sharded.Spec.Shards),
 		autoBalance:  sharded.Spec.Rebalance.IsAuto(),
