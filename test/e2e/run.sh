@@ -86,6 +86,16 @@ step "Logging in needs the right password"
 if sql ha "" "SELECT 1" 2>/dev/null; then fail "login without a password worked"; fi
 if sql ha wrong "SELECT 1" 2>/dev/null; then fail "login with a wrong password worked"; fi
 
+step "PostgreSQL settings and memory apply to a running cluster, and managed settings are refused"
+if kubectl patch bgcluster ha --type merge -p '{"spec": {"postgresql": {"parameters": {"archive_command": "true"}}}}' 2>/dev/null; then
+  fail "a managed parameter was accepted"
+fi
+kubectl patch bgcluster ha --type merge -p '{"spec": {"resources": {"requests": {"memory": "256Mi"}}, "postgresql": {"parameters": {"max_connections": "600", "work_mem": "8MB"}}}}'
+settings() { sql "$1" "$HA_PASSWORD" "SELECT concat_ws(' ', current_setting('max_connections'), current_setting('work_mem'), current_setting('shared_buffers'))"; }
+wait_for 300 "600 8MB 64MB" settings ha
+wait_for 300 "600 8MB 64MB" settings ha-repl
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
+
 step "Restart replaces every pod and keeps the data"
 before="$(pod_uids ha)"
 kubectl apply -f - <<YAML
@@ -117,6 +127,26 @@ YAML
   wait_for 300 Completed field bgdbops $op-ha '{.status.status}'
 done
 
+step "All pods stop while only the second one has the last write"
+leader() { field configmap ha-leader '{.metadata.annotations.leader}'; }
+in_sync() { field configmap ha-sync '{.metadata.annotations.sync_standby}'; }
+if [[ "$(leader)" == ha-0 ]]; then
+  wait_for 120 ha-1 in_sync
+  kubectl annotate --overwrite bgcluster ha bestgres.io/restarted-at="$(date -u +%FT%TZ)" # ends with a switchover
+  wait_for 300 ha-1 leader
+fi
+wait_for 180 ha-0 in_sync
+kubectl delete pod ha-0
+for _ in $(seq 60); do # it is back in sync soon, so look more often than wait_for
+  [[ -z "$(in_sync)" ]] && break
+  sleep 0.5
+done
+[[ -z "$(in_sync)" ]] || fail "ha-0 never got out of sync"
+sql ha "$HA_PASSWORD" "INSERT INTO t VALUES (22)"
+kubectl delete pod ha-0 ha-1
+wait_for 180 22 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
+
 step "A cluster that is created again on its old volumes gets the passwords of the new Secret"
 # again <kind> <name> <secret>: deletes the resource and creates it with the same spec
 again() {
@@ -130,8 +160,8 @@ again() {
 }
 again bgcluster ha ha
 HA_PASSWORD="$(password ha)"
-wait_for 420 21 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
-wait_for 300 21 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 420 22 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 22 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
 wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
 kubectl delete bgcluster ha --wait=false
 

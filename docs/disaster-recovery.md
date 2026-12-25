@@ -112,13 +112,9 @@ from the backups of the promoted cluster, and then switch over as above:
 2. Delete the old source, and its volumes when you are sure that you do not need them.
 3. Create a standby in region A with the `status.backup.path` of the promoted cluster.
 
-## Upgrade the source to a new major version
-
-[Upgrade](./operations.md#upgrade-to-a-new-major-version) the source, wait for its new full backup, and create a new standby
-with the new image. The old standby cannot follow any more. Delete it when the new one follows.
-
 ## Not supported yet
 
+- [Upgrading](./operations.md#upgrade-to-a-new-major-version) the source to a new major version.
 - Standbys of sharded clusters.
 - Streaming directly from the source, which would lose less than a minute of changes but needs a network connection
   between the regions.

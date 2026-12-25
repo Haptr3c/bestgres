@@ -1,10 +1,10 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 
 	bestgresv1 "bestgres/api/v1"
 
@@ -43,6 +43,15 @@ func addReplicationMode(config map[string]interface{}, bgCluster *bestgresv1.BGC
 // reconcileReplicationMode changes the mode of a cluster that already runs. Patroni applies it
 // without a restart.
 func (r *BGClusterReconciler) reconcileReplicationMode(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	return r.changePatroniConfig(ctx, bgCluster, func(config map[string]interface{}) {
+		for setting, value := range replicationSettings(bgCluster) {
+			config[setting] = value
+		}
+	})
+}
+
+// changePatroniConfig changes the settings that all instances of a running cluster share.
+func (r *BGClusterReconciler) changePatroniConfig(ctx context.Context, bgCluster *bestgresv1.BGCluster, change func(map[string]interface{})) error {
 	cm := &corev1.ConfigMap{}
 	name := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-config", Namespace: bgCluster.Namespace}
 	if err := r.Get(ctx, name, cm); err != nil {
@@ -52,26 +61,21 @@ func (r *BGClusterReconciler) reconcileReplicationMode(ctx context.Context, bgCl
 	if cm.Annotations[patroniConfigAnnotation] == "" {
 		return nil
 	}
-	config := map[string]interface{}{}
-	if err := json.Unmarshal([]byte(cm.Annotations[patroniConfigAnnotation]), &config); err != nil {
-		return fmt.Errorf("cannot read the Patroni configuration in ConfigMap %s: %w", name.Name, err)
-	}
-
-	changed := false
-	for setting, value := range replicationSettings(bgCluster) {
-		if !reflect.DeepEqual(config[setting], value) {
-			config[setting] = value
-			changed = true
+	before, config := map[string]interface{}{}, map[string]interface{}{}
+	for _, target := range []*map[string]interface{}{&before, &config} {
+		if err := json.Unmarshal([]byte(cm.Annotations[patroniConfigAnnotation]), target); err != nil {
+			return fmt.Errorf("cannot read the Patroni configuration in ConfigMap %s: %w", name.Name, err)
 		}
 	}
-	if !changed {
-		return nil
-	}
+	change(config)
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return err
 	}
-	ctrl.LoggerFrom(ctx).Info("Changing the replication mode", "ConfigMap", name.Name, "Mode", bgCluster.Spec.GetReplicationMode())
+	if unchanged, err := json.Marshal(before); err != nil || bytes.Equal(unchanged, encoded) {
+		return err
+	}
+	ctrl.LoggerFrom(ctx).Info("Changing the shared Patroni configuration", "ConfigMap", name.Name)
 	// The resource version makes this fail, and be tried again, if Patroni changed it meanwhile
 	patch := client.MergeFromWithOptions(cm.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	cm.Annotations[patroniConfigAnnotation] = string(encoded)

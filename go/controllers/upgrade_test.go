@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -25,6 +26,10 @@ const (
 	version18 = `{"message":"","version":"18.7","major":18,"citusVersion":"14.4-1"}`
 	version19 = `{"message":"","version":"19.0","major":19,"citusVersion":"15.0-1"}`
 )
+
+func init() {
+	os.Setenv(majorUpgradesVariable, "true")
+}
 
 // upgradeTest drives an upgrade by playing Kubernetes and Patroni
 type upgradeTest struct {
@@ -155,8 +160,10 @@ func TestMajorUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	u.expect(bestgresv1.UpgradeStopping, 1, image18) // the primary stops last
+	u.remove(second)
 	u.expect(bestgresv1.UpgradeStopping, 0, image18)
-	u.remove(first, second)
+	u.remove(first)
 	u.expect(bestgresv1.UpgradeConverting, 0, image18)
 	u.finishJob(dbjob.OpUpgradeLink, batchv1.JobComplete, `{"message":"","systemID":"42"}`, "")
 	u.expect(bestgresv1.UpgradeSwitching, 0, image18)
@@ -356,6 +363,26 @@ func TestDefaultImageDoesNotUpgradeTheDatabase(t *testing.T) {
 	}
 	if upgrade := u.reconcile().Status.Upgrade; upgrade == nil || upgrade.Phase == bestgresv1.UpgradeFailed {
 		t.Errorf("no second attempt: %+v", upgrade)
+	}
+}
+
+func TestMajorUpgradesAreOff(t *testing.T) {
+	u := newUpgradeTest(t, 2, nil)
+	t.Setenv(majorUpgradesVariable, "")
+	u.addPod("db-0", primaryRole, image18)
+	u.addPod("db-1", "replica", image18)
+	u.expect(bestgresv1.UpgradeChecking, 2, image18)
+	u.finishJob("version", batchv1.JobComplete, version19, version18)
+	cluster := u.expect(bestgresv1.UpgradeFailed, 2, image18)
+	if cluster.Status.Phase != bestgresv1.ClusterReady || !strings.Contains(cluster.Status.Message, "Set spec.image.tag to "+image18) {
+		t.Errorf("%s: %q", cluster.Status.Phase, cluster.Status.Message)
+	}
+	cluster.Spec.Image.Tag = image18
+	if err := u.Update(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if upgrade := u.reconcile().Status.Upgrade; upgrade != nil {
+		t.Errorf("upgrade = %+v", upgrade)
 	}
 }
 

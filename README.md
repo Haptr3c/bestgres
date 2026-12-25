@@ -93,7 +93,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -193,12 +193,13 @@ make test
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
+- [ ] run the [scale test](./test/scale/README.md) on multi-terabyte data
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
 - [x] restore a sharded cluster to one consistent point
 - [x] add standby clusters in another region ([guide](./docs/disaster-recovery.md))
   - [ ] standbys of sharded clusters
-- [x] add support for pgupgrades ([guide](./docs/operations.md#upgrade-to-a-new-major-version))
+- [ ] add support for pgupgrades ([turned off for now](./docs/operations.md#upgrade-to-a-new-major-version))
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 

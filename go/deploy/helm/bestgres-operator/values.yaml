@@ -5,7 +5,7 @@ image:
   pullPolicy: IfNotPresent
 
 # Image of every cluster that does not set spec.image.tag. Changing it restarts those clusters.
-databaseImage: ghcr.io/haptr3c/bestgres/postgres:18.7-20261225.50.1
+databaseImage: ghcr.io/haptr3c/bestgres/postgres:18.7-20261225.63.1
 
 # Secrets for a private registry, for example [{name: my-registry}]. Also used for database pods.
 imagePullSecrets: []
@@ -21,3 +21,7 @@ affinity: {}
 
 # Added to every object that has labels
 labels: {}
+
+# For tests only. Upgrades a database when its image has a new major version of PostgreSQL. A failure in the
+# middle of such an upgrade can lose writes or keep the database down.
+unsafeMajorUpgrades: false

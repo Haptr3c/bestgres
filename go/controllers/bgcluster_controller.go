@@ -105,6 +105,8 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
 	}{
 		{"headless Service", r.reconcileHeadlessService},
+		// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
+		{"ConfigMaps", r.reconcileConfigMaps},
 		{"database image", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 			message, err := r.reconcileUpgrade(ctx, bgCluster)
 			if upgrade := bgCluster.Status.Upgrade; upgrade != nil && upgrade.Phase != bestgresv1.UpgradeCompleted {
@@ -118,12 +120,12 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		}},
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
-		{"ConfigMaps", r.reconcileConfigMaps},
 		{"replica Service", r.reconcileReplicaService},
 		{"credentials Secret", r.reconcileSecret},
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
+		{"ConfigMaps", r.reconcileConfigMaps}, // after the Role, which becomes an owner of some of them
 		{"end of a stuck switchover", r.clearStuckSwitchover},
 		{"changes to the pods", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
