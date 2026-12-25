@@ -43,7 +43,7 @@ while IFS='|' read -r name module expected constants checks; do
     ! grep -q '^MCWorkers ==' "$here/$module.tla" || echo "  Workers <- MCWorkers"
     for constant in $constants; do echo "  ${constant/=/ = }"; done
     for check in $checks; do
-      if [ "$check" = GetsThere ]; then echo "PROPERTY $check"; else echo "INVARIANT $check"; fi
+      if [[ $check = GetsThere || $check = NothingAfterClearing ]]; then echo "PROPERTY $check"; else echo "INVARIANT $check"; fi
     done
   } >"$dir/$module.cfg"
 

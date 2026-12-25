@@ -27,11 +27,15 @@ CONSTANTS
                 \* StatefulSet was made from that version of the worker, and that Kubernetes has acted
                 \* on it. The report names the version, and the operator compares it with its own.
                 \* "weak": the same, without checking which version the StatefulSet was made from
+  Mark,         \* "no": delete the volumes, then the worker. This was the code before PR 18.
+                \* "yes": mark the worker first, and always finish the deletion of a marked worker
+                \* "checked": the same, and read the worker without the cache before deleting volumes
+  MaxRewind,    \* how often the operator may restart and read an old state from the API server
   OneReporter   \* ignore reports while two pods carry the primary label
 
 VARIABLES
   gen, desired,         \* BGShardedCluster: metadata.generation, spec.shards (1 or 2)
-  worker,               \* BGCluster of ret: [exists, instances, ver]
+  worker,               \* BGCluster of ret: [exists, instances, ver, uid, mark]
   sts,                  \* its StatefulSet: [replicas, ver, seen]. ver is the worker version it was made
                         \* from, seen the replicas that the StatefulSet controller acts on
   pod,                  \* does ret have a pod
@@ -44,13 +48,15 @@ VARIABLES
   cSpec, cWorker, cPod, \* informer caches of the operator
   fresh,                \* the cached worker has the current resourceVersion
   opPc,                 \* "idle", or "deleting" between deleting volumes and BGCluster
-  evictions, failovers
+  opUid,                \* the worker that is being deleted
+  lastMarked,           \* the last state of a worker that was deleted, which an API server may still show
+  evictions, failovers, rewinds
 
 coord  == <<prim, label, ann, mgr>>
-cache  == <<cSpec, cWorker, cPod, fresh, opPc>>
+cache  == <<cSpec, cWorker, cPod, fresh, opPc, opUid, lastMarked>>
 k8s    == <<worker, sts, pod, pvc>>
 citus  == <<meta, rmeta, phys, job>>
-budget == <<evictions, failovers>>
+budget == <<evictions, failovers, rewinds>>
 vars   == <<gen, desired, k8s, citus, coord, cache, budget>>
 
 C == {"a", "b"}
@@ -60,7 +66,7 @@ On(m, place) == {s \in Shards : m.loc[s] = place}
 
 Init ==
   /\ gen = 1 /\ desired = 2
-  /\ worker = [exists |-> TRUE, instances |-> 1, ver |-> 1]
+  /\ worker = [exists |-> TRUE, instances |-> 1, ver |-> 1, uid |-> 1, mark |-> FALSE]
   /\ sts = [replicas |-> 1, ver |-> 1, seen |-> 1]
   /\ pod = TRUE /\ pvc = "ok"
   /\ \E old \in SUBSET Shards :  \* shards that exist from the start
@@ -76,8 +82,8 @@ Init ==
   /\ cSpec = [gen |-> 1, desired |-> 2]
   /\ cWorker = worker
   /\ cPod = [c \in C |-> [label |-> label[c], ann |-> None]]
-  /\ fresh = TRUE /\ opPc = "idle"
-  /\ evictions = 0 /\ failovers = 0
+  /\ fresh = TRUE /\ opPc = "idle" /\ opUid = 0 /\ lastMarked = worker
+  /\ evictions = 0 /\ failovers = 0 /\ rewinds = 0
 
 ----------------------------------------------------------------------------
 (* The user *)
@@ -131,7 +137,7 @@ PodStops ==
 PodEvicted ==
   /\ pod /\ evictions < MaxEvict
   /\ pod' = FALSE /\ evictions' = evictions + 1
-  /\ UNCHANGED <<gen, desired, worker, sts, pvc, citus, coord, cache, failovers>>
+  /\ UNCHANGED <<gen, desired, worker, sts, pvc, citus, coord, cache, failovers, rewinds>>
 
 \* A volume stays until the pod that uses it is gone
 PvcGone ==
@@ -176,7 +182,7 @@ CoordinatorFailsOver ==
   /\ prim' = CHOOSE c \in C : c # prim
   /\ meta' = IF Async THEN rmeta ELSE meta
   /\ job' = "none"
-  /\ UNCHANGED <<gen, desired, k8s, rmeta, phys, label, ann, mgr, cache, evictions>>
+  /\ UNCHANGED <<gen, desired, k8s, rmeta, phys, label, ann, mgr, cache, evictions, rewinds>>
 
 \* Every Patroni labels its own pod, so for a while both or neither can be labelled primary
 LabelsPod(c) ==
@@ -267,17 +273,17 @@ MgrRestarts(c) ==
 CacheSpec ==
   /\ cSpec # [gen |-> gen, desired |-> desired]
   /\ cSpec' = [gen |-> gen, desired |-> desired]
-  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cWorker, cPod, fresh, opPc, budget>>
+  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cWorker, cPod, fresh, opPc, opUid, lastMarked, budget>>
 
 CacheWorker ==
   /\ ~fresh
   /\ cWorker' = worker /\ fresh' = TRUE
-  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cSpec, cPod, opPc, budget>>
+  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cSpec, cPod, opPc, opUid, lastMarked, budget>>
 
 CachePod(c) ==
   /\ cPod[c] # [label |-> label[c], ann |-> ann[c]]
   /\ cPod' = [cPod EXCEPT ![c] = [label |-> label[c], ann |-> ann[c]]]
-  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cSpec, cWorker, fresh, opPc, budget>>
+  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cSpec, cWorker, fresh, opPc, opUid, lastMarked, budget>>
 
 \* readReport takes the first pod labelled primary that has a report
 Reports ==
@@ -295,40 +301,62 @@ WritesWorker(instances) ==
 OpWants ==
   /\ opPc = "idle" /\ cSpec.desired = 2
   /\ \/ /\ ~cWorker.exists /\ ~worker.exists
-        /\ worker' = [exists |-> TRUE, instances |-> 1, ver |-> worker.ver + 1]
+        /\ worker' = [exists |-> TRUE, instances |-> 1, ver |-> worker.ver + 1, uid |-> worker.ver + 1, mark |-> FALSE]
         /\ fresh' = FALSE
-     \/ /\ cWorker.exists /\ cWorker.instances = 0
+     \/ /\ cWorker.exists /\ cWorker.instances = 0 /\ ~cWorker.mark
         /\ WritesWorker(1)
-  /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, opPc, budget>>
+  /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, opPc, opUid, lastMarked, budget>>
 
 \* retireWorker, up to scaling
 OpScales ==
-  /\ opPc = "idle" /\ cSpec.desired = 1 /\ cWorker.exists
+  /\ opPc = "idle" /\ cSpec.desired = 1 /\ cWorker.exists /\ ~cWorker.mark
   /\ \E r \in Reports :
        /\ r.gen = cSpec.gen
        /\ LET instances == IF ~r.reg THEN 0 ELSE IF r.placed THEN 1 ELSE cWorker.instances IN
           /\ instances # cWorker.instances
           /\ WritesWorker(instances)
-  /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, opPc, budget>>
+  /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, opPc, opUid, lastMarked, budget>>
 
-\* retireWorker, deleting the volumes
-OpDeletesVolumes ==
-  /\ opPc = "idle" /\ cSpec.desired = 1 /\ cWorker.exists /\ cWorker.instances = 0
+\* retireWorker, when the report says that the worker is gone
+MayDelete ==
+  /\ opPc = "idle" /\ cSpec.desired = 1 /\ cWorker.exists /\ cWorker.instances = 0 /\ ~cWorker.mark
   /\ \E r \in Reports :
        /\ r.gen = cSpec.gen
        /\ r.gone
        /\ (ProveStopped # "no") => (r.stopped = cWorker.ver)
+
+\* An annotation, so metadata.generation stays the same
+OpMarks ==
+  /\ Mark # "no" /\ MayDelete /\ fresh
+  /\ worker' = [worker EXCEPT !.mark = TRUE] /\ fresh' = FALSE
+  /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, opPc, opUid, lastMarked, budget>>
+
+\* deleteWorker, the volumes. They are found by the name of the worker. With "checked", nothing can
+\* happen between the check and the deletion: only the operator deletes a marked worker, and a new one
+\* cannot be created before that.
+OpDeletesVolumes ==
+  /\ IF Mark = "no" THEN MayDelete ELSE opPc = "idle" /\ cWorker.exists /\ cWorker.mark
+  /\ Mark = "checked" => worker.exists /\ worker.uid = cWorker.uid /\ worker.mark
   /\ pvc' = IF pvc = "ok" THEN "deleting" ELSE pvc
-  /\ opPc' = "deleting"
-  /\ UNCHANGED <<gen, desired, worker, sts, pod, citus, coord, cSpec, cWorker, cPod, fresh, budget>>
+  /\ opPc' = "deleting" /\ opUid' = cWorker.uid
+  /\ UNCHANGED <<gen, desired, worker, sts, pod, citus, coord, cSpec, cWorker, cPod, fresh, lastMarked, budget>>
 
 OpDeletesWorker ==
   /\ opPc = "deleting"
-  /\ opPc' = "idle"
-  /\ IF worker.exists
-     THEN worker' = [worker EXCEPT !.exists = FALSE, !.instances = 0, !.ver = @ + 1] /\ fresh' = FALSE
-     ELSE UNCHANGED <<worker, fresh>>
+  /\ opPc' = "idle" /\ opUid' = 0
+  /\ IF worker.exists /\ worker.uid = opUid
+     THEN /\ worker' = [worker EXCEPT !.exists = FALSE, !.instances = 0, !.ver = @ + 1, !.mark = FALSE]
+          /\ lastMarked' = worker /\ fresh' = FALSE
+     ELSE UNCHANGED <<worker, fresh, lastMarked>>
   /\ UNCHANGED <<gen, desired, sts, pod, pvc, citus, coord, cSpec, cWorker, cPod, budget>>
+
+\* The first list of a new informer can come from an API server that is behind
+OpRestarts ==
+  /\ rewinds < MaxRewind /\ rewinds' = rewinds + 1
+  /\ opPc' = "idle" /\ opUid' = 0
+  /\ \/ cWorker' = worker /\ fresh' = TRUE
+     \/ cWorker' = lastMarked /\ lastMarked.mark /\ fresh' = FALSE
+  /\ UNCHANGED <<gen, desired, k8s, citus, coord, cSpec, cPod, lastMarked, evictions, failovers>>
 
 ----------------------------------------------------------------------------
 Next ==
@@ -338,7 +366,7 @@ Next ==
   \/ \E c \in C : \/ LabelsPod(c) \/ CachePod(c)
                   \/ MgrReadsSpec(c) \/ MgrReadsWorker(c) \/ MgrReadsSts(c) \/ MgrListsPods(c) \/ MgrActs(c)
                   \/ MgrReadsNodes(c) \/ MgrPublishes(c) \/ MgrClears(c) \/ MgrRestarts(c)
-  \/ CacheSpec \/ CacheWorker \/ OpWants \/ OpScales \/ OpDeletesVolumes \/ OpDeletesWorker
+  \/ CacheSpec \/ CacheWorker \/ OpWants \/ OpScales \/ OpMarks \/ OpDeletesVolumes \/ OpDeletesWorker \/ OpRestarts
 
 Symmetry == Permutations(Shards)
 

@@ -5,14 +5,17 @@
 # interesting states at all. "deep" scenarios take longer and only run with: check.sh deep
 
 # --- Removing a worker and deleting its volumes
-drain-reaches-end        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NeverRemoved
-drain-worker-returns     | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NeverReturns
-drain-before-pr15        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="no" OneReporter=FALSE | NoDeleteWithShards
-drain-before-pr15-calm   | ShardDrain | breaks | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="no" OneReporter=FALSE | NoDeleteWithShards
-drain                    | ShardDrain | holds  | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
-drain-evicted            | ShardDrain | holds  | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
-drain-async-coordinator  | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=1 Async=TRUE ProveStopped="yes" OneReporter=FALSE | NoShardLost
-drain-changed-3-times    | ShardDrain | deep   | Shards={s1} MaxGen=4 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-reaches-end        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NeverRemoved
+drain-worker-returns     | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NeverReturns
+drain-before-pr15        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="no" Mark="no" MaxRewind=0 OneReporter=FALSE | NoDeleteWithShards
+drain-before-pr15-calm   | ShardDrain | breaks | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="no" Mark="no" MaxRewind=0 OneReporter=FALSE | NoDeleteWithShards
+drain                    | ShardDrain | holds  | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-evicted            | ShardDrain | holds  | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-async-coordinator  | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=1 Async=TRUE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost
+drain-old-state          | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="yes" MaxRewind=1 OneReporter=FALSE | NoDeleteWithShards
+drain-old-state-checked  | ShardDrain | holds  | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=1 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-pr18               | ShardDrain | holds  | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="yes" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-changed-3-times    | ShardDrain | deep   | Shards={s1} MaxGen=4 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
 
 # --- Moving shards while members fail over
 move-reaches-end         | MoveFailover | breaks | MaxWrites=2 MaxMoves=2 MaxFailovers=1 SyncCoordinator=TRUE SyncWorkers=TRUE | NeverMovesBack
@@ -22,10 +25,12 @@ move-default-worker      | MoveFailover | breaks | MaxWrites=3 MaxMoves=2 MaxFai
 default-without-moves    | MoveFailover | holds  | MaxWrites=3 MaxMoves=0 MaxFailovers=2 SyncCoordinator=FALSE SyncWorkers=FALSE | NoSettledWriteLost ShardExists
 
 # --- Rebalancing on request
-request-reaches-end      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=1 ClearRequest=FALSE | NeverCompletes
-request-outcome          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=FALSE | CompletedIsTrue
-request-runs-again       | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=FALSE | NothingAfterTheEnd
-request-cleared          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=TRUE | CompletedIsTrue NothingAfterTheEnd
+request-reaches-end      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=1 ClearRequest="never" | NeverCompletes
+request-outcome          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="never" | CompletedIsTrue
+request-runs-again       | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="never" | NothingAfterTheEnd
+request-cleared          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="first" | CompletedIsTrue NothingAfterTheEnd
+request-pr18             | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="after" | CompletedIsTrue NothingAfterClearing
+request-pr18-window      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="after" | NothingAfterTheEnd
 
 # --- Making a restore point of a sharded cluster
 point-reaches-end        | RestorePoint | breaks | StartShards=2 Txns={t1,t2} MaxScale=0 MaxFailover=0 MaxRestart=0 MaxAttempts=1 Async=FALSE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | NeverCompletes
