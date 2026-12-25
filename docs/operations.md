@@ -29,7 +29,7 @@ repack-orders   bgcluster   repack   Completed   1 table repacked   2m
 | `op` | What it does | Effect on applications |
 | --- | --- | --- |
 | `vacuum` | `VACUUM` with `ANALYZE`. Set `freeze`, `full` or `analyze: false` to change that | None, but `full` blocks each table while it is rewritten |
-| `repack` | Removes bloat with [pg_repack](https://reorg.github.io/pg_repack/) | Tables stay usable, except for a short lock at the start and end |
+| `repack` | Removes bloat with [pg_repack](https://reorg.github.io/pg_repack/), or with `REPACK (CONCURRENTLY)` since PostgreSQL 19 | Tables stay usable, except for a short lock at the start and end |
 | `restart` | Replaces the pods one at a time, replicas first | Connections to the pod that restarts are lost |
 | `benchmark` | Measures transactions per second with pgbench | The load competes with applications |
 | `rebalance` | Spreads shards evenly over the workers. Sharded clusters only | See the [README](../README.md#sharded-clusters) |
@@ -42,7 +42,8 @@ quotes: `tables: ['public."Orders"']`.
 
 Repack needs:
 
-- a primary key or a unique index on columns that are not null. Other tables are skipped and listed in the message, or fail
+- a primary key or a unique index on columns that are not null. Since PostgreSQL 19, that is a primary key or an index as
+  replica identity. Other tables are skipped and listed in the message, or fail
   the operation if you asked for them by name.
 - free space on the volume for a full copy of the largest table and its indexes.
 
@@ -60,6 +61,47 @@ A changed image, or any other change to the pods, is rolled out by the operator,
   instances keep running. Correct the `BGCluster`, and the pod that failed is replaced first.
 - The members of a sharded cluster take turns, the coordinator first.
 - Meanwhile the [status](./monitoring.md#status) of the `BGCluster` is `Updating`, and `status.message` says what the operator is doing or waiting for.
+
+Before any instance gets a new image, a Job checks that the image starts and which versions it has. If the PostgreSQL version
+goes back, or the image does not work, nothing is changed and `status.message` says why. If the image has a newer version
+of Citus, extensions are updated after the rollout.
+
+## Upgrade to a new major version
+
+Set an image with the new version, such as `ghcr.io/haptr3c/bestgres/postgres:19`:
+
+```
+$ kubectl patch bgcluster bgcluster --type merge -p '{"spec": {"image": {"tag": "ghcr.io/haptr3c/bestgres/postgres:19"}}}'
+$ kubectl get bgcluster bgcluster -o 'jsonpath={.status.upgrade}'
+{"phase":"Completed","fromVersion":"18.7","toVersion":"19.0","message":"upgraded PostgreSQL from 18.7 to 19.0. ..."}
+```
+
+The operator stops all instances, converts the database with `pg_upgrade --link`, and starts again. The database is unavailable
+in the meantime, usually for a minute or two. The time depends on the number of tables and not on their size, because table
+files are not copied. No image has to contain two versions: the old programs come from the old image.
+
+- **Before the point of no return,** any problem rolls back. The old version starts again, and `status.upgrade` says what is
+  wrong. Common reasons are prepared transactions, and extensions that the new image does not have. To try again, set the old
+  image and then the new one.
+- **After it,** the way back is a restore into a new cluster. Take a [backup](./backup.md) before you upgrade.
+- Replicas are copied again from the primary after it started, so there is no failover until that is done.
+- With backups configured, a new full backup is taken. Backups from before the upgrade stay in the same repository, and
+  restoring them needs the old image.
+- Extensions are updated, and statistics that `pg_upgrade` cannot transfer are collected, while the database is in use again.
+- Settings from `ALTER SYSTEM` are kept, unless the new version does not have them.
+- Upgrades from one major version straight to any later one work, if the image also has a version of Citus that can read the
+  metadata of the old one.
+- **In a sharded cluster,** set the same image for the coordinator and the workers. All members are converted at the same time,
+  and either all of them change or none. If one member cannot be converted, the others roll back as well. The operator first
+  closes the Services, ends the connections of clients and finishes distributed transactions. An upgrade waits for a shard
+  rebalance that is running, and a change of `shards` waits for the upgrade.
+  For up to two minutes afterwards, Citus refuses new distributed tables, as it does after a failover.
+- **With [extension images](./extensions.md),** change `spec.image` and `spec.extensions` in one step, with an extension image for the
+  new version for every entry. Otherwise nothing is changed, and `status.upgrade` names the entry. To go back after a failed
+  upgrade, set both back.
+- **A [standby](./disaster-recovery.md)** cannot follow its source to another major version. Create a new standby after you upgraded
+  the source. Keep the old one until then: it still has the database from just before the upgrade.
+- Images that run as root, like Spilo, are not upgraded this way. They keep running the version of the database.
 
 ## Volume size
 

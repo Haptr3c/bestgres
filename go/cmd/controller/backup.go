@@ -87,7 +87,7 @@ func (r *backupRunner) step(ctx context.Context) error {
 
 	if !r.stanzaReady {
 		// Does nothing if the stanza exists, and fails if it belongs to a different database.
-		if _, err := r.pgbackrest("stanza-create"); err != nil {
+		if err := r.prepareStanza(); err != nil {
 			return r.updateStatus(ctx, bgCluster, fmt.Sprintf("cannot prepare the backup repository: %v", err))
 		}
 		r.stanzaReady = true
@@ -103,6 +103,23 @@ func (r *backupRunner) step(ctx context.Context) error {
 		return r.updateStatus(ctx, bgCluster, "")
 	}
 	return nil
+}
+
+// prepareStanza prepares the repository for this database. After an upgrade to a new major version it
+// continues the repository of the old one, but never that of any other database.
+func (r *backupRunner) prepareStanza() error {
+	_, createErr := r.pgbackrest("stanza-create")
+	upgrade := r.current.Status.Upgrade
+	if createErr == nil || upgrade == nil || upgrade.FromSystemID == "" {
+		return createErr
+	}
+	info, err := r.info()
+	if err != nil || len(info.Databases) == 0 || info.Databases[len(info.Databases)-1].SystemID.String() != upgrade.FromSystemID {
+		return createErr
+	}
+	log.Printf("Preparing the backup repository for PostgreSQL %s", upgrade.ToVersion)
+	_, err = r.pgbackrest("stanza-upgrade")
+	return err
 }
 
 // runNextBackup runs the oldest unfinished backup, if there is one.
@@ -358,6 +375,10 @@ type stanzaInfo struct {
 	Name    string        `json:"name"`
 	Backup  []backupInfo  `json:"backup"`
 	Archive []archiveInfo `json:"archive"`
+	// One for each major version, the newest last
+	Databases []struct {
+		SystemID json.Number `json:"system-id"`
+	} `json:"db"`
 }
 
 // archiveInfo has the first and last WAL segment in the repository. A new entry is added when the

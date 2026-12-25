@@ -29,7 +29,7 @@ const postgresUID int64 = 999
 
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
-	image, err := databaseImage(bgCluster)
+	image, err := runningImage(bgCluster)
 	if err != nil {
 		return err
 	}
@@ -47,6 +47,12 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 		}
 		log.Error(err, "Failed to get StatefulSet")
 		return err
+	}
+
+	if foundSts.DeletionTimestamp != nil {
+		// reconcileVolumes replaces it, or somebody deleted it. An update would remove the finalizer with
+		// which Kubernetes first detaches the pods, and Kubernetes would then delete them instead.
+		return nil
 	}
 
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
@@ -104,7 +110,7 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster, image string) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
-	replicas := bgCluster.Spec.Instances
+	replicas := wantedInstances(bgCluster)
 	template := r.createPodTemplateSpec(bgCluster, image)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated

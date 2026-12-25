@@ -99,7 +99,7 @@ type BenchmarkSpec struct {
 	Target string `json:"target,omitempty"`
 }
 
-// RepackSpec configures pg_repack, which removes bloat while tables stay readable and writable
+// RepackSpec configures the rewrite of tables that removes bloat while tables stay readable and writable
 //
 // +kubebuilder:object:generate=true
 type RepackSpec struct {

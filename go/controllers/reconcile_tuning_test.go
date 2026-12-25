@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/dbjob"
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
@@ -161,5 +162,20 @@ func TestInstancesAreKeptApart(t *testing.T) {
 	if preferred := apart.PreferredDuringSchedulingIgnoredDuringExecution; len(preferred) != 1 ||
 		preferred[0].PodAffinityTerm.LabelSelector.MatchLabels[bgClusterPartOfLabel] != "shop" {
 		t.Errorf("members of a sharded cluster should prefer separate nodes: %+v", preferred)
+	}
+}
+
+func TestUpgradeJobsRunOnTheNodesOfTheCluster(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Spec.Scheduling = &bestgresv1.SchedulingSpec{
+		NodeSelector: map[string]string{"disk": "nvme"}, Tolerations: []corev1.Toleration{{Key: "database", Operator: corev1.TolerationOpExists}},
+	}
+	cluster.Status.Upgrade = &bestgresv1.UpgradeStatus{Image: "postgres:19"}
+	job, err := createUpgradeJob("commit", cluster, dbjob.OpUpgradeCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod := job.Spec.Template.Spec; pod.NodeSelector["disk"] != "nvme" || len(pod.Tolerations) != 1 {
+		t.Errorf("the pod cannot reach the volume: %v %v", pod.NodeSelector, pod.Tolerations)
 	}
 }
