@@ -36,6 +36,10 @@ const (
 	// daemonTimeout is how long a transaction of the Citus maintenance daemon may take. Normally that is
 	// a matter of milliseconds.
 	daemonTimeout = time.Minute
+	// switchoverTimeout is how long Patroni may keep a switchover open for a worker that is going away
+	switchoverTimeout = time.Minute
+	// lockTimeoutSQL limits how long an action waits for others, so that the next round can solve the problem
+	lockTimeoutSQL = "SET lock_timeout = '30s';\n"
 	// sqlTimeout is generous because planning a rebalance reads the size of every shard
 	sqlTimeout = 10 * time.Minute
 )
@@ -174,6 +178,10 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 	}
 
 	if err := m.endStuckDaemon(ctx); err != nil {
+		return err
+	}
+
+	if err := m.endStuckSwitchover(ctx, state); err != nil {
 		return err
 	}
 
@@ -397,7 +405,7 @@ func removeGroupSQL(nodes []citusNode, group int) string {
 
 func (m *citusManager) execute(ctx context.Context, action *citusAction, state citusState, now time.Time) {
 	log.Printf("Citus: %s", action.description)
-	output, err := queryPsql(ctx, m.database, action.sql)
+	output, err := queryPsql(ctx, m.database, lockTimeoutSQL+action.sql)
 	if err == nil && action.mustMove && strings.TrimSpace(output) == "0" {
 		err = errors.New("Citus found no worker that can take the shards")
 	}
@@ -597,6 +605,31 @@ func (m *citusManager) endStuckDaemon(ctx context.Context) error {
 	}
 	if ended := strings.TrimSpace(output); ended != "" && ended != "0" {
 		log.Printf("Citus: ended a maintenance daemon that was stuck for more than %s", daemonTimeout)
+	}
+	return nil
+}
+
+// stuckSwitchoverSQL finds the connection by its name, which ends with the database in newer versions
+var stuckSwitchoverSQL = fmt.Sprintf(`
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+WHERE application_name LIKE 'Patroni citus%%' AND datname = current_database()
+  AND state = 'idle in transaction' AND state_change < now() - interval '%d seconds'`, int(switchoverTimeout.Seconds()))
+
+// endStuckSwitchover ends a transaction in which Patroni waits for the next primary of a worker that
+// is going away. Patroni opens it when the last primary stops, to hold back queries, and it blocks
+// every other change to the nodes. Without other work Patroni never gives up on it. For a worker that
+// stays, waiting is right.
+func (m *citusManager) endStuckSwitchover(ctx context.Context, state citusState) error {
+	retired := func(node citusNode) bool { return topology.WorkerIndex(node.Group) >= state.desired }
+	if !slices.ContainsFunc(state.nodes, retired) {
+		return nil
+	}
+	output, err := queryPsql(ctx, m.database, stuckSwitchoverSQL)
+	if err != nil {
+		return fmt.Errorf("failed to check for a stuck switchover: %w", err)
+	}
+	if ended := strings.TrimSpace(output); ended != "" && ended != "0" {
+		log.Printf("Citus: ended a switchover of Patroni that was stuck for more than %s", switchoverTimeout)
 	}
 	return nil
 }

@@ -41,6 +41,7 @@ sql src "INSERT INTO t (name) VALUES ('three')"
 sql src "SELECT pg_switch_wal()" >/dev/null
 
 step "Failover: the new primary takes over archiving and backups"
+wait_for 60 yes in_sync src
 old="$(primary src)"
 kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary src)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }
@@ -96,9 +97,7 @@ step "The restored cluster has a replica, its own backups, and survives failover
 wait_for 240 Completed field bgbackup to-time-initial '{.status.phase}'
 wait_for 240 2 field bgcluster to-time '{.status.readyInstances}'
 wait_for 60 1 sql to-time "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'"
-# Only a replica that commits already wait for may take over
-in_sync() { field configmap to-time-sync '{.metadata.annotations.sync_standby}' | grep -q to-time && echo yes; }
-wait_for 60 yes in_sync
+wait_for 60 yes in_sync to-time
 old="$(primary to-time)"
 kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary to-time)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }

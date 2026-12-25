@@ -14,11 +14,13 @@ During a run:
 - pods die or stop being ready, Patroni fails over, and shard moves fail
 - a user adds and removes shards and instances, restarts, rebalances, and deletes clusters and creates them again
 
-Some rules are checked at every write of the operator. For example, it must not delete a volume that holds a shard, change a password, or restart an instance while another one is still down. Then the faults stop. The cluster has to become what the user asked for within 45 simulated minutes, with all shards, and the operator has to stop writing.
+Some rules are checked at every write of the operator. For example, it must not delete a volume that holds a shard, change a password, or restart an instance while another one is still down. Then the faults stop. The cluster has to become what the user asked for within 45 simulated minutes, with all shards, and the operator has to stop writing. An instance that becomes the primary must have every write that was confirmed since the cluster was first ready.
 
 | Test | What it does |
 | --- | --- |
 | `TestRecoveryFromRandomFaults` | Random faults and random user actions |
+| `TestRecoveryFromDeletingAndCreatingAgain` | Random faults while a cluster is deleted and created again and again |
+| `TestRecoveryFromChangingInstances` | Random faults while the number of instances changes again and again |
 | `TestRecoveryFromCrashAtEveryWrite` | One script, with a crash before or after each write that changes something |
 | `TestRecoveryFromStaleCacheAtEveryWrite` | The same script, with the cache of one kind a minute behind from each of those writes |
 | `TestSimulationIsRepeatable` | A seed gives the same run every time |

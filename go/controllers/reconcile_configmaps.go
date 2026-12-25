@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"strings"
 	"context"
 	"fmt"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,13 +38,27 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 		return err
 	}
 
-	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
-	// name would find the identity of the old one and refuse to start. But as long as there is a
-	// StatefulSet, it can start another instance, which would create a second, empty database without
-	// them. The garbage collector waits until both owners are gone.
-	sts := &appsv1.StatefulSet{}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); client.IgnoreNotFound(err) != nil {
+	// Patroni creates these. They say which database this is and which instances have all confirmed
+	// writes, so they must stay as long as there is a volume with data, also without a BGCluster. After
+	// that they must go away, or a new cluster of the same name would refuse to start. An instance that
+	// starts for the first time without them would create a second, empty database. That takes a
+	// StatefulSet that creates the pod or a Role that gives it access. The garbage collector waits
+	// until all of these owners are gone.
+	owners, err := r.volumesWithData(ctx, bgCluster)
+	if err != nil {
 		return err
+	}
+	getState := r.Get
+	if len(owners) > 0 {
+		getState = r.getCurrent // Patroni has created them by now
+	}
+	for _, owner := range []client.Object{&appsv1.StatefulSet{}, &rbacv1.Role{}} {
+		err := r.getCurrent(ctx, client.ObjectKeyFromObject(bgCluster), owner)
+		if err == nil {
+			owners = append(owners, owner)
+		} else if !errors.IsNotFound(err) {
+			return err
+		}
 	}
 	for _, cmName := range patroniConfigMapNames(bgCluster) {
 		if err := wait.ExponentialBackoff(wait.Backoff{
@@ -52,7 +68,7 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 			Steps:    5,
 		}, func() (bool, error) {
 			cm := &corev1.ConfigMap{}
-			err := r.Get(ctx, types.NamespacedName{Name: cmName, Namespace: bgCluster.Namespace}, cm)
+			err := getState(ctx, types.NamespacedName{Name: cmName, Namespace: bgCluster.Namespace}, cm)
 
 			if err != nil {
 				if errors.IsNotFound(err) {
@@ -64,8 +80,8 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 			}
 
 			before := cm.DeepCopy()
-			if sts.UID != "" {
-				if err := controllerutil.SetOwnerReference(sts, cm, r.Scheme); err != nil {
+			for _, owner := range owners {
+				if err := controllerutil.SetOwnerReference(owner, cm, r.Scheme); err != nil {
 					return false, err
 				}
 			}
@@ -107,10 +123,79 @@ func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
 	return names
 }
 
+// getCurrent asks the API server for an object that the cache does not show yet
+func (r *BGClusterReconciler) getCurrent(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	err := r.Get(ctx, key, object, opts...)
+	if errors.IsNotFound(err) {
+		err = r.uncached().Get(ctx, key, object, opts...)
+	}
+	return err
+}
+
+// volumesWithData returns the volumes of the instances that have a database
+func (r *BGClusterReconciler) volumesWithData(ctx context.Context, bgCluster *bestgresv1.BGCluster) ([]client.Object, error) {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+		return nil, err
+	}
+	volumes := []client.Object{}
+	for i := range pods.Items {
+		if pods.Items[i].Annotations[initializedAnnotation] != "true" {
+			continue
+		}
+		claim := &corev1.PersistentVolumeClaim{}
+		err := r.getCurrent(ctx, types.NamespacedName{Name: dataVolume + "-" + pods.Items[i].Name, Namespace: bgCluster.Namespace}, claim)
+		if err == nil {
+			volumes = append(volumes, claim)
+		} else if !errors.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	return volumes, nil
+}
+
+// predecessorHasData tells whether a volume with the database of a deleted BGCluster still exists. The
+// volumes with data are owners of the Patroni ConfigMaps.
+func (r *BGClusterReconciler) predecessorHasData(ctx context.Context, bgCluster *bestgresv1.BGCluster) (bool, error) {
+	state := &corev1.ConfigMap{}
+	name := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-config", Namespace: bgCluster.Namespace}
+	if err := r.uncached().Get(ctx, name, state); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	for _, owner := range state.OwnerReferences {
+		if owner.Kind != "PersistentVolumeClaim" {
+			continue
+		}
+		claim := &corev1.PersistentVolumeClaim{}
+		err := r.uncached().Get(ctx, types.NamespacedName{Name: owner.Name, Namespace: bgCluster.Namespace}, claim)
+		if client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+		if err == nil && claim.UID == owner.UID && claim.DeletionTimestamp == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkExists returns an error if the BGCluster was deleted and the cache does not show it yet. A new
+// StatefulSet or Role would let an instance start while the garbage collector deletes the rest.
+func (r *BGClusterReconciler) checkExists(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	current := &bestgresv1.BGCluster{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(bgCluster), current); err != nil {
+		return err
+	}
+	if current.UID != bgCluster.UID {
+		return fmt.Errorf("the BGCluster %s was deleted and created again", bgCluster.Name)
+	}
+	return nil
+}
+
 // cleanUpPredecessor removes what a deleted BGCluster of the same name left behind, before the
 // first pod starts. Patroni keeps running for a moment after its ConfigMaps are deleted and then
 // creates them again without an owner. A new Patroni that finds itself listed as the leader there,
-// but has no data, waits forever. It returns false while pods of the old BGCluster are stopping.
+// but has no data, waits forever. If a volume still has the data, it keeps them, because they keep an
+// instance without the last writes from becoming the primary. It returns false while pods of the old BGCluster are stopping.
 //
 // Without the ConfigMaps of a cluster that runs, its next instance would start a second, empty
 // database. So this asks the API server, because the cache may not show a new StatefulSet yet.
@@ -129,21 +214,32 @@ func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster 
 			return false, err
 		}
 	}
+	if err := r.checkExists(ctx, bgCluster); err != nil {
+		return false, err
+	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return false, err
 	}
 	for i := range pods.Items {
-		if pods.Items[i].DeletionTimestamp != nil {
+		// Without its StatefulSet, a pod that still has an owner is about to be deleted as well
+		if pods.Items[i].DeletionTimestamp != nil || metav1.GetControllerOf(&pods.Items[i]) != nil {
 			return false, nil
 		}
 	}
 	if len(pods.Items) > 0 {
-		// Only the StatefulSet was deleted. The new one takes over its pods, which still need the ConfigMaps.
+		// Only the StatefulSet was deleted, with --cascade=orphan. The new one takes over its pods, which still need the ConfigMaps.
 		return true, nil
 	}
 
+	hasData, err := r.predecessorHasData(ctx, bgCluster)
+	if err != nil {
+		return false, err
+	}
 	for _, name := range patroniConfigMapNames(bgCluster) {
+		if hasData && !strings.HasSuffix(name, "-failover") { // a request to switch over is outdated
+			continue
+		}
 		cm := &corev1.ConfigMap{}
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: bgCluster.Namespace}, cm); err != nil {
 			if errors.IsNotFound(err) {

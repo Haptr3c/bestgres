@@ -90,7 +90,12 @@ func rolloutStepOf(ctx context.Context, reader client.Reader, bgCluster *bestgre
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return rolloutStep{}, "", err
 	}
-	return nextRolloutStep(pods.Items, sts.Status.UpdateRevision, bgCluster.Name, int(*sts.Spec.Replicas)), sts.Status.UpdateRevision, nil
+	step := nextRolloutStep(pods.Items, sts.Status.UpdateRevision, bgCluster.Name, int(*sts.Spec.Replicas))
+	if wanted := wantedInstances(bgCluster); step.done && wanted != *sts.Spec.Replicas {
+		// Look again soon: what nextReplicas waits for can be a state of Patroni, which causes no event
+		step = rolloutStep{message: fmt.Sprintf("changing from %d to %d instances", *sts.Spec.Replicas, wanted)}
+	}
+	return step, sts.Status.UpdateRevision, nil
 }
 
 // nextRolloutStep replaces one pod at a time, replicas before the primary, and only while all other

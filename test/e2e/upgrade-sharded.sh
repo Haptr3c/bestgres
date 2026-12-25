@@ -109,6 +109,7 @@ app shard-coordinator "SELECT citus_move_shard_placement(shardid, nodename, node
 [[ "$(app shard-coordinator "SELECT count(*) FROM later")" == 1000 ]] || fail "moving a shard lost rows"
 
 step "A replica of a worker can take over"
+wait_for 60 yes in_sync shard-worker-0 shard-citus-1
 old="$(primary shard-worker-0)"
 kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary shard-worker-0)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }
