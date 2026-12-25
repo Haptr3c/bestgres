@@ -3,9 +3,9 @@ name: bestgres-operator
 description: Kubernetes operator for PostgreSQL and sharded Citus clusters, without cluster-wide permissions or root
 type: application
 # Merging a new version to main releases it, see docs/releasing.md. appVersion is the tag of the
-# operator image, and both must be the same.
-version: 0.1.0
-appVersion: 0.1.0
+# operator image, and both must be the same. 0.0.0 is not released.
+version: 0.0.0
+appVersion: 0.0.0
 home: https://github.com/Haptr3c/bestgres
 sources:
   - https://github.com/Haptr3c/bestgres

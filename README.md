@@ -25,6 +25,8 @@ Compared with [StackGres](https://stackgres.io), which also runs sharded Citus o
 
 ## Quickstart
 
+> Version 0.1.0 is not published yet, so the first command fails until it is. To try Bestgres today, see [Development](#development).
+
 You need [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer, and any Kubernetes cluster with a default storage class. To try it on your own machine, [kind](https://kind.sigs.k8s.io/) is enough: `kind create cluster`.
 
 Install the operator:

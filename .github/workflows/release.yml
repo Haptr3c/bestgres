@@ -33,6 +33,11 @@ jobs:
           set -euo pipefail
           version=$(helm show chart "$CHART_DIR" | sed -n 's/^version: //p')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version"; exit 1; }
+          if [ "$version" = 0.0.0 ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "0.0.0 is not released" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
           # Only "not found" means new. Any other error stops the run.
           status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
