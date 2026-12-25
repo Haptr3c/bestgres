@@ -160,8 +160,10 @@ func TestMajorUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	u.expect(bestgresv1.UpgradeStopping, 1, image18) // the primary stops last
+	u.remove(second)
 	u.expect(bestgresv1.UpgradeStopping, 0, image18)
-	u.remove(first, second)
+	u.remove(first)
 	u.expect(bestgresv1.UpgradeConverting, 0, image18)
 	u.finishJob(dbjob.OpUpgradeLink, batchv1.JobComplete, `{"message":"","systemID":"42"}`, "")
 	u.expect(bestgresv1.UpgradeSwitching, 0, image18)

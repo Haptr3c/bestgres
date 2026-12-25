@@ -74,6 +74,12 @@ An image with a new major version is refused: the pods keep the old one, and `st
 Until then, create a new `BGCluster` with the new image and move the data with `pg_dump` and `pg_restore`, or with logical
 replication.
 
+## Number of instances
+
+Change `spec.instances`. New instances copy the database from the primary. Fewer instances are removed one at a time, the
+highest number first. If that one is the primary, instance 0 takes over before, as soon as it has all writes. Volumes of removed
+instances stay, see `kubectl get pvc`.
+
 ## Volume size
 
 Raise `volumeSpec.persistentVolumeSize` to grow the volumes of a running cluster. The pods keep running, but some storage
