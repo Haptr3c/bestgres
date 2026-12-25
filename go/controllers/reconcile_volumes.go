@@ -57,21 +57,28 @@ func (r *BGClusterReconciler) reconcileVolumes(ctx context.Context, bgCluster *b
 		}
 	}
 
-	// New instances get their volume from the claim template, which cannot be changed. So replace the
-	// StatefulSet and leave its pods running. The new one takes them over.
+	return "", r.replaceStatefulSet(ctx, bgCluster, wanted)
+}
+
+// replaceStatefulSet deletes a StatefulSet if it differs in a field that cannot be changed, and
+// leaves its pods running. The new one takes them over. New instances get their volume from the claim
+// template, and version 0.1.0 started the pods one after the other.
+func (r *BGClusterReconciler) replaceStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster, volumeSize resource.Quantity) error {
 	sts := &appsv1.StatefulSet{}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); err != nil {
-		return "", client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(err)
 	}
+	outdated := sts.Spec.PodManagementPolicy != appsv1.ParallelPodManagement
 	for _, template := range sts.Spec.VolumeClaimTemplates {
 		size := template.Spec.Resources.Requests[corev1.ResourceStorage]
-		if template.Name == dataVolume && size.Cmp(wanted) < 0 && sts.DeletionTimestamp == nil {
-			logger.Info("Replacing the StatefulSet to change the size of new volumes")
-			return "", client.IgnoreNotFound(r.Delete(ctx, sts,
-				client.PropagationPolicy(metav1.DeletePropagationOrphan), client.Preconditions{UID: &sts.UID}))
-		}
+		outdated = outdated || template.Name == dataVolume && size.Cmp(volumeSize) < 0
 	}
-	return "", nil
+	if !outdated || sts.DeletionTimestamp != nil || !metav1.IsControlledBy(sts, bgCluster) {
+		return nil
+	}
+	ctrl.LoggerFrom(ctx).Info("Replacing the StatefulSet to change fields that are immutable")
+	return client.IgnoreNotFound(r.Delete(ctx, sts,
+		client.PropagationPolicy(metav1.DeletePropagationOrphan), client.Preconditions{UID: &sts.UID}))
 }
 
 // dataClaimName returns name if it is a data volume of the cluster, and something else if it is not

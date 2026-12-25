@@ -120,12 +120,13 @@ func (s *simulation) statefulSetStep(name string) bool {
 	}
 
 	replicas := int(*set.Spec.Replicas)
+	parallel := set.Spec.PodManagementPolicy == appsv1.ParallelPodManagement
 	for ordinal := 0; ordinal < replicas; ordinal++ {
 		pod := pods[ordinal]
 		if pod == nil {
 			return s.createPod(set, ordinal, revision)
 		}
-		if !podIsReady(pod) && set.Spec.PodManagementPolicy != appsv1.ParallelPodManagement {
+		if !podIsReady(pod) && !parallel {
 			return false
 		}
 	}
@@ -137,6 +138,9 @@ func (s *simulation) statefulSetStep(name string) bool {
 			continue
 		}
 		if pod.DeletionTimestamp != nil {
+			if parallel {
+				continue
+			}
 			return false
 		}
 		s.log("statefulset %s stops pod %s", set.Name, pod.Name)
@@ -423,7 +427,7 @@ func (s *simulation) podStep(name string) bool {
 	case volume.system == "" && system == "" && s.server.objects["Role"][pod.Labels[bgClusterNameLabel]] == nil:
 		return false // Patroni can't take the lock for the first start without access to the API
 	case volume.system == "" && system == "" && !strings.HasSuffix(name, "-0"):
-		return false // only the first instance may create a database, because the others start at the same time
+		return false // see dataDirectory
 	case volume.system == "" && system == "":
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)

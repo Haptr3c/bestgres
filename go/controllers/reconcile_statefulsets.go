@@ -131,8 +131,11 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 			MinReadySeconds: 10,
 			// See reconcileRollout
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
-			Replicas:    &replicas,
-			ServiceName: bgCluster.Name,
+			// Start all pods at once. When they were all stopped, only the last primary may be allowed to take
+			// the lead, and the pods before it do not become ready until it does.
+			PodManagementPolicy: appsv1.ParallelPodManagement,
+			Replicas:            &replicas,
+			ServiceName:         bgCluster.Name,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
@@ -375,5 +378,6 @@ func (r *BGClusterReconciler) updateStatefulSet(ctx context.Context, sts, foundS
 	sts.Spec.Selector = foundSts.Spec.Selector
 	// Also immutable, see reconcileVolumes
 	sts.Spec.VolumeClaimTemplates = foundSts.Spec.VolumeClaimTemplates
+	sts.Spec.PodManagementPolicy = foundSts.Spec.PodManagementPolicy
 	return r.Update(ctx, sts)
 }
