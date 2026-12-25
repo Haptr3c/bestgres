@@ -16,9 +16,6 @@ spec:
   instances: 2
   volumeSpec:
     persistentVolumeSize: "1Gi"
-    storageClass: "hostpath"
-  image:
-    tag: bestgres/postgres:18
   backup:
     repository:
       s3:
