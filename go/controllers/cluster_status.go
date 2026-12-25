@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
@@ -41,6 +42,8 @@ func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestg
 	if err := r.List(ctx, pods, selector...); err != nil {
 		return fmt.Errorf("listing the pods: %w", err)
 	}
+	// The order of a list from the cache is random, and would change the status for no reason
+	sort.Slice(pods.Items, func(i, j int) bool { return pods.Items[i].Name < pods.Items[j].Name })
 	state.pods = pods.Items
 	for i := range pods.Items {
 		if unschedulableReason(&pods.Items[i]) == "" {
