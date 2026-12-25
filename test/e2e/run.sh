@@ -95,6 +95,16 @@ step "Logging in needs the right password"
 if sql ha "" "SELECT 1" 2>/dev/null; then fail "login without a password worked"; fi
 if sql ha wrong "SELECT 1" 2>/dev/null; then fail "login with a wrong password worked"; fi
 
+step "PostgreSQL settings and memory apply to a running cluster, and managed settings are refused"
+if kubectl patch bgcluster ha --type merge -p '{"spec": {"postgresql": {"parameters": {"archive_command": "true"}}}}' 2>/dev/null; then
+  fail "a managed parameter was accepted"
+fi
+kubectl patch bgcluster ha --type merge -p '{"spec": {"resources": {"requests": {"memory": "256Mi"}}, "postgresql": {"parameters": {"max_connections": "600", "work_mem": "8MB"}}}}'
+settings() { sql "$1" "$HA_PASSWORD" "SELECT concat_ws(' ', current_setting('max_connections'), current_setting('work_mem'), current_setting('shared_buffers'))"; }
+wait_for 300 "600 8MB 64MB" settings ha
+wait_for 300 "600 8MB 64MB" settings ha-repl
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
+
 step "Restart replaces every pod and keeps the data"
 before="$(pod_uids ha)"
 kubectl apply -f - <<YAML
@@ -245,6 +255,9 @@ if kubectl logs sh-worker-0-0 -c sh-worker-0 | grep "Started command"; then fail
 wait_for 180 200000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM load"
 [[ "$(rows)" == 1000 ]] || fail "wrong row count after the forced delete"
 kubectl delete pod slow
+# Citus refuses this for up to about two minutes after a worker was away
+unsynced() { sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM pg_dist_node WHERE noderole = 'primary' AND NOT metadatasynced"; }
+wait_for 180 0 unsynced
 # With less to write, the next replica does not have to wait minutes for a checkpoint
 sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load"
 

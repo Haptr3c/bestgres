@@ -11,9 +11,11 @@ EXTENDS Naturals
 
 CONSTANTS
   MaxWal, MaxOutages, MaxFailovers,
-  \* Proposed fix. FALSE is what the code does.
-  CatchUpFirst   \* leave standby mode only once the bucket was read and neither pod misses
-                 \* anything that is in it
+  CatchUpFirst   \* leave standby mode only once the bucket was read and nothing that is in it is
+                 \* missing on
+                 \* "nobody": the first version of PR 11, which did not check
+                 \* "connected": the leader and the pods that are connected to it, as in PR 11
+                 \* "everybody": the leader and the other pod
 
 VARIABLES
   source,        \* "up", "stopped" (cleanly, the documented way to switch over) or "lost"
@@ -76,7 +78,9 @@ UserPromotes ==
   /\ UNCHANGED <<source, wal, bucket, bucketUp, outages, standbyMode, leader, failovers, replayed, tookOver, primary>>
 RunLeavesStandbyMode ==
   /\ asked /\ standbyMode
-  /\ CatchUpFirst => (bucketUp /\ \A p \in P : replayed[p] = bucket)
+  \* Any pod can be disconnected, so "connected" only says something about the leader
+  /\ CatchUpFirst # "nobody" => bucketUp /\ replayed[leader] = bucket
+  /\ CatchUpFirst = "everybody" => \A p \in P : replayed[p] = bucket
   /\ standbyMode' = FALSE
   /\ UNCHANGED <<source, wal, bucket, bucketUp, outages, asked, leader, failovers, replayed, tookOver, primary>>
 

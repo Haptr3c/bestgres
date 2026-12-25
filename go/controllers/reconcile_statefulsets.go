@@ -29,7 +29,7 @@ const postgresUID int64 = 999
 
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
-	image, err := databaseImage(bgCluster)
+	image, err := runningImage(bgCluster)
 	if err != nil {
 		return err
 	}
@@ -47,6 +47,12 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 		}
 		log.Error(err, "Failed to get StatefulSet")
 		return err
+	}
+
+	if foundSts.DeletionTimestamp != nil {
+		// reconcileVolumes replaces it, or somebody deleted it. An update would remove the finalizer with
+		// which Kubernetes first detaches the pods, and Kubernetes would then delete them instead.
+		return nil
 	}
 
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
@@ -104,7 +110,7 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster, image string) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
-	replicas := bgCluster.Spec.Instances
+	replicas := wantedInstances(bgCluster)
 	template := r.createPodTemplateSpec(bgCluster, image)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated
@@ -137,11 +143,16 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 }
 
 func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGCluster, image string) corev1.PodTemplateSpec {
+	labels := r.getLabelsAndAnnotations(bgCluster)
+	annotations := maps.Clone(labels)
+	if hash := parametersHash(bgCluster); hash != "" {
+		annotations[parametersHashAnnotation] = hash
+	}
 
-	return corev1.PodTemplateSpec{
+	template := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
-			Labels:      r.getLabelsAndAnnotations(bgCluster),
-			Annotations: r.getLabelsAndAnnotations(bgCluster),
+			Labels:      labels,
+			Annotations: annotations,
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            bgCluster.Name,
@@ -153,6 +164,8 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			Volumes:                       slices.Concat(createScratchVolumes(bgCluster), backupVolumes(bgCluster), extensionVolumes(bgCluster)),
 		},
 	}
+	addScheduling(&template.Spec, bgCluster)
+	return template
 }
 
 func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluster, image string) corev1.Container {
@@ -173,6 +186,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 			TimeoutSeconds:   3,
 			FailureThreshold: 3,
 		},
+		Resources:       podResources(bgCluster),
 		SecurityContext: createContainerSecurityContext(bgCluster),
 	}
 }
@@ -232,6 +246,8 @@ func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluste
 		// Ports:           []corev1.ContainerPort{{ContainerPort: 8008, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "controller", MountPath: "/app"}},
 		Env:             []corev1.EnvVar{{Name: "MODE", Value: "init"}},
+		// The same as for the main container, or the pod could not get the Guaranteed class
+		Resources:       podResources(bgCluster),
 		SecurityContext: securityContext,
 	}
 }

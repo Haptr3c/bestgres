@@ -1,4 +1,5 @@
-package controller
+// Package volumelock keeps two pods from using the same database files
+package volumelock
 
 import (
 	"errors"
@@ -12,8 +13,6 @@ import (
 )
 
 const (
-	// socketDirectory survives a restart of the container, because it is on a volume of the pod
-	socketDirectory = "/run/postgresql"
 	// lockRetryInterval is how often a waiting pod checks whether the volume is free
 	lockRetryInterval = 200 * time.Millisecond
 	// processEndDelay is how long the last processes of the previous container may take to end. The
@@ -25,13 +24,16 @@ const (
 // are not.
 var volumeLock *os.File
 
-// takeVolume waits until no other pod uses the volume. When a pod is deleted by force, Kubernetes
+// Take waits until no other pod uses the volume. When a pod is deleted by force, Kubernetes
 // starts its successor while the old one is still shutting down. Two servers on the same files
 // destroy the database, and Postgres does not notice, because its own check cannot see processes
 // and shared memory of another container.
 //
+// sockets is the directory of the Unix sockets, which survives a restart of the container if it is on
+// a volume of the pod.
+//
 // It must run in PID 1, so that the lock lasts as long as the container.
-func takeVolume(volume, sockets string) error {
+func Take(volume, sockets string) error {
 	file, err := os.OpenFile(filepath.Join(volume, ".bestgres.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err

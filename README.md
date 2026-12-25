@@ -7,8 +7,9 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
-- **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+- **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule.
 - **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
 
 Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
@@ -25,8 +26,6 @@ Compared with [StackGres](https://stackgres.io), which also runs sharded Citus o
 <sub>Default installations on 2026-12-25, both scanned with Trivy 0.77.0. The database images are `ghcr.io/haptr3c/bestgres/postgres` and `quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60`. Scan results change daily, so scan the versions you compare.</sub>
 
 ## Quickstart
-
-> Version 0.1.0 is not published yet, so the first command fails until it is. To try Bestgres today, see [Development](#development).
 
 You need [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer, and any Kubernetes cluster with a default storage class. To try it on your own machine, [kind](https://kind.sigs.k8s.io/) is enough: `kind create cluster`.
 
@@ -94,7 +93,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -117,6 +116,8 @@ spec:
 Shards move with logical replication, so reads and writes continue. This needs a primary key or replica identity on every distributed table. If one has neither, the status shows the error and nothing is moved. Add a key, or set `transferMode` to `block_writes`, which blocks writes to a shard while it moves.
 
 To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
+
+After a worker restarts or fails over, Citus refuses schema changes until it has synced that worker, which can take up to about two minutes. The error says that a node "is out of sync". Queries already work again, so just retry the schema change.
 
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 
@@ -192,12 +193,13 @@ make test
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
+- [ ] run the [scale test](./test/scale/README.md) on multi-terabyte data
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
 - [x] restore a sharded cluster to one consistent point
 - [x] add standby clusters in another region ([guide](./docs/disaster-recovery.md))
   - [ ] standbys of sharded clusters
-- [ ] add support for pgupgrades
+- [x] add support for pgupgrades ([guide](./docs/operations.md#upgrade-to-a-new-major-version))
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 

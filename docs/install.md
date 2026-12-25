@@ -37,7 +37,8 @@ helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-op
 
 An upgrade restarts the database pods one at a time, because each pod runs a part of the operator. Clusters
 without `spec.image.tag` also move to the database image of the new version. Set the tag to decide yourself
-when that happens. Clusters with a single instance are unavailable while their pod restarts.
+when that happens. A database image with a new major version of PostgreSQL is
+[not used](./operations.md#upgrade-to-a-new-major-version) for an existing cluster. Clusters with a single instance are unavailable while their pod restarts.
 
 ## Air-gapped clusters
 

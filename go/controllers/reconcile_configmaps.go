@@ -28,6 +28,9 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	if err := r.reconcileSpiloConfigMap(ctx, bgCluster); err != nil {
 		return err
 	}
+	if err := r.reconcileSharedParameters(ctx, bgCluster); err != nil {
+		return err
+	}
 
 	if err := r.reconcileReplicationMode(ctx, bgCluster); err != nil {
 		return err
@@ -222,6 +225,13 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	})
 }
 
+// spiloRoleChange is the script that Spilo runs on every change of the role, with one more setting.
+// After each start of a primary, the script analyzes all tables, and Citus repeats that on the other
+// members. The new pod still knows them, and itself, by their old addresses then, so this hangs for
+// minutes and blocks every move of a shard. The members analyze their own tables anyway. Only this part
+// of the script uses the setting.
+const spiloRoleChange = `env "PGOPTIONS=-c citus.enable_ddl_propagation=off" /scripts/on_role_change.sh zalandos true`
+
 func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster) (string, error) {
 	bootstrap := map[string]interface{}{
 		"initdb": []map[string]string{
@@ -241,22 +251,18 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		// Citus moves shards with logical replication
 		bootstrap["dcs"] = map[string]interface{}{
 			"postgresql": map[string]interface{}{
-				"parameters": map[string]string{"wal_level": "logical"},
+				"parameters": map[string]interface{}{"wal_level": "logical"},
 			},
 		}
 	}
 
 	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
+	addParameters(baseConfig, bgCluster)
+	if _, sharded := citusGroup(bgCluster); sharded && bgCluster.Spec.Image.RunAsRoot {
+		section(section(baseConfig, "postgresql"), "callbacks")["on_role_change"] = spiloRoleChange
+	}
 
-	// TODO enable user-supplied configuration options
-	// // Merge user-supplied configuration
-	// if bgCluster.Spec.PostgresConf != nil {
-	// 	for key, value := range bgCluster.Spec.PostgresConf {
-	// 		baseConfig[key] = value
-	// 	}
-	// }
-	
 	//Convert the final configuration to a YAML string
 	configBytes, err := yaml.Marshal(baseConfig)
 	if err != nil {

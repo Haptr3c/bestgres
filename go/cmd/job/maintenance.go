@@ -106,12 +106,17 @@ func localTables(ctx context.Context, db database, spec dbjob.Spec, name string)
 }
 
 // repackCandidatesSQL lists the tables on this member, the largest last, and whether they have the
-// kind of index that pg_repack needs. excluded is a condition for tables to leave out.
-func repackCandidatesSQL(excluded string) string {
-	return fmt.Sprintf(`
-SELECT EXISTS (SELECT 1 FROM pg_index i WHERE indrelid = c.oid AND indisunique AND indisvalid AND indpred IS NULL
+// kind of index that repacking needs. excluded is a condition for tables to leave out.
+func repackCandidatesSQL(excluded string, builtin bool) string {
+	usable := `EXISTS (SELECT 1 FROM pg_index i WHERE indrelid = c.oid AND indisunique AND indisvalid AND indpred IS NULL
                   AND indexprs IS NULL AND NOT EXISTS (
-                      SELECT 1 FROM pg_attribute a WHERE attrelid = c.oid AND attnum = ANY (indkey::int2[]) AND NOT attnotnull)),
+                      SELECT 1 FROM pg_attribute a WHERE attrelid = c.oid AND attnum = ANY (indkey::int2[]) AND NOT attnotnull))`
+	if builtin {
+		usable = `relpersistence = 'p' AND EXISTS (SELECT 1 FROM pg_index i WHERE indrelid = c.oid AND indisvalid AND indimmediate
+                  AND (relreplident = 'd' AND indisprimary OR relreplident = 'i' AND indisreplident))`
+	}
+	return fmt.Sprintf(`
+SELECT `+usable+`,
        format('%%I.%%I', nspname, relname)
   FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
  WHERE relkind = 'r' AND relpersistence <> 't' AND nspname <> 'information_schema' AND nspname !~ '^pg_'
@@ -129,9 +134,19 @@ func repack(ctx context.Context, db database, spec dbjob.Spec) (*dbjob.Result, e
 	if err != nil {
 		return nil, err
 	}
+	// Since version 19, PostgreSQL does without the extension what pg_repack does
+	version, err := db.query(ctx, "SELECT current_setting('server_version_num')::int >= 190000")
+	if err != nil {
+		return nil, err
+	}
+	builtin := version == "t"
+	needs, repackDatabase := "a primary key or a unique index on columns that are not null", repackWithExtension
+	if builtin {
+		needs, repackDatabase = "a primary key or an index as replica identity", repackWithCommand
+	}
 	done, skipped := 0, []string{}
 	for _, name := range databases {
-		tables, unsuitable, err := repackTables(ctx, db.in(name), spec, options.Tables)
+		tables, unsuitable, err := repackTables(ctx, db.in(name), spec, options.Tables, builtin, needs)
 		if err != nil {
 			return nil, err
 		}
@@ -147,20 +162,20 @@ func repack(ctx context.Context, db database, spec dbjob.Spec) (*dbjob.Result, e
 	}
 	message := plural(done, "table") + " repacked"
 	if len(skipped) > 0 {
-		message += fmt.Sprintf(", %d skipped without a primary key or unique index on columns that are not null: %s",
-			len(skipped), strings.Join(skipped, ", "))
+		message += fmt.Sprintf(", %d skipped without %s: %s",
+			len(skipped), needs, strings.Join(skipped, ", "))
 	}
 	return &dbjob.Result{Message: message}, nil
 }
 
 // repackTables returns the tables that can be repacked, and the ones that lack the index for it
-func repackTables(ctx context.Context, db database, spec dbjob.Spec, given []string) (tables, unsuitable []string, err error) {
+func repackTables(ctx context.Context, db database, spec dbjob.Spec, given []string, builtin bool, needs string) (tables, unsuitable []string, err error) {
 	excluded := "false"
 	if spec.Sharded && db.name == spec.DefaultDatabase {
 		// These are empty, the data is in the shards
 		excluded = "c.oid IN (SELECT logicalrelid FROM pg_dist_partition)"
 	}
-	rows, err := db.with(showShards).lines(ctx, repackCandidatesSQL(excluded))
+	rows, err := db.with(showShards).lines(ctx, repackCandidatesSQL(excluded, builtin))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -188,7 +203,7 @@ func repackTables(ctx context.Context, db database, spec dbjob.Spec, given []str
 			if usable, known := suitable[table]; !known {
 				return nil, nil, permanent("%s cannot be repacked, because it is not an ordinary table", table)
 			} else if !usable {
-				return nil, nil, permanent("%s needs a primary key or a unique index on columns that are not null", table)
+				return nil, nil, permanent("%s needs %s", table, needs)
 			}
 			tables = append(tables, table)
 		}
@@ -196,7 +211,21 @@ func repackTables(ctx context.Context, db database, spec dbjob.Spec, given []str
 	return tables, nil, nil
 }
 
-func repackDatabase(ctx context.Context, db database, tables []string) (int, error) {
+func repackWithCommand(ctx context.Context, db database, tables []string) (int, error) {
+	// Give up on a table that is locked for long
+	db = db.with("citus.enable_ddl_propagation=off", showShards, "lock_timeout=5min")
+	for done, table := range tables {
+		log.Printf("Repacking %s, %d of %d", table, done+1, len(tables))
+		start := time.Now()
+		if _, err := db.query(ctx, "REPACK (CONCURRENTLY, ANALYZE) "+table); err != nil {
+			return done, fmt.Errorf("%s: %w", table, err)
+		}
+		log.Printf("Repacked %s in %s", table, time.Since(start).Round(time.Second))
+	}
+	return len(tables), nil
+}
+
+func repackWithExtension(ctx context.Context, db database, tables []string) (int, error) {
 	db = db.with("citus.enable_ddl_propagation=off", showShards)
 	// Dropping the extension also removes what an interrupted run left on the tables
 	const drop = "DROP EXTENSION IF EXISTS pg_repack CASCADE"

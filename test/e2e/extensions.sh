@@ -2,10 +2,11 @@
 # End-to-end test of extension images against the cluster of the current kubectl context, which
 # has to be Kubernetes 1.35 or later. Needs the operator to be installed, and these images to be
 # available to the nodes: POSTGRES_IMAGE, PGVECTOR_IMAGE, PGVECTOR_NEXT_IMAGE (see
-# Dockerfile.pgvector-next) and POSTGIS_IMAGE.
+# Dockerfile.pgvector-next), POSTGIS_IMAGE, and for a later major version UPGRADE_IMAGE and
+# PGVECTOR_UPGRADE_IMAGE, which has the same version of pgvector as PGVECTOR_NEXT_IMAGE.
 set -euo pipefail
 source "$(dirname "$0")/backup-lib.sh"
-: "${PGVECTOR_IMAGE:?}" "${PGVECTOR_NEXT_IMAGE:?}" "${POSTGIS_IMAGE:?}"
+: "${UPGRADE_IMAGE:?}" "${PGVECTOR_UPGRADE_IMAGE:?}" "${PGVECTOR_IMAGE:?}" "${PGVECTOR_NEXT_IMAGE:?}" "${POSTGIS_IMAGE:?}"
 
 extension_status() { field bgcluster "$1" '{range .status.extensions[*]}{.name}={.ready} {end}'; }
 extension_message() { field bgcluster "$1" '{.status.extensions[*].message}'; }
@@ -66,6 +67,25 @@ wait_for 420 "$old-next" version ext vector
 wait_for 60 "pgvector=true postgis=true " extension_status ext
 [[ "$(sql ext "SHOW shared_preload_libraries")" == vector ]] || fail "the library is not preloaded"
 [[ "$(nearest ext)" == 3 ]] || fail "the data of pgvector is gone"
+
+step "A new major version of PostgreSQL needs its own extension images"
+kubectl patch bgcluster ext --type json -p "[{\"op\": \"replace\", \"path\": \"/spec/image/tag\", \"value\": \"$UPGRADE_IMAGE\"},
+  {\"op\": \"remove\", \"path\": \"/spec/extensions/1\"}]"
+wait_for 180 Failed field bgcluster ext '{.status.upgrade.phase}'
+[[ "$(field bgcluster ext '{.status.upgrade.message}')" == *postgis* ]] || fail "the message does not name the extension"
+[[ "$(nearest ext)" == 3 ]] || fail "the database is not available"
+kubectl patch bgcluster ext --type json -p "[{\"op\": \"replace\", \"path\": \"/spec/image/tag\", \"value\": \"$POSTGRES_IMAGE\"}]"
+sql ext "DROP EXTENSION postgis_topology, postgis"
+kubectl exec "$(primary ext)" -- psql -U postgres -d gis -v ON_ERROR_STOP=1 -c "DROP EXTENSION postgis_topology, postgis"
+wait_for 420 "pgvector=true " extension_status ext
+wait_for 300 "2 " field bgcluster ext '{.status.readyInstances} {.status.message}'
+kubectl patch bgcluster ext --type json -p "[{\"op\": \"replace\", \"path\": \"/spec/image/tag\", \"value\": \"$UPGRADE_IMAGE\"},
+  {\"op\": \"replace\", \"path\": \"/spec/extensions/0/image\", \"value\": \"$PGVECTOR_UPGRADE_IMAGE\"}]"
+wait_for 600 Completed field bgcluster ext '{.status.upgrade.phase}'
+[[ "$(sql ext "SHOW server_version_num")" == 19* ]] || fail "wrong version"
+[[ "$(nearest ext)" == 3 ]] || fail "the data of pgvector is gone"
+wait_for 300 "pgvector=true " extension_status ext
+[[ "$(sql ext "SHOW shared_preload_libraries")" == vector ]] || fail "the library is not preloaded"
 kubectl delete bgcluster ext --wait=false
 
 step "All members of a sharded cluster get the extension"
