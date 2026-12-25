@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"log"
 	"os"
 	"time"
@@ -51,6 +52,13 @@ func RunController() {
 		}
 		log.Println("The database is still not ready")
 		primary, err = waitForDatabase(5 * time.Minute)
+	}
+
+	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
+		for err := liftCitusFence(context.Background(), queryPsql); err != nil; err = liftCitusFence(context.Background(), queryPsql) {
+			log.Printf("Failed to connect the restored member to the others: %v", err)
+			time.Sleep(5 * time.Second)
+		}
 	}
 
 	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
