@@ -52,6 +52,10 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
+## Testing
+
+`make test` runs the unit tests and a part of the [recovery tests](./docs/recovery-tests.md). Those run the operator against a simulated cluster where it crashes, reads old data and loses requests at random, and check that no data is lost and that everything recovers. `test/e2e` has the tests for a real cluster.
+
 ## Principles
 
 - Minimal dependencies for security and simplicity

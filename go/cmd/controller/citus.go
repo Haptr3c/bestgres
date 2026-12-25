@@ -595,8 +595,11 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 	return nil
 }
 
-// queryPsql runs SQL and returns the unaligned output
-func queryPsql(ctx context.Context, database, sql string) (string, error) {
+// queryPsql is a variable so that tests can answer in place of a database
+var queryPsql = runPsql
+
+// runPsql runs SQL and returns the unaligned output
+func runPsql(ctx context.Context, database, sql string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sqlTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
