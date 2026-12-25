@@ -1,0 +1,9 @@
+apiVersion: bestgres.io/v1
+kind: BGDbOps
+metadata:
+  name: bgdbops-repack
+spec:
+  bgCluster: bgcluster
+  op: repack                  # Remove bloat while tables stay usable. Also: vacuum, benchmark, restart
+  repack:
+    tables: [public.orders]   # Optional: without it, every table that has a primary key
