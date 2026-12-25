@@ -321,6 +321,11 @@ func (r *BGClusterReconciler) prepareUpgrade(ctx context.Context, bgCluster *bes
 	case primary == "":
 		return "waiting for a primary", nil
 	}
+	if behind, err := r.memberNotInSync(ctx, bgCluster, primary); err != nil {
+		return "", err
+	} else if behind != "" {
+		return "waiting for " + behind + " to be in sync", nil
+	}
 	return "switching over to " + first, r.requestSwitchover(ctx, bgCluster, primary, first)
 }
 

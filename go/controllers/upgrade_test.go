@@ -139,6 +139,7 @@ func TestMajorUpgrade(t *testing.T) {
 		}
 	}
 	first, second := u.addPod("db-0", "replica", image18), u.addPod("db-1", primaryRole, image18)
+	setPatroniState(t, u.Client, "db-sync", map[string]string{"leader": "db-1", "sync_standby": "db-0", "quorum": "0"})
 
 	u.expect(bestgresv1.UpgradeChecking, 2, image18)
 	u.finishJob(dbjob.OpVersion, batchv1.JobComplete, version19, version18)
