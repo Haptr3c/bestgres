@@ -14,6 +14,17 @@ images/postgres/scan.sh bestgres/postgres:18 scan  # SBOM, Trivy and Grype
 - **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus, pgBackRest and pg_repack, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
 - **Rebuilt every week.** CI scans on each change and every Monday, and fails if any finding, whatever its severity, already has a fix. Findings without a fix are reported in the job summary and do not fail the build.
 
+## Published image
+
+Every change on `main` and every Monday run publishes the scanned image for amd64 and arm64 to `ghcr.io/haptr3c/bestgres/postgres`. Nothing is published if the scan fails.
+
+| Tag | |
+|---|---|
+| `18` | Latest build, moves with every publish |
+| `18.7-<date>.<run>.<attempt>` | One build, never reused. Use this or a digest in production |
+
+The SBOM and the scan reports are attached to the workflow run.
+
 ## Contract with the operator
 
 | | |
