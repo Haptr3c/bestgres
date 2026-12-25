@@ -164,6 +164,35 @@ wait_for 600 "Ready sh-worker-0" sharded_state
 [[ "$(sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM pg_dist_node WHERE groupid > 0")" == 1 ]] || fail "a removed worker is still registered"
 wait_for 60 "" kubectl get bgclusters,pods,pvc -l 'bgcluster.bestgres.io/name in (sh-worker-1, sh-worker-2, sh-worker-3)' -o name
 
+step "After a forced delete, the new pod waits until nobody else uses the volume"
+# This pod takes the lock as soon as the worker lets go of it, like an old pod that ends slowly
+kubectl apply -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: slow}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: slow
+    image: $CLIENT_IMAGE
+    command: [flock, /volume/.bestgres.lock, sleep, "20"]
+    volumeMounts: [{name: volume, mountPath: /volume}]
+  volumes: [{name: volume, persistentVolumeClaim: {claimName: pgdata-sh-worker-0-0}}]
+YAML
+kubectl wait --for=condition=Ready pod/slow --timeout=60s
+sql sh-coordinator "$SH_PASSWORD" "CREATE TABLE load AS SELECT i AS id, repeat('x', 400) AS v FROM generate_series(1, 200000) i"
+sql sh-coordinator "$SH_PASSWORD" "SELECT create_distributed_table('load', 'id')" >/dev/null
+kubectl delete pod sh-worker-0-0 --grace-period=0 --force
+waits() { kubectl logs sh-worker-0-0 -c sh-worker-0 | grep -c "Another pod still uses the volume"; }
+wait_for 60 1 waits
+[[ "$(field pod slow '{.status.phase}')" == Running ]] || fail "the volume was already free"
+if kubectl logs sh-worker-0-0 -c sh-worker-0 | grep "Started command"; then fail "the new pod did not wait"; fi
+wait_for 180 200000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM load"
+[[ "$(rows)" == 1000 ]] || fail "wrong row count after the forced delete"
+kubectl delete pod slow
+# With less to write, the next replica does not have to wait minutes for a checkpoint
+sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load"
+
 step "A worker with a replica survives losing its primary"
 kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"workers": {"instances": 2}}}'
 wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'

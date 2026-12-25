@@ -26,6 +26,10 @@ func init() {
 // RunController is the main entry point for the controller
 func RunController() {
 	if os.Getpid() == 1 {
+		if err := takeVolume(volumePath); err != nil {
+			log.Printf("Error taking the volume: %v", err)
+			os.Exit(1)
+		}
 		superviseSelf()
 	}
 
