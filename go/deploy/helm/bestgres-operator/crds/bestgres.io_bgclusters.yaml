@@ -260,8 +260,8 @@ spec:
                   tag:
                     description: |-
                       Full image reference, including the registry. Without it the cluster follows the default image
-                      of the operator, so an operator upgrade can also update the database image. An image with another major version of
-                      PostgreSQL is refused.
+                      of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+                      upgrades the database, but only if it is set here.
                     type: string
                   workingDir:
                     default: /home/postgres
@@ -905,6 +905,15 @@ spec:
                   image:
                     description: The image to change to
                     type: string
+                  lastPosition:
+                    description: Position in the write-ahead log that the primary
+                      last recorded, in bytes. The volume has to reach it.
+                    type: string
+                  leaderTerm:
+                    description: |-
+                      Identifies the time in which the first instance has been the primary. If another instance becomes the
+                      primary before all have stopped, the upgrade ends, because only the first volume is converted.
+                    type: string
                   majorVersion:
                     description: The major version to upgrade to. Not set if it stays
                       the same
@@ -916,8 +925,8 @@ spec:
                   phase:
                     description: |-
                       Checking, Preparing, Stopping, Converting, RollingBack, Switching, Starting, Finishing, Completed or
-                      Failed. The members of a sharded cluster also wait for each other in Checked, Quiescing, Converted
-                      and Started.
+                      Failed. The members of a sharded cluster also wait for each other in Checked, Prepared, Quiescing,
+                      Converted and Started.
                     type: string
                   runningExtensions:
                     items:

@@ -99,3 +99,12 @@ could not load library "$libdir/postgis-3": ERROR
 		t.Errorf("message = %q", message)
 	}
 }
+
+func TestVolumeMustReachTheLastPosition(t *testing.T) {
+	control := map[string]string{"Latest checkpoint location": "1/A0000028"}
+	for position, want := range map[string]bool{"6979321896": true, "6979321895": true, "6979321897": false, "": false, "x": false} {
+		if err := reaches(control, position); (err == nil) != want {
+			t.Errorf("position %q: %v", position, err)
+		}
+	}
+}

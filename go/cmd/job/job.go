@@ -76,7 +76,7 @@ func run(ctx context.Context) (*dbjob.Result, error) {
 	case dbjob.OpCopyServer:
 		return copyServer(os.Getenv(dbjob.DataDirVariable))
 	case dbjob.OpUpgradeLink, dbjob.OpUpgradeCommit, dbjob.OpUpgradeRollback:
-		return runUpgrade(ctx, spec.Op)
+		return runUpgrade(ctx, spec.Op, spec.LastPosition)
 	}
 	db := database{host: os.Getenv(dbjob.HostVariable), name: "postgres"}
 	if err := db.wait(ctx); err != nil {
