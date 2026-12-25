@@ -126,6 +126,23 @@ spec: {bgCluster: ha, op: $op}
 YAML
   wait_for 300 Completed field bgdbops $op-ha '{.status.status}'
 done
+
+step "A cluster that is created again on its old volumes gets the passwords of the new Secret"
+# again <kind> <name> <secret>: deletes the resource and creates it with the same spec
+again() {
+  local spec before
+  spec="$(field "$1" "$2" '{.spec}')"
+  before="$(password "$3")"
+  kubectl delete "$1" "$2"
+  kubectl apply -f - <<<"{\"apiVersion\": \"bestgres.io/v1\", \"kind\": \"$(kubectl get crd "$1s.bestgres.io" -o 'jsonpath={.spec.names.kind}')\", \"metadata\": {\"name\": \"$2\"}, \"spec\": $spec}"
+  changed() { local now; now="$(password "$2")"; [[ -n "$now" && "$now" != "$1" ]] && echo yes; }
+  wait_for 300 yes changed "$before" "$3"
+}
+again bgcluster ha ha
+HA_PASSWORD="$(password ha)"
+wait_for 420 21 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 21 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
 kubectl delete bgcluster ha --wait=false
 
 step "Create a sharded cluster"
@@ -255,5 +272,13 @@ kubectl delete pod -l bgcluster.bestgres.io/name=sh-worker-0,role=master --wait=
 sleep 5
 wait_for 180 ok sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d VALUES (1001) RETURNING 'ok'"
 [[ "$(rows)" == 1001 ]] || fail "wrong row count after the failover"
+
+step "A sharded cluster that is created again on its old volumes gets the passwords of the new Secret"
+again bgshardedcluster sh sh-credentials
+wait_for 600 Ready field bgshardedcluster sh '{.status.status}'
+SH_PASSWORD="$(password sh-credentials)"
+wait_for 180 1001 rows
+wait_for 180 ok sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d VALUES (1002) RETURNING 'ok'"
+wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'
 
 echo; echo "All end-to-end checks passed"

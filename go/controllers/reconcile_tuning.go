@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"reflect"
 	"slices"
 	"strconv"
 
@@ -16,17 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // parametersHashAnnotation on the pod template restarts the pods when a PostgreSQL parameter changes
 const parametersHashAnnotation = "bgcluster.bestgres.io/parameters-hash"
-
-// patroniConfigKey is the annotation of Patroni's -config ConfigMap that holds the settings
-// all instances share, as JSON
-const patroniConfigKey = "config"
 
 // sharedParameters must be the same on all instances of a cluster. Patroni ignores them in the
 // configuration of a single instance and only reads them from its shared configuration.
@@ -89,43 +80,19 @@ func addParameters(config map[string]interface{}, bgCluster *bestgresv1.BGCluste
 
 // reconcileSharedParameters applies changes of sharedParameters to a cluster that already runs.
 func (r *BGClusterReconciler) reconcileSharedParameters(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
-	cm := &corev1.ConfigMap{}
-	name := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-config", Namespace: bgCluster.Namespace}
-	if err := r.Get(ctx, name, cm); err != nil {
-		// Patroni creates it together with the database
-		return client.IgnoreNotFound(err)
-	}
-	if cm.Annotations[patroniConfigKey] == "" {
-		return nil
-	}
-	config := map[string]interface{}{}
-	if err := json.Unmarshal([]byte(cm.Annotations[patroniConfigKey]), &config); err != nil {
-		return fmt.Errorf("cannot read the Patroni configuration in ConfigMap %s: %w", name.Name, err)
-	}
-
-	current := section(section(config, "postgresql"), "parameters")
-	before := maps.Clone(current)
-	wanted := postgresParameters(bgCluster)
-	for _, parameter := range sharedParameters {
-		if value, ok := wanted[parameter]; !ok {
-			delete(current, parameter)
-		} else if fmt.Sprint(current[parameter]) != fmt.Sprint(value) {
-			current[parameter] = value
+	return r.changePatroniConfig(ctx, bgCluster, func(config map[string]interface{}) {
+		wanted := postgresParameters(bgCluster)
+		current := section(section(config, "postgresql"), "parameters")
+		for _, parameter := range sharedParameters {
+			if value, ok := wanted[parameter]; ok {
+				if fmt.Sprint(current[parameter]) != fmt.Sprint(value) {
+					current[parameter] = value
+				}
+			} else {
+				delete(current, parameter)
+			}
 		}
-	}
-	if reflect.DeepEqual(before, current) {
-		return nil
-	}
-
-	changed, err := json.Marshal(config)
-	if err != nil {
-		return err
-	}
-	ctrl.LoggerFrom(ctx).Info("Changing parameters that all instances share", "ConfigMap", name.Name)
-	// The resource version makes this fail, and be tried again, if Patroni changed it meanwhile
-	patch := client.MergeFromWithOptions(cm.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	cm.Annotations[patroniConfigKey] = string(changed)
-	return r.Patch(ctx, cm, patch)
+	})
 }
 
 // parametersHash changes whenever a parameter does. It is empty if there are none.

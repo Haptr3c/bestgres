@@ -300,9 +300,22 @@ spec:
                             'external_pid_file', 'hba_file', 'hot_standby', 'ident_file',
                             'listen_addresses', 'password_encryption', 'port', 'primary_conninfo',
                             'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file',
-                            'ssl_cert_file', 'ssl_key_file', 'unix_socket_directories',
-                            'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))
+                            'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names',
+                            'unix_socket_directories', 'wal_level', 'wal_log_hints'])
+                            && !name.startsWith('recovery_target'))
                     type: object
+                  replicationMode:
+                    default: synchronous
+                    description: |-
+                      When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+                      failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+                      that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+                      asynchronous never waits, and a failover can lose the latest confirmed writes.
+                    enum:
+                    - asynchronous
+                    - synchronous
+                    - strict
+                    type: string
                   resources:
                     description: |-
                       CPU and memory of every database pod. Without memory settings here, PostgreSQL keeps its
@@ -623,7 +636,8 @@ spec:
                     description: VolumeSpec defines the volume configuration
                     properties:
                       persistentVolumeSize:
-                        description: The size of the persistent volume
+                        description: The size of the persistent volume. It can be
+                          raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
                         description: The storage class to use for the persistent volume.
@@ -637,6 +651,9 @@ spec:
                 - volumeSpec
                 type: object
                 x-kubernetes-validations:
+                - message: the strict replication mode needs at least 2 instances
+                  rule: '!has(self.replicationMode) || self.replicationMode != ''strict''
+                    || self.instances != 1'
                 - message: set restore or standby, not both
                   rule: '!has(self.restore) || !has(self.standby)'
                 - message: standby can only be set when the cluster is created
@@ -1206,9 +1223,22 @@ spec:
                             'external_pid_file', 'hba_file', 'hot_standby', 'ident_file',
                             'listen_addresses', 'password_encryption', 'port', 'primary_conninfo',
                             'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file',
-                            'ssl_cert_file', 'ssl_key_file', 'unix_socket_directories',
-                            'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))
+                            'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names',
+                            'unix_socket_directories', 'wal_level', 'wal_log_hints'])
+                            && !name.startsWith('recovery_target'))
                     type: object
+                  replicationMode:
+                    default: synchronous
+                    description: |-
+                      When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+                      failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+                      that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+                      asynchronous never waits, and a failover can lose the latest confirmed writes.
+                    enum:
+                    - asynchronous
+                    - synchronous
+                    - strict
+                    type: string
                   resources:
                     description: |-
                       CPU and memory of every database pod. Without memory settings here, PostgreSQL keeps its
@@ -1529,7 +1559,8 @@ spec:
                     description: VolumeSpec defines the volume configuration
                     properties:
                       persistentVolumeSize:
-                        description: The size of the persistent volume
+                        description: The size of the persistent volume. It can be
+                          raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
                         description: The storage class to use for the persistent volume.
@@ -1543,6 +1574,9 @@ spec:
                 - volumeSpec
                 type: object
                 x-kubernetes-validations:
+                - message: the strict replication mode needs at least 2 instances
+                  rule: '!has(self.replicationMode) || self.replicationMode != ''strict''
+                    || self.instances != 1'
                 - message: set restore or standby, not both
                   rule: '!has(self.restore) || !has(self.standby)'
                 - message: standby can only be set when the cluster is created

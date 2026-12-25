@@ -12,7 +12,7 @@ type PostgresqlSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxProperties=200
 	// +kubebuilder:validation:XValidation:rule="self.all(name, name.matches('^[a-z_][a-z0-9_]*([.][a-z_][a-z0-9_]*)?$'))",message="parameter names must be in lower case"
-	// +kubebuilder:validation:XValidation:rule="self.all(name, !(name in ['archive_command', 'archive_library', 'archive_mode', 'cluster_name', 'config_file', 'data_directory', 'external_pid_file', 'hba_file', 'hot_standby', 'ident_file', 'listen_addresses', 'password_encryption', 'port', 'primary_conninfo', 'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file', 'ssl_cert_file', 'ssl_key_file', 'unix_socket_directories', 'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))",message="this parameter is managed by Bestgres or Patroni"
+	// +kubebuilder:validation:XValidation:rule="self.all(name, !(name in ['archive_command', 'archive_library', 'archive_mode', 'cluster_name', 'config_file', 'data_directory', 'external_pid_file', 'hba_file', 'hot_standby', 'ident_file', 'listen_addresses', 'password_encryption', 'port', 'primary_conninfo', 'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file', 'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names', 'unix_socket_directories', 'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))",message="this parameter is managed by Bestgres or Patroni"
 	Parameters map[string]ParameterValue `json:"parameters,omitempty"`
 }
 

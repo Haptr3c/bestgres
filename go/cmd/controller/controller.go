@@ -54,6 +54,8 @@ func RunController() {
 		os.Exit(code)
 	}()
 
+	go runFence()
+
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But
 	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
@@ -67,6 +69,9 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
+	if primary {
+		ensurePasswords(isPartOfShardedCluster(bgCluster))
+	}
 	retry("record that the database is complete", data.complete)
 	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
 		retry("connect the restored member to the others", func(ctx context.Context) error {

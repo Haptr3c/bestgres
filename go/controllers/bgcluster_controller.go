@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -26,6 +27,8 @@ type BGClusterReconciler struct {
 	Recorder  events.EventRecorder
 	// APIReader reads from the API server, for the few decisions that a stale cache must not make
 	APIReader client.Reader
+
+	revisionsSeen sync.Map // see changedJustNow
 }
 
 func (r *BGClusterReconciler) uncached() client.Reader {
@@ -40,7 +43,7 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 
@@ -67,24 +70,34 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Retrying does not help here, and a change of the specification starts a new attempt
 	if problem := specProblem(bgCluster); problem != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, bgCluster, problem)
+		return ctrl.Result{}, r.updateStatus(ctx, bgCluster, clusterState{problem: problem})
 	}
 
-	problem := r.reconcileResources(ctx, bgCluster)
-	if problem != nil && (isTransient(problem) || !bgCluster.DeletionTimestamp.IsZero()) {
-		return ctrl.Result{}, problem
+	state := r.reconcileResources(ctx, bgCluster)
+	if state.problem != nil && (isTransient(state.problem) || !bgCluster.DeletionTimestamp.IsZero()) {
+		return ctrl.Result{}, state.problem
 	}
-	if err := r.updateStatus(ctx, bgCluster, problem); err != nil {
+	if err := r.updateStatus(ctx, bgCluster, state); err != nil {
 		log.Error(err, "Failed to update the status", "BGCluster.Name", bgCluster.Name)
-		if problem == nil {
+		if state.problem == nil {
 			return ctrl.Result{}, err
 		}
 	}
-	return ctrl.Result{}, problem
+	switch {
+	case state.problem != nil:
+		return ctrl.Result{}, state.problem
+	case !state.rollout.done:
+		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
+	case state.volumeProblem != "":
+		// The solution can be outside the cluster, such as in the StorageClass
+		return ctrl.Result{RequeueAfter: volumeRetryInterval}, nil
+	}
+	return ctrl.Result{}, nil
 }
 
-// reconcileResources creates and updates everything that belongs to the cluster
-func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+// reconcileResources creates and updates everything that belongs to the cluster, and replaces
+// outdated pods
+func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster *bestgresv1.BGCluster) (state clusterState) {
 	for _, step := range []struct {
 		name      string
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
@@ -92,6 +105,10 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"headless Service", r.reconcileHeadlessService},
 		// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
 		{"ConfigMaps", r.reconcileConfigMaps},
+		{"volume size", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
+			state.volumeProblem, err = r.reconcileVolumes(ctx, bgCluster)
+			return err
+		}},
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
 		{"replica Service", r.reconcileReplicaService},
@@ -99,12 +116,17 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
+		{"changes to the pods", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
+			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
+			return err
+		}},
 	} {
 		if err := step.reconcile(ctx, bgCluster); err != nil {
-			return fmt.Errorf("cannot apply the %s: %w", step.name, err)
+			state.problem = fmt.Errorf("cannot apply the %s: %w", step.name, err)
+			return state
 		}
 	}
-	return nil
+	return state
 }
 
 // bgClusterOfPod maps a pod to the BGCluster it belongs to
