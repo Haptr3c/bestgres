@@ -7,7 +7,8 @@ A release is a pull request that raises the version in
 2. Set `databaseImage` in [values.yaml](../go/deploy/helm/bestgres-operator/values.yaml) to the newest dated tag of the
    [database image](../images/postgres/README.md#published-image). Never use the moving `18` tag here, because nodes
    that pulled it at different times would run different images.
-3. Merge it to `main` when CI passes.
+3. Describe the version, with its known issues, in `docs/release-notes/<version>.md`. It becomes the start of the release notes.
+4. Merge it to `main` when CI passes.
 
 The [Release workflow](../.github/workflows/release.yml) then builds the operator for amd64 and arm64, fails if a finding
 has a fix, runs the README quickstart with these images, and publishes the operator image and the chart. Finally it runs the

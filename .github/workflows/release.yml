@@ -79,6 +79,7 @@ jobs:
           helm package "$CHART_DIR" --destination dist
           for crd in "$CHART_DIR"/crds/*.yaml; do echo ---; cat "$crd"; done > dist/crds.yaml
           cp scan/amd64/sbom.spdx.json dist/operator-sbom.spdx.json
+          cat "docs/release-notes/$VERSION.md" > highlights.md
           docker save operator:amd64 operator:arm64 | gzip > images.tar.gz
       # The database image is the published one that the chart names, as for a user
       - name: Quickstart
@@ -96,6 +97,7 @@ jobs:
           path: |
             dist/
             images.tar.gz
+            highlights.md
           compression-level: 0
           retention-days: 7
 
@@ -208,7 +210,8 @@ jobs:
         run: |
           set -euo pipefail
           database=$(tar -xzOf "dist/bestgres-operator-$VERSION.tgz" bestgres-operator/values.yaml | sed -n 's/^databaseImage: //p')
-          cat > notes.md <<NOTES
+          { cat highlights.md; echo; } > notes.md
+          cat >> notes.md <<NOTES
           \`\`\`bash
           helm install bestgres-operator oci://$REGISTRY/charts/bestgres-operator --version $VERSION -n bestgres --create-namespace
           \`\`\`
