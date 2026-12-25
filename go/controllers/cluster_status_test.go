@@ -44,6 +44,8 @@ func TestClusterStatus(t *testing.T) {
 	starting.Annotations = map[string]string{"status": `{"state":"starting","role":"primary"}`}
 	extended := cluster(1, true)
 	extended.Status.Extensions = []bestgresv1.ExtensionStatus{{Name: "vector", Message: "version 9 does not exist"}}
+	upgrading := cluster(2, true)
+	upgrading.Status.Upgrade = &bestgresv1.UpgradeStatus{Phase: bestgresv1.UpgradeConverting, MajorVersion: 19}
 	oom := waitingPod(template, "db-0", "CrashLoopBackOff")
 	oom.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}
 	pending := *newPod(template, "db-0", "", time.Now(), false)
@@ -78,6 +80,7 @@ func TestClusterStatus(t *testing.T) {
 		"update without primary": {cluster(1, true), clusterState{pods: []corev1.Pod{replica}, rollout: rolloutStep{updating: "0 of 1"}},
 			bestgresv1.ClusterUnavailable, false, "no instance is the primary"},
 		"volume":    {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, volumeProblem: "cannot grow"}, bestgresv1.ClusterReady, true, "cannot grow"},
+		"upgrade":   {upgrading, clusterState{upgrade: "converting the database"}, bestgresv1.ClusterUpgrading, false, "converting the database"},
 		"extension": {extended, clusterState{pods: []corev1.Pod{primary}}, bestgresv1.ClusterReady, true, "extension vector: version 9 does not exist"},
 		"starting":  {cluster(1, true), clusterState{pods: []corev1.Pod{starting}}, bestgresv1.ClusterUnavailable, false, "is not ready: PostgreSQL is starting"},
 		"error":     {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, problem: errors.New("forbidden")}, bestgresv1.ClusterError, true, "forbidden"},

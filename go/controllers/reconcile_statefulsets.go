@@ -29,7 +29,7 @@ const postgresUID int64 = 999
 
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
-	image, err := databaseImage(bgCluster)
+	image, err := runningImage(bgCluster)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster, image string) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
-	replicas := bgCluster.Spec.Instances
+	replicas := wantedInstances(bgCluster)
 	template := r.createPodTemplateSpec(bgCluster, image)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated

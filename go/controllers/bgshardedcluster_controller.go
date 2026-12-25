@@ -194,9 +194,15 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
+		if upgrade := member.Status.Upgrade; err == nil && upgrade != nil && upgradeRunning(member) {
+			progressing("upgrading " + name + ": " + upgrade.Message)
+		} else if err == nil && upgrade != nil && upgrade.Phase == bestgresv1.UpgradeFailed && status.Message == "" {
+			// The cluster keeps running with the old image
+			status.Message = name + ": " + upgrade.Message
+		}
 		// A member that was just created may not be in the cache yet
 		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances ||
-			member.Status.Phase == bestgresv1.ClusterUpdating {
+			member.Status.Phase == bestgresv1.ClusterUpdating || member.Status.Phase == bestgresv1.ClusterUpgrading {
 			message := "waiting for " + name
 			if member.Status.Message != "" {
 				message += ": " + member.Status.Message

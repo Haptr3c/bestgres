@@ -79,11 +79,14 @@ jobs:
           - {test: backup-sharded, database: postgres}
           - {test: operations}
           - {test: rollout}
+          - {test: upgrade}
+          - {test: upgrade-sharded}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       POSTGRES_IMAGE: bestgres/postgres:e2e
       NEXT_IMAGE: bestgres/postgres:e2e-next
+      UPGRADE_IMAGE: bestgres/postgres:e2e-19
       S3_IMAGE: bestgres/seaweedfs:e2e
     steps:
       - uses: actions/checkout@v4
@@ -92,12 +95,17 @@ jobs:
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
+          if [[ "${{ matrix.test }}" = upgrade* ]]; then
+            docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
+          else
+            docker tag "$POSTGRES_IMAGE" "$UPGRADE_IMAGE"
+          fi
           # kind cannot load a multi-platform image of which only one platform was pulled
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
       - name: Create cluster
         run: |
           kind create cluster --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$S3_IMAGE"
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
@@ -182,19 +190,24 @@ jobs:
       PGVECTOR_IMAGE: bestgres/pgvector:e2e
       PGVECTOR_NEXT_IMAGE: bestgres/pgvector:next
       POSTGIS_IMAGE: bestgres/postgis:e2e
+      UPGRADE_IMAGE: bestgres/postgres:e2e-19
+      PGVECTOR_UPGRADE_IMAGE: bestgres/pgvector:next-19
     steps:
       - uses: actions/checkout@v4
       - name: Build images
         run: |
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           TAG=e2e docker buildx bake -f images/docker-bake.hcl --provenance=false --load postgres pgvector postgis
+          set -f; TAG=e2e-19 docker buildx bake -f images/docker-bake.hcl $(sed 's/^/--set *.args./' images/postgres/versions/19.env) --provenance=false --load postgres pgvector
           docker build --provenance=false -t "$PGVECTOR_NEXT_IMAGE" --build-arg PGVECTOR_IMAGE="$PGVECTOR_IMAGE" \
+            -f test/e2e/Dockerfile.pgvector-next test/e2e
+          docker build --provenance=false -t "$PGVECTOR_UPGRADE_IMAGE" --build-arg PGVECTOR_IMAGE=bestgres/pgvector:e2e-19 \
             -f test/e2e/Dockerfile.pgvector-next test/e2e
       - name: Create cluster
         run: |
           # The first version that mounts images by default
           kind create cluster --image kindest/node:v1.35.0 --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE"
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE" "$UPGRADE_IMAGE" "$PGVECTOR_UPGRADE_IMAGE"
       - name: Install operator
         run: |
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e

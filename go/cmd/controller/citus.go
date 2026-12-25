@@ -170,11 +170,16 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		return err
 	}
 
+	upgrading, err := m.isUpgrading(ctx)
+	if err != nil {
+		return err
+	}
+
 	m.trackRequest(state)
 	now := time.Now()
 	m.trackMissing(state, now)
 	// Every action changes the outcome of the next decision. A failed one is not picked again.
-	for action := m.nextAction(state, now); action != nil && !state.restoring(); action = m.nextAction(state, now) {
+	for action := m.nextAction(state, now); action != nil && !state.restoring() && !upgrading; action = m.nextAction(state, now) {
 		m.execute(ctx, action, state, now)
 		// Report the result, not the state from before the action
 		if err := m.readCitus(ctx, &state); err != nil {
@@ -195,6 +200,16 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		return err
 	}
 	return m.publish(ctx, string(encoded))
+}
+
+// isUpgrading tells whether members are being converted to a new major version. Nothing may start to
+// move shards then.
+func (m *citusManager) isUpgrading(ctx context.Context) (bool, error) {
+	members := &bestgresv1.BGClusterList{}
+	if err := m.client.List(ctx, members, client.InNamespace(namespace), client.MatchingLabels{bgClusterPartOfLabel: m.shardedName}); err != nil {
+		return false, fmt.Errorf("failed to list the members: %w", err)
+	}
+	return slices.ContainsFunc(members.Items, func(member bestgresv1.BGCluster) bool { return member.Status.Upgrade.IsStopping() }), nil
 }
 
 // nextAction picks the most urgent change, or nil if Citus is as it should be. It also forgets the

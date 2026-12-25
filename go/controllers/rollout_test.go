@@ -108,7 +108,7 @@ func TestSwitchoverRequest(t *testing.T) {
 	c, scheme := newFakeClient(t, cluster)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
 	request := func() *corev1.ConfigMap {
-		if err := r.requestSwitchover(ctx, cluster, "sh-worker-0-1"); err != nil {
+		if err := r.requestSwitchover(ctx, cluster, "sh-worker-0-1", ""); err != nil {
 			t.Fatal(err)
 		}
 		return get(t, c, "sh-citus-1-failover", &corev1.ConfigMap{})
