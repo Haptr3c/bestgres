@@ -106,14 +106,16 @@ sleep 5
 wait_for 180 "ok" sql ha "$HA_PASSWORD" "INSERT INTO t VALUES (21) RETURNING 'ok'"
 wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
 
-step "Unimplemented operations report failure"
-kubectl apply -f - <<YAML
+step "Vacuum and repack"
+for op in vacuum repack; do
+  kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
 kind: BGDbOps
-metadata: {name: vacuum-ha}
-spec: {bgCluster: ha, op: vacuum}
+metadata: {name: $op-ha}
+spec: {bgCluster: ha, op: $op}
 YAML
-wait_for 30 Failed field bgdbops vacuum-ha '{.status.status}'
+  wait_for 300 Completed field bgdbops $op-ha '{.status.status}'
+done
 kubectl delete bgcluster ha --wait=false
 
 step "Create a sharded cluster"

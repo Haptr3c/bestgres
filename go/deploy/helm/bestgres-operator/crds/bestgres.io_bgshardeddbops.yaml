@@ -14,12 +14,28 @@ spec:
     singular: bgshardeddbops
   scope: Namespaced
   versions:
-  - name: v1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bgShardedCluster
+      name: Cluster
+      type: string
+    - jsonPath: .spec.bgDbOpsSpec.op
+      name: Op
+      type: string
+    - jsonPath: .status.status
+      name: Status
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
     schema:
       openAPIV3Schema:
         description: |-
-          BGShardedDbOps is the Schema for the bgshardeddbops API
-          This custom resource definition represents a database operation to be performed on a sharded cluster
+          BGShardedDbOps is one operation on a BGShardedCluster. It creates a BGDbOps for every member that
+          has something to do. Deleting it cancels the operation.
         properties:
           apiVersion:
             description: |-
@@ -39,55 +55,71 @@ spec:
           metadata:
             type: object
           spec:
-            description: Spec defines the desired state of BGShardedDbOps
+            description: BGShardedDbOpsSpec defines the desired state of BGShardedDbOps
             properties:
               bgDbOpsSpec:
-                description: BGDbOpsClusterSpec defines the operation to be performed
-                  on the sharded cluster
+                description: The operation
                 properties:
                   benchmark:
-                    description: Benchmark operation details, only used when Op is
-                      "benchmark"
+                    description: |-
+                      BenchmarkSpec configures pgbench. It runs in its own pod and connects like an application would. Its
+                      tables are in the schema bestgres_benchmark, which is dropped afterwards.
                     properties:
-                      connectionType:
+                      clients:
+                        default: 10
+                        description: Number of connections
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      databaseSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        default: 100Mi
+                        description: Approximate size of the test data. At most half
+                          the size of the volume.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      duration:
+                        default: 60s
+                        description: How long to measure, such as 60s or 10m
                         type: string
-                      pgbench:
-                        description: PgBenchSpec defines the details for a pgbench
-                          benchmark
-                        properties:
-                          concurrentClients:
-                            minimum: 1
-                            type: integer
-                          databaseSize:
-                            type: string
-                          duration:
-                            type: string
-                          threads:
-                            minimum: 1
-                            type: integer
-                        required:
-                        - concurrentClients
-                        - databaseSize
-                        - duration
-                        - threads
-                        type: object
-                      type:
+                      target:
+                        default: primary
+                        description: Which instances to measure. replicas needs the
+                          select-only workload.
+                        enum:
+                        - primary
+                        - replicas
                         type: string
-                    required:
-                    - connectionType
-                    - pgbench
-                    - type
+                      threads:
+                        default: 2
+                        description: Number of pgbench threads
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      workload:
+                        default: tpcb-like
+                        description: |-
+                          Built-in pgbench script. In a sharded cluster, every transaction of simple-update and
+                          select-only uses one shard, while tpcb-like spans several workers.
+                        enum:
+                        - tpcb-like
+                        - simple-update
+                        - select-only
+                        type: string
                     type: object
                   maxRetries:
                     default: 3
-                    description: MaxRetries specifies the maximum number of retries
-                      for the operation
+                    description: How often a failed benchmark, repack or vacuum is
+                      tried again
+                    format: int32
                     minimum: 0
                     type: integer
                   op:
                     description: |-
-                      Op specifies the operation to perform. rebalance spreads the shards evenly over the workers,
-                      the other operations run on every member cluster
+                      Operation to perform. rebalance spreads the shards evenly over the workers, benchmark uses
+                      distributed tables, and the others run on every member
                     enum:
                     - benchmark
                     - rebalance
@@ -96,51 +128,95 @@ spec:
                     - vacuum
                     type: string
                   repack:
-                    description: Repack operation details, only used when Op is "repack"
+                    description: RepackSpec configures pg_repack, which removes bloat
+                      while tables stay readable and writable
                     properties:
+                      database:
+                        description: |-
+                          Database to work on. Without it, all databases are repacked, or if tables are given, postgres
+                          or the Citus database of a sharded cluster is used.
+                        type: string
                       tables:
+                        description: |-
+                          Tables to repack, as schema.table. The default is every table that has a primary key or a
+                          unique index on columns that cannot be null.
                         items:
                           type: string
                         type: array
-                    required:
-                    - tables
-                    type: object
-                  restart:
-                    description: Restart operation details, only used when Op is "restart"
-                    properties:
-                      force:
-                        type: boolean
-                    required:
-                    - force
                     type: object
                   vacuum:
-                    description: Vacuum operation details, only used when Op is "vacuum"
+                    description: VacuumSpec configures VACUUM
                     properties:
+                      analyze:
+                        default: true
+                        description: Update the statistics of the query planner too
+                        type: boolean
+                      database:
+                        description: |-
+                          Database to work on. Without it, all databases are vacuumed, or if tables are given, postgres
+                          or the Citus database of a sharded cluster is used.
+                        type: string
+                      freeze:
+                        description: Freeze all rows, which protects against transaction
+                          ID wraparound
+                        type: boolean
+                      full:
+                        description: |-
+                          Rewrite tables to return space to the volume. This blocks all access to a table while it is
+                          rewritten. Use repack to avoid that.
+                        type: boolean
                       tables:
+                        description: Tables to vacuum, as schema.table. The default
+                          is every table.
                         items:
                           type: string
                         type: array
-                    required:
-                    - tables
                     type: object
                 required:
+                - maxRetries
                 - op
                 type: object
               bgShardedCluster:
-                description: BGShardedCluster is the name of the target BGShardedCluster
+                description: Name of the BGShardedCluster
                 type: string
             required:
             - bgDbOpsSpec
             - bgShardedCluster
             type: object
+            x-kubernetes-validations:
+            - message: an operation cannot be changed, create a new one
+              rule: self == oldSelf
           status:
             description: Status defines the observed state of BGShardedDbOps
             properties:
+              benchmark:
+                description: Result of a benchmark
+                properties:
+                  failedTransactions:
+                    format: int64
+                    type: integer
+                  latencyAverageMs:
+                    type: string
+                  scaleFactor:
+                    format: int64
+                    type: integer
+                  transactions:
+                    format: int64
+                    type: integer
+                  transactionsPerSecond:
+                    type: string
+                required:
+                - failedTransactions
+                - latencyAverageMs
+                - scaleFactor
+                - transactions
+                - transactionsPerSecond
+                type: object
               message:
                 description: Message explains the current status
                 type: string
               status:
-                description: Status represents the overall status of the operation
+                description: Pending, In Progress, Completed or Failed
                 type: string
             required:
             - status

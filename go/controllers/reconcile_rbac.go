@@ -46,7 +46,7 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
             {
                 APIGroups: []string{"bestgres.io"},
                 Resources: []string{"bgclusters"},
-                // Not limited to its own name, because a coordinator also checks the backups of its workers
+                ResourceNames: []string{bgCluster.Name},
                 Verbs:     []string{"get", "list"},
             },
             {
@@ -80,6 +80,15 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
         },
     }
     
+	if bgCluster.Labels[bgClusterRoleLabel] == coordinatorRole {
+		// The coordinator checks that retired workers are really stopped. Their names change with the
+		// number of shards, so they cannot be listed here. It also checks the backups of its workers.
+		role.Rules = append(role.Rules,
+			rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"get"}},
+			rbacv1.PolicyRule{APIGroups: []string{"bestgres.io"}, Resources: []string{"bgclusters"}, Verbs: []string{"get", "list"}},
+		)
+	}
+
     if err := ctrl.SetControllerReference(bgCluster, role, r.Scheme); err != nil {
         return err
     }
