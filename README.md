@@ -49,7 +49,7 @@ Shards move with logical replication, so reads and writes continue. This needs a
 
 To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
 
-Each member replicates synchronously (Patroni's `synchronous_mode`): a commit waits for one replica, and only a replica that has every confirmed write becomes primary. Without this, a failover soon after a shard has moved can lose the whole shard. It makes every commit a little slower. If the only replica crashes, commits wait until Patroni notices, at most about 30 seconds, and then continue without a replica until it is back. If the primary fails too in that time, nothing takes over until it returns. Members with one instance do not wait. To choose speed over safety, create the cluster with `synchronousReplication: false`.
+Each member replicates synchronously (Patroni's `synchronous_mode`): a commit waits for one replica, and only a replica that has every confirmed write becomes primary. Without this, a failover soon after a shard has moved can lose the whole shard. It makes every commit a little slower. If the only replica goes away, commits wait until the primary notices, and then continue without a replica until it is back. That took 3 seconds in a test where the replica crashed, and 67 seconds where its whole node vanished. If the primary fails too in that time, nothing takes over until it returns. Members with one instance do not wait. To choose speed over safety, create the cluster with `synchronousReplication: false`.
 
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 
