@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 )
@@ -56,6 +57,7 @@ var faults = []fault{
 	{name: "move-shards-then-kill", moves: true, inject: moveShardsThen(killContainer)},
 	{name: "move-shards-then-cut-off", moves: true, hold: 60 * time.Second, inject: moveShardsThen(cut("peers", "api")), heal: mend},
 	{name: "api-server-down", shared: true, hold: 60 * time.Second, inject: stopAPI, heal: startAPIAndWatch},
+	{name: "api-server-stalls", shared: true, inject: stallAPI, heal: resumeAPIAndWatch},
 	// Without the API the primary goes on as long as the replicas answer it. Then it is lost too, and
 	// finds a new primary when it comes back.
 	{name: "api-down-then-kill", shared: true, inject: withoutAPI(killContainer)},
@@ -80,12 +82,38 @@ func controlPlane() string { return *kindName + "-control-plane" }
 func stopAPI(pod) error  { return run("docker", "pause", controlPlane()) }
 func startAPI(pod) error { return run("docker", "unpause", controlPlane()) }
 
+// stallAPI lets the API hang again and again, for about as long as Patroni waits for an answer. Requests
+// that a client has given up on are then carried out late, and collide with its next ones.
+func stallAPI(pod) error {
+	for range 12 {
+		if err := signalAPI("STOP"); err != nil {
+			return err
+		}
+		time.Sleep(8*time.Second + rand.N(2500*time.Millisecond))
+		if err := signalAPI("CONT"); err != nil {
+			return err
+		}
+		time.Sleep(time.Second + rand.N(5*time.Second))
+	}
+	return nil
+}
+
 // startAPIAndWatch goes on for a while, because Kubernetes can take the nodes for lost when it is
 // back, and their pods out of the Services, until it has heard from them
 func startAPIAndWatch(p pod) error {
 	err := startAPI(p)
 	time.Sleep(30 * time.Second)
 	return err
+}
+
+func resumeAPIAndWatch(pod) error {
+	err := signalAPI("CONT")
+	time.Sleep(30 * time.Second)
+	return err
+}
+
+func signalAPI(name string) error {
+	return run("docker", "exec", controlPlane(), "pkill", "-"+name, "-x", "kube-apiserver")
 }
 
 // withoutAPI breaks something 45 seconds after the Kubernetes API went down, when the lease of the

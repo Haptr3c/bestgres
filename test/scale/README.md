@@ -3,6 +3,7 @@
 `run.sh` loads a sharded cluster, reads every row, adds a worker while the cluster is written to, takes a full
 backup, writes with archiving on, takes an incremental backup, restores everything to a restore point in a new cluster, kills the processes of a worker, and deletes
 a pod by force. After each step it checks row counts and checksums, and it writes one line per step to `results/results.jsonl`.
+`grow_check` and `restore_check` say whether every row was right: `yes`, `no`, or `unknown` if the rows could not be read.
 
 It uses the cluster of the current `kubectl` context, with the operator installed and the images available to the nodes:
 
