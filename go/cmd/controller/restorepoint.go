@@ -292,3 +292,19 @@ func (r *restorePointRunner) patch(ctx context.Context, point *bestgresv1.BGRest
 	}
 	return nil
 }
+
+// liftCitusFence lets a restored member connect to the others, see pgbackrest.RestoreCommand. By
+// now post_init.py has removed the addresses of the source's members. Every pod does this, because
+// a replica that is copied early has the settings too. Unlike most statements, ALTER SYSTEM works
+// on a replica.
+func liftCitusFence(ctx context.Context, query func(ctx context.Context, database, sql string) (string, error)) error {
+	settings, err := query(ctx, "postgres", "SELECT current_setting('citus.node_conninfo')")
+	if err != nil || !strings.Contains(settings, pgbackrest.CitusFenceMarker) {
+		return err
+	}
+	_, err = query(ctx, "postgres", `ALTER SYSTEM RESET citus.node_conninfo;
+ALTER SYSTEM RESET citus.enable_ddl_propagation;
+SELECT pg_reload_conf();
+SELECT pg_sleep(1)`)
+	return err
+}
