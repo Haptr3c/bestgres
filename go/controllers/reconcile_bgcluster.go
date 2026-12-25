@@ -69,8 +69,8 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 //  1. The coordinator pod moves all shards away and removes the worker from Citus.
 //  2. The worker is scaled down. Until then, Patroni can register it in Citus again, and it could
 //     receive new shards.
-//  3. When the coordinator confirms that it is still not registered, now that it has no pods, the
-//     worker is deleted with its volumes.
+//  3. When the coordinator confirms that it is still not registered, now that it is scaled down and
+//     has no pods, the worker is deleted with its volumes.
 func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *bestgresv1.BGShardedCluster, worker *bestgresv1.BGCluster, group int, report *topology.Report) error {
 	logger := log.FromContext(ctx)
 
@@ -92,7 +92,7 @@ func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *
 		worker.Spec.Instances = instances
 		return r.Update(ctx, worker)
 	}
-	if instances > 0 || !report.IsGone(group) {
+	if instances > 0 || !report.IsGone(topology.StoppedWorker{Group: group, UID: worker.UID, Generation: worker.Generation}) {
 		return nil
 	}
 
