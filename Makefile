@@ -108,6 +108,10 @@ docker-build: build
 	docker buildx build --platform $(BUILDPLATFORM) -t $(DOCKER_IMAGE):$(TAG) go/. \
 		--build-arg BUILDPLATFORM=$(BUILDPLATFORM) 
 
+# Build the database image
+postgres-image:
+	docker build -t bestgres/postgres:18 images/postgres
+
 # Help message
 help:
 	@echo "Usage: make [target]"
@@ -120,6 +124,7 @@ help:
 	@echo "  clean              Clean up build artifacts"
 	@echo "  download           Download dependencies"
 	@echo "  docker-build       Build the Docker image"
+	@echo "  postgres-image     Build the database image"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test vulncheck clean docker-build help
+.PHONY: all build build-linux test vulncheck clean docker-build postgres-image help

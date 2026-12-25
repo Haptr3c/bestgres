@@ -56,10 +56,15 @@ spec:
                     - init
                     description: |-
                       The command to run when the container starts
-                      Make sure to set this if the image does not use the default spilo command
+                      Make sure to set this if the image does not start with the default command
                     items:
                       type: string
                     type: array
+                  runAsRoot:
+                    description: |-
+                      Start the image as root. Only for images that need it, such as Spilo.
+                      The Bestgres image runs as an unprivileged user with a read-only root filesystem.
+                    type: boolean
                   tag:
                     type: string
                   workingDir:

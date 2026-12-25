@@ -19,8 +19,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o operator ./c
 # Use a minimal image
 FROM scratch
 
-# Disabled user for now since testing on docker-desktop requires root for hostPath mounts
-# USER 1001
+# Unprivileged user. Init containers override it with the user of the database image.
+USER 65532:65532
 
 # Copy the manager binary
 COPY --from=builder /app/operator /operator

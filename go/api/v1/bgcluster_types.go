@@ -44,9 +44,12 @@ type ImageSpec struct {
 	// +kubebuilder:default="/home/postgres"
 	WorkingDir string `json:"workingDir,omitempty"`
 	// The command to run when the container starts
-	// Make sure to set this if the image does not use the default spilo command
+	// Make sure to set this if the image does not start with the default command
 	// +kubebuilder:default={"/bin/sh", "/launch.sh", "init"}
 	Command []string `json:"command,omitempty"`
+	// Start the image as root. Only for images that need it, such as Spilo.
+	// The Bestgres image runs as an unprivileged user with a read-only root filesystem.
+	RunAsRoot bool `json:"runAsRoot,omitempty"`
 }
 
 // VolumeSpec defines the volume configuration

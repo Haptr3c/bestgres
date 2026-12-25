@@ -7,12 +7,11 @@
 - Install [go](https://code.visualstudio.com/docs/languages/go)
 - Install [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-macos/) and [helm](https://helm.sh/docs/intro/install/)
 - Install [docker desktop](https://docs.docker.com/desktop/install/mac-install/) and [enable kubernetes](https://docs.docker.com/desktop/kubernetes/)
-- Clone the spilo repo and build postgres images for use with the bestgres operator
+- Build the [database image](./images/postgres/README.md) with PostgreSQL, Citus, Patroni and pgBackRest
   ```bash
-  git clone https://github.com/zalando/spilo.git
-  cd spilo/postgres-appliance
-  docker build -t spilo:16 .
+  make postgres-image
   ```
+  Spilo images also work if you set `runAsRoot: true` next to the image tag, because they start as root.
 - use the makefile to build the operator image and CRDs
   ```bash
   make
