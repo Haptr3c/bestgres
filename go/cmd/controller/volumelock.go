@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	volumePath = "/home/postgres/pgdata"
 	// lockRetryInterval is how often a waiting pod checks whether the volume is free
 	lockRetryInterval = 200 * time.Millisecond
 	// processEndDelay is how long the last processes of the previous container may take to end. The
