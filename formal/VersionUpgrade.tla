@@ -145,13 +145,13 @@ OpPrepared(m) ==
      ELSE IF Changed(m) THEN Only(m, "Preparing")
      ELSE ~Behind(m) /\ Only(m, "Quiescing")
 
-\* requestSwitchover, and Patroni doing it
+\* requestSwitchover names no candidate: the primary steps down, and then any instance with all confirmed
+\* writes can win the election (Elect), also the same one again. The operator repeats it until pod 0 has won
 Switchover(m) ==
   /\ ph[m] = "Preparing" /\ ~Lost(m) /\ ~Ends(m) /\ seen[m].ready /\ seen[m].lead = 1
   /\ lead[m] = 1 /\ Ready(m)
-  /\ lead' = [lead EXCEPT ![m] = 0] /\ tr' = [tr EXCEPT ![m] = @ + 1]
-  /\ vol' = [vol EXCEPT ![m][0].st = "primary", ![m][1].st = "replica"]
-  /\ UNCHANGED <<spec, want, ph, target, img, seen, rec, pod, sync, fmt, acked, fails, jobs, changes>>
+  /\ lead' = [lead EXCEPT ![m] = None]
+  /\ UNCHANGED <<spec, want, ph, target, img, seen, rec, tr, pod, sync, vol, fmt, acked, fails, jobs, changes>>
 
 OpQuiesces(m) ==
   /\ ph[m] = "Quiescing"
