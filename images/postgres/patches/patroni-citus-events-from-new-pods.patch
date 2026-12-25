@@ -1,0 +1,22 @@
+Accept the events of Citus workers from addresses that are not known yet.
+
+Before a worker stops, the coordinator holds back queries to it, until the
+worker reports that it is primary again, or for 30 seconds. A restarted pod has
+a new address, and usually reports before the coordinator has read the list of
+members again. The coordinator then refused the report, and the worker does not
+repeat it, so queries waited for the full 30 seconds.
+
+This makes /mpp and /citus work like /failsafe: the password is checked, the
+address is not. Our entrypoint always sets a password.
+
+--- a/patroni/api.py
++++ b/patroni/api.py
+@@ -1270,7 +1270,7 @@
+         """
+         self.do_POST_mpp()
+ 
+-    @check_access
++    @check_access(allowlist_check_members=False)
+     def do_POST_mpp(self) -> None:
+         """Handle a ``POST`` request to ``/mpp`` path.
+ 
