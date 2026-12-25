@@ -30,6 +30,9 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	if err := r.reconcileSpiloConfigMap(ctx, bgCluster); err != nil {
 		return err
 	}
+	if err := r.reconcileSharedParameters(ctx, bgCluster); err != nil {
+		return err
+	}
 
 	if err := r.reconcileReplicationMode(ctx, bgCluster); err != nil {
 		return err
@@ -344,25 +347,18 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		// Citus moves shards with logical replication
 		bootstrap["dcs"] = map[string]interface{}{
 			"postgresql": map[string]interface{}{
-				"parameters": map[string]string{"wal_level": "logical"},
+				"parameters": map[string]interface{}{"wal_level": "logical"},
 			},
 		}
 	}
 
 	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
+	addParameters(baseConfig, bgCluster)
 	if _, sharded := citusGroup(bgCluster); sharded && bgCluster.Spec.Image.RunAsRoot {
 		section(section(baseConfig, "postgresql"), "callbacks")["on_role_change"] = spiloRoleChange
 	}
 
-	// TODO enable user-supplied configuration options
-	// // Merge user-supplied configuration
-	// if bgCluster.Spec.PostgresConf != nil {
-	// 	for key, value := range bgCluster.Spec.PostgresConf {
-	// 		baseConfig[key] = value
-	// 	}
-	// }
-	
 	//Convert the final configuration to a YAML string
 	configBytes, err := yaml.Marshal(baseConfig)
 	if err != nil {

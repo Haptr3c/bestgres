@@ -105,6 +105,8 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
 	}{
 		{"headless Service", r.reconcileHeadlessService},
+		// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
+		{"ConfigMaps", r.reconcileConfigMaps},
 		{"database image", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 			message, err := r.reconcileUpgrade(ctx, bgCluster)
 			if upgrade := bgCluster.Status.Upgrade; upgrade != nil && upgrade.Phase != bestgresv1.UpgradeCompleted {

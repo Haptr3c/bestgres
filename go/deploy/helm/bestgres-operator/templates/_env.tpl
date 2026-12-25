@@ -9,6 +9,10 @@
   value: {{ include "operatorImage" . }}
 - name: DATABASE_IMAGE
   value: {{ .Values.databaseImage | quote }}
+{{- if .Values.unsafeMajorUpgrades }}
+- name: UNSAFE_MAJOR_UPGRADES
+  value: "true"
+{{- end }}
 {{- with .Values.imagePullSecrets }}
 {{- $names := list }}
 {{- range . }}{{ $names = append $names .name }}{{ end }}
