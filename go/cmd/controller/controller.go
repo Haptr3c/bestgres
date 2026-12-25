@@ -45,8 +45,13 @@ func RunController() {
 	}()
 
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
-	// restored or copied from the primary, and stopping the container would start that over.
+	// restored or copied from the primary, and stopping the container would start that over. But
+	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
 	for waitForDatabase(5*time.Minute) != nil {
+		if _, err := checkPatroniStatus(); err != nil {
+			log.Printf("Patroni is not running, stopping: %v", err)
+			os.Exit(1)
+		}
 		log.Println("The database is still not ready")
 	}
 
