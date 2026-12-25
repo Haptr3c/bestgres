@@ -1,2 +1,2 @@
 # Compile with: uv pip compile --generate-hashes --python-version 3.14 requirements.in -o requirements.txt
-patroni[psycopg2]==4.1.6
+patroni[psycopg2]==5.0.0

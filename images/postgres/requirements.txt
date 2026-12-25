@@ -4,9 +4,9 @@ click==8.5.1 \
     --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37 \
     --hash=sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
     # via patroni
-patroni==4.1.6 \
-    --hash=sha256:7b07f9eb19b66dfb25dab6a2d3951919ce19b313d66db997611c815c0443a343 \
-    --hash=sha256:9389c123e17aff46c5a137a01e1f22c342ae7d4e2282d6ca549a27360ab7e573
+patroni[psycopg2]==5.0.0 \
+    --hash=sha256:1d3fdb75db3ee5cb86e685933bfde3eaa1582c5bd3a2b5680774f74e2a731aba \
+    --hash=sha256:89a81cbf50b0d291b4ecbc29146ed4dc0ba45a2ccdc9a849ae2c4a5fb56d5fc9
     # via -r requirements.in
 prettytable==3.19.0 \
     --hash=sha256:0ecedd6d9a560b330503bef15791b77954fa46b7123203d91e463330b61959ba \
