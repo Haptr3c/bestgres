@@ -33,13 +33,20 @@ record() {
   echo "$json}" | tee -a "$RESULTS/results.jsonl"
 }
 
-# wait_for <seconds> <expected> <command...>: until the command prints the expected text
+# wait_for <seconds> <expected> <command...>: until the command prints the expected text. Shows every
+# minute what it waits for, and the output of the command in PROGRESS, because nobody may be able to log in.
 wait_for() {
-  local deadline=$((SECONDS + $1)) expected="$2" actual=""
+  local deadline=$((SECONDS + $1)) expected="$2" actual="" report=$((SECONDS + 60)) errors
+  errors="$(mktemp)"
   shift 2
   while ((SECONDS < deadline)); do
-    actual="$("$@" 2>/dev/null || true)"
-    [[ "$actual" == "$expected" ]] && return 0
+    actual="$("$@" 2>"$errors" || true)"
+    [[ "$actual" == "$expected" ]] && { rm -f "$errors"; return 0; }
+    if ((SECONDS >= report)); then
+      echo "$(date -u +%T) waiting for '$expected' from $*, now '$actual' $(tail -n 1 "$errors")"
+      [[ -z "${PROGRESS:-}" ]] || $PROGRESS || true
+      report=$((SECONDS + 60))
+    fi
     sleep 2
   done
   fail "expected '$expected' but got '$actual' from: $*"
@@ -47,6 +54,23 @@ wait_for() {
 field() { kubectl get "$1" "$2" -o "jsonpath=$3"; }
 primary() { kubectl get pods -l "bgcluster.bestgres.io/name=$1,role=master" -o 'jsonpath={.items[0].metadata.name}'; }
 password() { kubectl get secret "$1-credentials" -o 'jsonpath={.data.superuser-password}' | base64 -d; }
+# processes <pod> <container> <kill: yes or no>: lists the Patroni and PostgreSQL processes, or kills them all at once.
+# The database image has no ps.
+processes() {
+  kubectl exec "$1" -c "$2" -- python3 -c '
+import glob, os, signal, sys
+found = []
+for path in set(glob.glob("/proc/[0-9]*/cmdline")) - {"/proc/%d/cmdline" % os.getpid()}:
+    try: line = open(path).read().replace("\0", " ").strip()
+    except OSError: continue
+    if line.startswith("postgres:") or "/bin/postgres " in line + " " or "/bin/patroni " in line + " ": found.append((int(path.split("/")[2]), line[:150]))
+for pid, line in sorted(found):
+    if sys.argv[1] == "no": print("  ", line)
+    else:
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+' "$3"
+}
 # client <cluster> <command...>: runs in the client pod, set up to log in to the cluster
 client() {
   local cluster="$1"
@@ -110,7 +134,7 @@ wait_ready() { wait_for "$1" "Ready $3" state "$2"; }
 
 table_bytes() { sql "$1" "SELECT citus_total_relation_size('events')"; }
 # checksum <cluster>: reads every row, so it also measures a full scan
-checksum() { sql "$1" "SELECT count(*), sum(id), sum(crc32c(payload)) FROM events"; }
+checksum() { sql "$1" "SELECT count(*), sum(id), sum(crc32c(payload)), sum(amount) FROM events"; }
 
 # Writers commit small transactions through the coordinator all the time and log each one that was
 # confirmed. That shows how long writes stop, and whether a confirmed write is ever lost.

@@ -13,8 +13,13 @@ finish() {
   set +e
   echo "exit status $status" >> /var/log/scale-test.log
   kubectl get pods,bgclusters,bgshardedclusters,bgbackups -A -o wide > "$RESULTS/objects.txt" 2>&1
-  for pod in $(kubectl get pods -l application=spilo -o name); do kubectl logs "$pod" --tail=2000 > "$RESULTS/$(basename "$pod").log" 2>&1; done
-  kubectl logs deployment/bestgres-operator --tail=2000 > "$RESULTS/operator.log" 2>&1
+  for pod in $(kubectl get pods -l application=spilo -o name); do
+    kubectl logs "$pod" 2>&1 | gzip > "$RESULTS/$(basename "$pod").log.gz"
+    kubectl exec "$pod" -- /usr/lib/postgresql/18/bin/pg_controldata /home/postgres/pgdata/pgroot/data > "$RESULTS/$(basename "$pod").control.txt" 2>&1
+    kubectl exec "$pod" -- python3 -c 'import os; d = "/home/postgres/pgdata/pgroot/data/"; print([f for f in os.listdir(d) if "signal" in f]); [print(f.stat().st_mtime, f.stat().st_size, f.name) for f in sorted(os.scandir(d + "pg_wal"), key=lambda f: f.name)]' > "$RESULTS/$(basename "$pod").wal.txt" 2>&1
+    kubectl logs "$pod" --previous 2>&1 | gzip > "$RESULTS/$(basename "$pod").previous.log.gz"
+  done
+  kubectl logs deployment/bestgres-operator > "$RESULTS/operator.log" 2>&1
   iostat -xm > "$RESULTS/iostat.txt" 2>&1
   aws s3 cp --recursive "$RESULTS" "s3://$BUCKET/results/" --region "$REGION"
   aws s3 cp /var/log/scale-test.log "s3://$BUCKET/results/scale-test.log" --region "$REGION"
@@ -66,6 +71,7 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
 - role: control-plane
+  kubeadmConfigPatches: ["{kind: KubeletConfiguration, containerLogMaxSize: 200Mi}"]
   extraMounts: [{hostPath: /data/volumes, containerPath: /var/local-path-provisioner}]
 YAML
 kind create cluster --config /tmp/kind.yaml --wait 180s

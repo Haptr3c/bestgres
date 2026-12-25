@@ -657,7 +657,15 @@ func (s *simulation) unfinished() []string {
 			}
 		}
 	}
+	created := map[string]metav1.Time{}
+	for _, cluster := range all[*bestgresv1.BGCluster](s.server) {
+		created[cluster.Name] = cluster.CreationTimestamp
+	}
 	for _, operation := range all[*bestgresv1.BGDbOps](s.server) {
+		start := created[operation.Spec.BGCluster]
+		if operation.Status.Message == "the BGCluster was deleted" && operation.CreationTimestamp.Before(&start) {
+			continue // the user deleted the cluster during the operation, and created another one with its name
+		}
 		if _, exists := wanted[operation.Spec.BGCluster]; exists && operation.Status.Status != "Completed" {
 			problem("BGDbOps %s is %q: %s", operation.Name, operation.Status.Status, operation.Status.Message)
 		}

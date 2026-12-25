@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Loads a sharded cluster, adds a worker while it is written to, backs it up and restores it, and
+# Loads a sharded cluster, adds a worker while it is written to, backs it up, restores it and crashes a worker, and
 # measures each step. Uses the cluster of the current kubectl context, with the operator installed.
 # shellcheck disable=SC2154 # stop_writers in lib.sh sets the write counts
 # See README.md for the settings.
@@ -82,17 +82,6 @@ if [[ "$GROW" == yes ]]; then
   SHARDS=$((SHARDS + 1))
 fi
 
-step "Crash the worker with the most unsaved changes"
-# After growing, that is the new one. Without a replica, it has to replay its WAL.
-crashed="$NAME-worker-$((SHARDS - 1))"
-reads_all() { sql "$NAME" "SELECT count(*) > 0 FROM events WHERE id <= 100000"; }
-start="$(now)"
-kubectl delete pod "$(primary "$crashed")" --grace-period=0 --force 2>/dev/null
-sleep 1
-wait_for "$TIMEOUT" t reads_all
-record crash seconds="$(since "$start")" worker_instances="$WORKER_INSTANCES"
-wait_ready 900 "$NAME" "$SHARDS"
-
 members=("$NAME-coordinator")
 for ((i = 0; i < SHARDS; i++)); do members+=("$NAME-worker-$i"); done
 # backup_info <cluster> <expression>: reads the newest backup
@@ -114,7 +103,7 @@ record_backup() { # <test>: members back up at the same time, so the longest bac
     took="$(backup_info "$member" "b['timestamp']['stop'] - b['timestamp']['start']")"
     ((took <= longest)) || longest="$took"
   done
-  record "$1" database_gigabytes="$(awk -v b="$total" 'BEGIN { printf "%.1f", b / 1e9 }')" stored_gigabytes="$(awk -v b="$stored" 'BEGIN { printf "%.2f", b / 1e9 }')" seconds="$longest" mb_per_second="$(mb_per_second "$total" "$longest")"
+  record "$1" database_gigabytes="$(awk -v b="$total" 'BEGIN { printf "%.1f", b / 1e9 }')" stored_gigabytes="$(awk -v b="$stored" 'BEGIN { printf "%.2f", b / 1e9 }')" stored_mb_per_second="$(mb_per_second "$stored" "$longest")" seconds="$longest"
 }
 
 step "Turn on backups and take a full one of every member"
@@ -144,8 +133,8 @@ metadata: {name: $NAME-point}
 spec: {bgShardedCluster: $NAME}
 YAML
 wait_for 600 Completed field bgrestorepoint "$NAME-point" '{.status.phase}'
-expected="$(checksum "$NAME")"
-amounts="$(sql "$NAME" "SELECT sum(amount) FROM events")"
+# The update above is the only change since the last full scan, so a large table needs no other one here
+expected="${expected%|*}|$((${expected##*|} + 10000))"
 sql "$NAME" "DELETE FROM events WHERE id % 100 = 0 AND id <= 100000"
 restore="$(field bgrestorepoint "$NAME-point" '{.status.restore}')"
 if [[ "$KEEP_SOURCE" != yes ]]; then
@@ -159,9 +148,31 @@ start="$(now)"
 sharded "$NAME-copy" "$SHARDS" no "restore: $restore"
 wait_ready "$TIMEOUT" "$NAME-copy" "$SHARDS"
 seconds="$(since "$start")"
-[[ "$(checksum "$NAME-copy")" == "$expected" ]] || fail "the restored data is different"
-[[ "$(sql "$NAME-copy" "SELECT sum(amount) FROM events")" == "$amounts" ]] || fail "the restored data is not from the restore point"
+[[ "$(checksum "$NAME-copy")" == "$expected" ]] || fail "the restored data is not that of the restore point"
 bytes="$(table_bytes "$NAME-copy")"
 record restore gigabytes="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }')" seconds="$seconds" mb_per_second="$(mb_per_second "$bytes" "$seconds")" verified=yes
+
+# Last, because the results above should not depend on it. The copy is a cluster like any other.
+step "Crash a worker that has changes to replay"
+crashed="$NAME-copy-worker-$((SHARDS - 1))"
+changed=$((STREAM_ROWS * STREAMS / 20))
+changed_sum() { sql "$NAME-copy" "SELECT sum(amount) FROM events WHERE id <= $changed"; }
+before="$(changed_sum)"
+sql "$NAME-copy" "UPDATE events SET amount = amount + 1 WHERE id <= $changed"
+wal="$(client "$NAME-copy" psql -h "$crashed" -v ON_ERROR_STOP=1 -Atqc "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn) FROM pg_control_checkpoint()")"
+pod="$(primary "$crashed")"
+crash_progress() { kubectl get pod "$pod"; processes "$pod" "$crashed" no; kubectl logs "$pod" -c "$crashed" --tail=5; }
+start="$(now)"
+# Deleting the pod, even by force, would leave PostgreSQL two seconds for a clean shutdown
+processes "$pod" "$crashed" yes || true # the container ends too, and with it this command
+answers() { client "$NAME-copy" psql -h "$crashed" -Atqc "SELECT NOT pg_is_in_recovery()"; }
+sleep 1
+PROGRESS=crash_progress wait_for "$TIMEOUT" t answers
+seconds="$(since "$start")"
+kubectl logs "$pod" -c "$crashed" | grep -E 'crash recovery|Crash recovery|cluster state' || true
+[[ "$(field pod "$pod" '{.status.containerStatuses[0].restartCount}')" -ge 1 ]] || fail "the worker did not crash"
+PROGRESS=crash_progress wait_for 600 "$((before + changed))" changed_sum
+record crash seconds="$seconds" cluster_seconds="$(since "$start")" gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" worker_instances="$WORKER_INSTANCES" confirmed_changes_kept=yes
+wait_ready 900 "$NAME-copy" "$SHARDS"
 
 echo; echo "All steps passed. Results: $RESULTS/results.jsonl"
