@@ -86,9 +86,15 @@ func bootstrapBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client, primar
 		}
 	}
 
-	// Also after a restart, because the annotation is lost with the old pod
-	if err := updateAnnotation(c, podName, namespace, bgClusterInitializedAnnotation, "true"); err != nil {
-		log.Printf("Bootstrapping complete but annotation not updated for Pod: %v", err)
+	// Also after a restart, because the annotation is lost with the old pod. The cluster never
+	// becomes ready without it, so keep trying.
+	for {
+		err := updateAnnotation(c, podName, namespace, bgClusterInitializedAnnotation, "true")
+		if err == nil {
+			return
+		}
+		log.Printf("Failed to report that the pod is initialized, trying again: %v", err)
+		time.Sleep(5 * time.Second)
 	}
 }
 
