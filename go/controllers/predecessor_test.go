@@ -51,3 +51,23 @@ func TestPatroniConfigMapsOutliveTheStatefulSet(t *testing.T) {
 		t.Errorf("unexpected owners: %v", state.OwnerReferences)
 	}
 }
+
+// Its pods would keep the passwords of the old Secret
+func TestStatefulSetOfPredecessorIsNotTakenOver(t *testing.T) {
+	cluster := &bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "new"}}
+	for name, test := range map[string]struct {
+		owners []metav1.OwnerReference
+		ready  bool
+	}{
+		"predecessor": {[]metav1.OwnerReference{{APIVersion: "bestgres.io/v1", Kind: "BGCluster", Name: "db", UID: "old", Controller: ptr.To(true)}}, false},
+		"own":         {[]metav1.OwnerReference{{APIVersion: "bestgres.io/v1", Kind: "BGCluster", Name: "db", UID: "new", Controller: ptr.To(true)}}, true},
+		"orphan":      {nil, true},
+	} {
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, OwnerReferences: test.owners}}
+		c, scheme := newFakeClient(t, cluster, set)
+		r := &BGClusterReconciler{Client: c, Scheme: scheme}
+		if ready, err := r.cleanUpPredecessor(t.Context(), cluster); err != nil || ready != test.ready {
+			t.Errorf("%s: ready %v, error %v", name, ready, err)
+		}
+	}
+}

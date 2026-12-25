@@ -108,15 +108,19 @@ func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
 // Without the ConfigMaps of a cluster that runs, its next instance would start a second, empty
 // database. So this asks the API server, because the cache may not show a new StatefulSet yet.
 func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster *bestgresv1.BGCluster) (bool, error) {
-	err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
-	if !errors.IsNotFound(err) {
-		return err == nil, err
-	}
-
 	reader := r.uncached()
-	err = reader.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
-	if !errors.IsNotFound(err) {
-		return err == nil, err
+	for _, source := range []client.Reader{r.Client, reader} {
+		sts := &appsv1.StatefulSet{}
+		err := source.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts)
+		if err == nil {
+			// The garbage collector has yet to delete the one of a predecessor. Taking it over would keep
+			// pods that still use the old Secret.
+			owner := metav1.GetControllerOf(sts)
+			return owner == nil || owner.UID == bgCluster.UID, nil
+		}
+		if !errors.IsNotFound(err) {
+			return false, err
+		}
 	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {

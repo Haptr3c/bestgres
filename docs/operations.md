@@ -103,3 +103,12 @@ spec:
   distributed table. `kubectl get bgdbops` shows every member.
 - A benchmark distributes its tables over the workers. With `simple-update` and `select-only`, every transaction uses one
   shard. With `tpcb-like`, most transactions span several workers and need a two-phase commit, which is slower.
+
+## Create a cluster again on its old volumes
+
+Deleting a cluster keeps its volumes. A new cluster of the same kind, with the same name and in the same namespace, continues with
+their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby` and `admin` to match.
+Delete the PersistentVolumeClaims `pgdata-<name>-*` and `controller-<name>-*` first if you want an empty database.
+
+The instance with the number 0 starts first and becomes the primary. If another one was the primary before, commits that instance 0
+had not received yet are lost. Restore a backup instead if you cannot accept that.

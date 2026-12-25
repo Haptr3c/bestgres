@@ -124,8 +124,6 @@ func (s *simulation) fail(format string, args ...any) {
 var knownProblems = []struct {
 	name, pattern string
 }{
-	{name: "a restart of a sharded cluster does not notice that a worker was removed",
-		pattern: `BGShardedDbOps restart-\S+ is "In Progress"`},
 	{name: "status.nodes can keep the name of a deleted pod",
 		pattern: `the status of \S+ has the pods`},
 }
