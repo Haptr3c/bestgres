@@ -27,6 +27,8 @@ const (
 	initializeAnnotation = "initialize"
 )
 
+var errNotCreated = errors.New("waiting for the first instance to create the database")
+
 // dataDirectory notices when the container was stopped while its database was being created, restored
 // or copied. Patroni does not: it adopts what is there. A restore would then end silently wherever it
 // had got to, with the passwords of the source.
@@ -35,8 +37,8 @@ type dataDirectory struct {
 	marker string
 	data   string
 	config types.NamespacedName // Patroni's ConfigMap
-	// creator is true for the only pod that can create the database. The StatefulSet starts the
-	// others when that one is ready.
+	// creator is true for the only pod that can create the database. All pods start at once, so the
+	// others have to wait until it did.
 	creator bool
 }
 
@@ -54,7 +56,7 @@ func newDataDirectory(c client.Client, bgCluster *bestgresv1.BGCluster) *dataDir
 	}
 }
 
-// prepare must be called before Patroni starts.
+// prepare must be called before Patroni starts. It fails while this pod has to wait for the database.
 func (d *dataDirectory) prepare(ctx context.Context) error {
 	interrupted, err := exists(d.marker)
 	if err != nil {
@@ -67,6 +69,9 @@ func (d *dataDirectory) prepare(ctx context.Context) error {
 		}
 		if len(entries) > 0 {
 			return nil
+		}
+		if err := d.waitForCreator(ctx); err != nil {
+			return err
 		}
 		return d.mark()
 	}
@@ -84,7 +89,7 @@ func (d *dataDirectory) prepare(ctx context.Context) error {
 		return nil
 	}
 	if !initialized && !d.creator {
-		return nil
+		return errNotCreated
 	}
 	log.Println("The container stopped before its database was complete, starting over")
 	// Patroni renames the directory to the second one after a failure that it noticed
@@ -104,6 +109,19 @@ func (d *dataDirectory) prepare(ctx context.Context) error {
 		return fmt.Errorf("resetting the state of Patroni: %w", err)
 	}
 	return nil
+}
+
+// waitForCreator keeps an instance without data from creating a second database. The first instance
+// may have one already, but starts a moment later.
+func (d *dataDirectory) waitForCreator(ctx context.Context) error {
+	if d.creator {
+		return nil
+	}
+	initialized, err := d.initialized(ctx)
+	if err == nil && !initialized {
+		return errNotCreated
+	}
+	return err
 }
 
 // complete must be called when the database works.

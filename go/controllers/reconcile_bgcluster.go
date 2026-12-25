@@ -47,8 +47,21 @@ func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, s
 // reconcileWorkers creates and updates the wanted workers and retires the others. It returns the
 // names of the wanted workers and the Citus groups of the workers that are still being retired.
 func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, sharded *bestgresv1.BGShardedCluster, report *topology.Report) (wanted []string, retiring []int, err error) {
+	// While the version changes, the set of workers stays as it is
+	stopping, changing, err := r.changingMembers(ctx, sharded)
+	if err != nil {
+		return nil, nil, err
+	}
 	for index := 0; index < int(sharded.Spec.Shards); index++ {
 		name := topology.WorkerName(sharded.Name, index)
+		if changing {
+			if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: sharded.Namespace}, &bestgresv1.BGCluster{}); errors.IsNotFound(err) {
+				wanted = append(wanted, name)
+				continue
+			} else if err != nil {
+				return nil, nil, err
+			}
+		}
 		spec := sharded.Spec.Workers
 		spec.Extensions = sharded.Spec.Extensions
 		// More workers than the source had start empty
@@ -83,7 +96,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 		if topology.WorkerIndex(group) < int(sharded.Spec.Shards) {
 			continue
 		}
-		if !isBeingDeleted(worker) && worker.DeletionTimestamp == nil {
+		if !isBeingDeleted(worker) && worker.DeletionTimestamp == nil && !stopping {
 			retire := func() error { return r.retireWorker(ctx, sharded, worker, group, report) }
 			if followsShardedSource(sharded) {
 				retire = func() error { return r.retireStandbyWorker(ctx, sharded, worker, group) }
@@ -183,6 +196,25 @@ func (r *BGShardedClusterReconciler) deleteWorker(ctx context.Context, worker *b
 		}
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, worker, client.Preconditions{UID: &worker.UID}))
+}
+
+// changingMembers tells whether members are being stopped for a new major version, and whether any
+// still runs another image than wanted. A new worker could have another version than the others then.
+func (r *BGShardedClusterReconciler) changingMembers(ctx context.Context, sharded *bestgresv1.BGShardedCluster) (stopping, changing bool, err error) {
+	members := &bestgresv1.BGClusterList{}
+	if err := r.List(ctx, members, client.InNamespace(sharded.Namespace), client.MatchingLabels{bgClusterPartOfLabel: sharded.Name}); err != nil {
+		return false, false, err
+	}
+	for i := range members.Items {
+		member := &members.Items[i]
+		image := wantedImage(sharded.Spec.Workers.Image)
+		if member.Labels[bgClusterRoleLabel] == coordinatorRole {
+			image = wantedImage(sharded.Spec.Coordinator.Image)
+		}
+		stopping = stopping || member.Status.Upgrade.IsStopping()
+		changing = changing || upgradeRunning(member) || member.Status.Image != "" && member.Status.Image != image
+	}
+	return stopping, changing, nil
 }
 
 func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharded *bestgresv1.BGShardedCluster, name string, group int, spec bestgresv1.BGClusterSpec) error {

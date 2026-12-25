@@ -69,7 +69,7 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 			return rolloutStep{message: "waiting for " + behind + " to be in sync", updating: step.updating}, nil
 		}
 		logger.Info("Requesting a switchover", "Leader", step.switchover.Name)
-		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name)
+		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name, "")
 	}
 	logger.Info("Replacing outdated pod", "Pod.Name", step.replace.Name)
 	// The precondition keeps this from deleting the replacement pod
@@ -90,7 +90,12 @@ func rolloutStepOf(ctx context.Context, reader client.Reader, bgCluster *bestgre
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return rolloutStep{}, "", err
 	}
-	return nextRolloutStep(pods.Items, sts.Status.UpdateRevision, bgCluster.Name, int(*sts.Spec.Replicas)), sts.Status.UpdateRevision, nil
+	step := nextRolloutStep(pods.Items, sts.Status.UpdateRevision, bgCluster.Name, int(*sts.Spec.Replicas))
+	if wanted := wantedInstances(bgCluster); step.done && wanted != *sts.Spec.Replicas {
+		// Look again soon: what nextReplicas waits for can be a state of Patroni, which causes no event
+		step = rolloutStep{message: fmt.Sprintf("changing from %d to %d instances", *sts.Spec.Replicas, wanted)}
+	}
+	return step, sts.Status.UpdateRevision, nil
 }
 
 // nextRolloutStep replaces one pod at a time, replicas before the primary, and only while all other
@@ -214,9 +219,13 @@ func isStartFailure(reason string) bool {
 	return reason != "" && reason != "ContainerCreating" && reason != "PodInitializing"
 }
 
-// requestSwitchover asks Patroni to hand over to the replica that is furthest ahead, in the way that
-// patronictl does. Patroni removes the request when it is done, or when no replica is good enough.
-func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader string) error {
+// requestSwitchover asks Patroni to hand over, in the way that patronictl does. Without a candidate it
+// is to the replica that is furthest ahead. Patroni removes the request when it is done, or when no replica is good enough.
+func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader, candidate string) error {
+	request := map[string]string{"leader": leader}
+	if candidate != "" {
+		request["member"] = candidate
+	}
 	cm := &corev1.ConfigMap{}
 	key := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-failover", Namespace: bgCluster.Namespace}
 	err := r.Get(ctx, key, cm)
@@ -225,7 +234,7 @@ func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *
 		if group := bgCluster.Labels[topology.GroupLabel]; group != "" {
 			labels[topology.GroupLabel] = group
 		}
-		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: labels, Annotations: map[string]string{"leader": leader}}}
+		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: labels, Annotations: request}}
 		if err := ctrl.SetControllerReference(bgCluster, cm, r.Scheme); err != nil {
 			return err
 		}
@@ -240,7 +249,9 @@ func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *
 	if cm.Annotations == nil {
 		cm.Annotations = map[string]string{}
 	}
-	cm.Annotations["leader"] = leader
+	for key, value := range request {
+		cm.Annotations[key] = value
+	}
 	return r.Update(ctx, cm)
 }
 
@@ -272,9 +283,11 @@ func (r *BGClusterReconciler) memberBefore(ctx context.Context, bgCluster *bestg
 		if !known || other >= group {
 			continue
 		}
+		// Its new image is still being checked
+		upcoming := member.Status.Image != wantedImage(member.Spec.Image) && upgradeRunning(member)
 		if step, _, err := rolloutStepOf(ctx, r.uncached(), member); err != nil {
 			return "", err
-		} else if !step.done {
+		} else if upcoming || !step.done {
 			return member.Name, nil
 		}
 	}

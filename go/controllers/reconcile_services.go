@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"maps"
 	bestgresv1 "bestgres/api/v1"
 	"context"
 
@@ -71,7 +72,7 @@ func (r *BGClusterReconciler) reconcileService(ctx context.Context, bgCluster *b
                 Port:       5432,
                 TargetPort: intstr.FromInt(5432),
             }},
-            Selector: roleSelectorForBGCluster(bgCluster, primaryRole),
+            Selector: serviceSelector(bgCluster, primaryRole),
             Type:     corev1.ServiceTypeClusterIP,
         },
     }
@@ -120,7 +121,7 @@ func (r *BGClusterReconciler) reconcileReplicaService(ctx context.Context, bgClu
                 Port:       5432,
                 TargetPort: intstr.FromInt(5432),
             }},
-            Selector: roleSelectorForBGCluster(bgCluster, replicaRole),
+            Selector: serviceSelector(bgCluster, replicaRole),
             Type: corev1.ServiceTypeClusterIP,
         },
     }
@@ -198,3 +199,13 @@ func (r *BGClusterReconciler) reconcileReplicaService(ctx context.Context, bgClu
 
 //     return nil
 // }
+
+// serviceSelector selects no pod while the members of a sharded cluster are upgraded, so that no
+// client changes one member while another one is already converted
+func serviceSelector(bgCluster *bestgresv1.BGCluster, role string) map[string]string {
+	selector := maps.Clone(roleSelectorForBGCluster(bgCluster, role))
+	if closedForUpgrade(bgCluster) {
+		selector["bestgres.io/closed-for-upgrade"] = "true"
+	}
+	return selector
+}

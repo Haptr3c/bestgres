@@ -260,7 +260,8 @@ spec:
                   tag:
                     description: |-
                       Full image reference, including the registry. Without it the cluster follows the default image
-                      of the operator, so an operator upgrade can also update the database image.
+                      of the operator, so an operator upgrade can also update the database image. An image with another major version of
+                      PostgreSQL is refused.
                     type: string
                   workingDir:
                     default: /home/postgres
@@ -277,6 +278,33 @@ spec:
               patroniLogLevel:
                 default: INFO
                 type: string
+              postgresql:
+                description: PostgreSQL settings
+                properties:
+                  parameters:
+                    additionalProperties:
+                      description: ParameterValue is the value of a PostgreSQL parameter,
+                        written as in postgresql.conf but without quotes.
+                      maxLength: 2048
+                      type: string
+                    description: |-
+                      PostgreSQL configuration parameters, with their names in lower case. Changing them restarts
+                      the pods. Parameters that Bestgres or Patroni manage cannot be set.
+                    maxProperties: 200
+                    type: object
+                    x-kubernetes-validations:
+                    - message: parameter names must be in lower case
+                      rule: self.all(name, name.matches('^[a-z_][a-z0-9_]*([.][a-z_][a-z0-9_]*)?$'))
+                    - message: this parameter is managed by Bestgres or Patroni
+                      rule: self.all(name, !(name in ['archive_command', 'archive_library',
+                        'archive_mode', 'cluster_name', 'config_file', 'data_directory',
+                        'external_pid_file', 'hba_file', 'hot_standby', 'ident_file',
+                        'listen_addresses', 'password_encryption', 'port', 'primary_conninfo',
+                        'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file',
+                        'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names',
+                        'unix_socket_directories', 'wal_level', 'wal_log_hints'])
+                        && !name.startsWith('recovery_target'))
+                type: object
               replicationMode:
                 default: synchronous
                 description: |-
@@ -289,6 +317,68 @@ spec:
                 - synchronous
                 - strict
                 type: string
+              resources:
+                description: |-
+                  CPU and memory of every database pod. Without memory settings here, PostgreSQL keeps its
+                  small defaults. With them, shared_buffers defaults to a quarter and effective_cache_size to
+                  three quarters of the memory request, or of the limit if there is no request.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
               restore:
                 description: Create the cluster from existing backups instead of an
                   empty database
@@ -385,6 +475,70 @@ spec:
                 - message: set at most one of targetTime, targetName and targetLSN
                   rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
                     x).size() <= 1'
+              scheduling:
+                description: Which nodes the pods run on
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: Only use nodes with all of these labels
+                    type: object
+                  spread:
+                    default: Preferred
+                    description: |-
+                      Whether instances of the cluster may share a node. Preferred spreads them when possible.
+                      Required leaves an instance pending when there is no separate node for it.
+                    enum:
+                    - Preferred
+                    - Required
+                    type: string
+                  spreadOver:
+                    default: kubernetes.io/hostname
+                    description: Node label that instances are spread over, such as
+                      topology.kubernetes.io/zone
+                    minLength: 1
+                    type: string
+                  tolerations:
+                    description: Allow nodes with these taints
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                type: object
               standby:
                 description: Create the cluster as a read-only copy that follows another
                   cluster, usually in another region
@@ -617,6 +771,10 @@ spec:
                   - ready
                   type: object
                 type: array
+              image:
+                description: The database image in use. It follows spec.image when
+                  that was checked and the database upgraded.
+                type: string
               message:
                 description: What is wrong or what the cluster is waiting for
                 type: string
@@ -629,8 +787,8 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Creating, Ready, Updating, Degraded, Unavailable, Stopped
-                  or Error
+                description: Creating, Ready, Updating, Upgrading, Degraded, Unavailable,
+                  Stopped or Error
                 type: string
               primary:
                 description: Pod that accepts writes
@@ -676,8 +834,162 @@ spec:
                 required:
                 - pendingSegments
                 type: object
-            required:
-            - nodes
+              upgrade:
+                description: The latest change of the image
+                properties:
+                  extensions:
+                    description: The extension images to change to, and the ones that
+                      the instances have
+                    items:
+                      description: ExtensionSpec adds the files of an extension to
+                        the database without changing the database image
+                      properties:
+                        create:
+                          description: |-
+                            Extensions to create, and to update when the image has a newer version, such as vector. They are
+                            never dropped. Without this, run CREATE EXTENSION yourself.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          type: array
+                        databases:
+                          description: |-
+                            Databases to create them in. The default is postgres, or the Citus database of a sharded cluster.
+                            A database that does not exist yet gets them once it does.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          type: array
+                        image:
+                          description: |-
+                            Image with the control and SQL files in /share/extension and the libraries in /lib. It has to be
+                            built for the PostgreSQL major version, Linux distribution and architecture of the database image.
+                          minLength: 1
+                          type: string
+                        imagePullPolicy:
+                          description: When to pull the image. The default is Always
+                            for the tag latest and otherwise IfNotPresent.
+                          enum:
+                          - Always
+                          - IfNotPresent
+                          - Never
+                          type: string
+                        name:
+                          description: Name of the mount, unique in the cluster. The
+                            image is mounted at /extensions/<name>.
+                          maxLength: 40
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        sharedPreloadLibraries:
+                          description: Libraries to load when Postgres starts, for
+                            extensions that ask for it
+                          items:
+                            pattern: ^[A-Za-z0-9_.-]+$
+                            type: string
+                          type: array
+                      required:
+                      - image
+                      - name
+                      type: object
+                    type: array
+                  failure:
+                    description: Why the upgrade is rolled back
+                    type: string
+                  finishedAt:
+                    format: date-time
+                    type: string
+                  fromSystemID:
+                    description: System identifiers of the database before and after
+                      an upgrade to another major version
+                    type: string
+                  fromVersion:
+                    description: PostgreSQL versions of the images
+                    type: string
+                  image:
+                    description: The image to change to
+                    type: string
+                  majorVersion:
+                    description: The major version to upgrade to. Not set if it stays
+                      the same
+                    format: int32
+                    type: integer
+                  message:
+                    description: What is happening, or why it failed
+                    type: string
+                  phase:
+                    description: |-
+                      Checking, Preparing, Stopping, Converting, RollingBack, Switching, Starting, Finishing, Completed or
+                      Failed. The members of a sharded cluster also wait for each other in Checked, Quiescing, Converted
+                      and Started.
+                    type: string
+                  runningExtensions:
+                    items:
+                      description: ExtensionSpec adds the files of an extension to
+                        the database without changing the database image
+                      properties:
+                        create:
+                          description: |-
+                            Extensions to create, and to update when the image has a newer version, such as vector. They are
+                            never dropped. Without this, run CREATE EXTENSION yourself.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          type: array
+                        databases:
+                          description: |-
+                            Databases to create them in. The default is postgres, or the Citus database of a sharded cluster.
+                            A database that does not exist yet gets them once it does.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          type: array
+                        image:
+                          description: |-
+                            Image with the control and SQL files in /share/extension and the libraries in /lib. It has to be
+                            built for the PostgreSQL major version, Linux distribution and architecture of the database image.
+                          minLength: 1
+                          type: string
+                        imagePullPolicy:
+                          description: When to pull the image. The default is Always
+                            for the tag latest and otherwise IfNotPresent.
+                          enum:
+                          - Always
+                          - IfNotPresent
+                          - Never
+                          type: string
+                        name:
+                          description: Name of the mount, unique in the cluster. The
+                            image is mounted at /extensions/<name>.
+                          maxLength: 40
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        sharedPreloadLibraries:
+                          description: Libraries to load when Postgres starts, for
+                            extensions that ask for it
+                          items:
+                            pattern: ^[A-Za-z0-9_.-]+$
+                            type: string
+                          type: array
+                      required:
+                      - image
+                      - name
+                      type: object
+                    type: array
+                  startedAt:
+                    format: date-time
+                    type: string
+                  systemID:
+                    type: string
+                  toVersion:
+                    type: string
+                required:
+                - image
+                - phase
+                type: object
             type: object
         type: object
     served: true

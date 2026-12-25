@@ -33,6 +33,13 @@ const (
 	actionRetryDelay = 30 * time.Second
 	// rebalanceRetryDelay is the pause after a rebalance or drain that started and then failed
 	rebalanceRetryDelay = 2 * time.Minute
+	// daemonTimeout is how long a transaction of the Citus maintenance daemon may take. Normally that is
+	// a matter of milliseconds.
+	daemonTimeout = time.Minute
+	// switchoverTimeout is how long Patroni may keep a switchover open for a worker that is going away
+	switchoverTimeout = time.Minute
+	// lockTimeoutSQL limits how long an action waits for others, so that the next round can solve the problem
+	lockTimeoutSQL = "SET lock_timeout = '30s';\n"
 	// sqlTimeout is generous because planning a rebalance reads the size of every shard
 	sqlTimeout = 10 * time.Minute
 )
@@ -173,11 +180,24 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		return err
 	}
 
+	if err := m.endStuckDaemon(ctx); err != nil {
+		return err
+	}
+
+	if err := m.endStuckSwitchover(ctx, state); err != nil {
+		return err
+	}
+
+	upgrading, err := m.isUpgrading(ctx)
+	if err != nil {
+		return err
+	}
+
 	m.trackRequest(state)
 	now := time.Now()
 	m.trackMissing(state, now)
 	// Every action changes the outcome of the next decision. A failed one is not picked again.
-	for action := m.nextAction(state, now); action != nil && !state.restoring(); action = m.nextAction(state, now) {
+	for action := m.nextAction(state, now); action != nil && !state.restoring() && !upgrading; action = m.nextAction(state, now) {
 		m.execute(ctx, action, state, now)
 		// Report the result, not the state from before the action
 		if err := m.readCitus(ctx, &state); err != nil {
@@ -198,6 +218,16 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 		return err
 	}
 	return m.publish(ctx, string(encoded))
+}
+
+// isUpgrading tells whether members are being converted to a new major version. Nothing may start to
+// move shards then.
+func (m *citusManager) isUpgrading(ctx context.Context) (bool, error) {
+	members := &bestgresv1.BGClusterList{}
+	if err := m.client.List(ctx, members, client.InNamespace(namespace), client.MatchingLabels{bgClusterPartOfLabel: m.shardedName}); err != nil {
+		return false, fmt.Errorf("failed to list the members: %w", err)
+	}
+	return slices.ContainsFunc(members.Items, func(member bestgresv1.BGCluster) bool { return member.Status.Upgrade.IsStopping() }), nil
 }
 
 // nextAction picks the most urgent change, or nil if Citus is as it should be. It also forgets the
@@ -378,7 +408,7 @@ func removeGroupSQL(nodes []citusNode, group int) string {
 
 func (m *citusManager) execute(ctx context.Context, action *citusAction, state citusState, now time.Time) {
 	log.Printf("Citus: %s", action.description)
-	output, err := queryPsql(ctx, m.database, action.sql)
+	output, err := queryPsql(ctx, m.database, lockTimeoutSQL+action.sql)
 	if err == nil && action.mustMove && strings.TrimSpace(output) == "0" {
 		err = errors.New("Citus found no worker that can take the shards")
 	}
@@ -560,6 +590,52 @@ SELECT coalesce(json_agg(q), '[]') FROM (
                     ORDER BY task_id LIMIT 1), '') AS message
     FROM pg_dist_background_job j WHERE job_type = 'rebalance'
    ORDER BY job_id DESC LIMIT 1) q`
+
+// Citus starts the daemon again after it ended
+var stuckDaemonSQL = fmt.Sprintf(`
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+ WHERE backend_type LIKE 'Citus Maintenance Daemon%%' AND datname = current_database()
+   AND xact_start < now() - interval '%d seconds'`, int(daemonTimeout.Seconds()))
+
+// endStuckDaemon ends a maintenance daemon that waits for a member that is gone. Citus has no timeout
+// for that. If the node of a member fails, the daemon waits until the kernel gives up on the connection,
+// for 15 minutes or longer. In that time no member can join, a replaced one stays out of sync, and no
+// shards move.
+func (m *citusManager) endStuckDaemon(ctx context.Context) error {
+	output, err := queryPsql(ctx, m.database, stuckDaemonSQL)
+	if err != nil {
+		return fmt.Errorf("failed to check the Citus maintenance daemon: %w", err)
+	}
+	if ended := strings.TrimSpace(output); ended != "" && ended != "0" {
+		log.Printf("Citus: ended a maintenance daemon that was stuck for more than %s", daemonTimeout)
+	}
+	return nil
+}
+
+// stuckSwitchoverSQL finds the connection by its name, which ends with the database in newer versions
+var stuckSwitchoverSQL = fmt.Sprintf(`
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+WHERE application_name LIKE 'Patroni citus%%' AND datname = current_database()
+  AND state = 'idle in transaction' AND state_change < now() - interval '%d seconds'`, int(switchoverTimeout.Seconds()))
+
+// endStuckSwitchover ends a transaction in which Patroni waits for the next primary of a worker that
+// is going away. Patroni opens it when the last primary stops, to hold back queries, and it blocks
+// every other change to the nodes. Without other work Patroni never gives up on it. For a worker that
+// stays, waiting is right.
+func (m *citusManager) endStuckSwitchover(ctx context.Context, state citusState) error {
+	retired := func(node citusNode) bool { return topology.WorkerIndex(node.Group) >= state.desired }
+	if !slices.ContainsFunc(state.nodes, retired) {
+		return nil
+	}
+	output, err := queryPsql(ctx, m.database, stuckSwitchoverSQL)
+	if err != nil {
+		return fmt.Errorf("failed to check for a stuck switchover: %w", err)
+	}
+	if ended := strings.TrimSpace(output); ended != "" && ended != "0" {
+		log.Printf("Citus: ended a switchover of Patroni that was stuck for more than %s", switchoverTimeout)
+	}
+	return nil
+}
 
 func (m *citusManager) readCitus(ctx context.Context, state *citusState) error {
 	output, err := queryPsql(ctx, m.database, citusNodesSQL)
