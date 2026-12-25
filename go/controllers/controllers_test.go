@@ -289,18 +289,28 @@ func TestRestartRunsOnePodAtATime(t *testing.T) {
 	}
 }
 
-func TestUnimplementedOperationFails(t *testing.T) {
+// Taking both instances down could promote a replica that misses the last commits
+func TestStaleCacheDoesNotRestartTwoPods(t *testing.T) {
+	ctx := context.Background()
+	cluster := newCluster("db", 2)
+	start := time.Now()
 	ops := &bestgresv1.BGDbOps{
 		ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: testNamespace},
-		Spec:       bestgresv1.BGDbOpsSpec{BGCluster: "db", Op: "vacuum"},
+		Spec:       bestgresv1.BGDbOpsSpec{BGCluster: "db", Op: "restart"},
+		Status:     bestgresv1.BGDbOpsStatus{Status: dbOpsInProgress, StartedAt: &metav1.Time{Time: start}},
 	}
-	c, scheme := newFakeClient(t, ops)
-	r := &BGDbOpsReconciler{Client: c, Scheme: scheme}
-	if _, err := r.Reconcile(context.Background(), request("op")); err != nil {
+	primary := newPod(cluster, "db-0", "master", start.Add(-time.Hour), true)
+	replaced := newPod(cluster, "db-1", "replica", start.Add(time.Minute), true)
+	down := newPod(cluster, "db-1", "replica", start.Add(time.Minute), false)
+	cached, scheme := newFakeClient(t, cluster, ops, primary, replaced)
+	current, _ := newFakeClient(t, primary, down)
+
+	r := &BGDbOpsReconciler{Client: cached, Scheme: scheme, APIReader: current}
+	if _, err := r.Reconcile(ctx, request("op")); err != nil {
 		t.Fatal(err)
 	}
-	if got := get(t, c, "op", &bestgresv1.BGDbOps{}).Status; got.Status != dbOpsFailed || got.Message == "" {
-		t.Errorf("status: %+v", got)
+	if !exists(t, cached, "db-0", &corev1.Pod{}) {
+		t.Error("the primary was stopped while the replica was down")
 	}
 }
 

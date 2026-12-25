@@ -46,8 +46,10 @@ wait_for 240 2 field bgcluster shop-worker-1 '{.status.readyInstances}'
 kubectl delete pod "$(primary shop-worker-1)" --wait=false
 # Either pod can be the next primary
 wait_for 120 00000002 app shop-worker-1 "SELECT left(pg_walfile_name(pg_current_wal_lsn()), 8)"
+# Citus refuses new tables until it has told all workers about the new primary
 knows_primary() {
-  [[ "$(app shop-coordinator "SELECT nodename FROM pg_dist_node WHERE groupid = 2 AND noderole = 'primary'")" == \
+  [[ "$(app shop-coordinator "SELECT nodename FROM pg_dist_node WHERE groupid = 2 AND noderole = 'primary'
+    AND (SELECT bool_and(metadatasynced) FROM pg_dist_node WHERE noderole = 'primary')")" == \
     "$(kubectl get pod "$(primary shop-worker-1)" -o 'jsonpath={.status.podIP}')" ]] && echo yes
 }
 wait_for 120 yes knows_primary
