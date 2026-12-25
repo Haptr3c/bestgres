@@ -39,12 +39,13 @@ point-runner-restarts    | RestorePoint | holds  | StartShards=2 Txns={t1} MaxSc
 point-worker-joins       | RestorePoint | breaks | StartShards=1 Txns={} MaxScale=1 MaxFailover=0 MaxRestart=0 MaxAttempts=1 Async=FALSE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | NothingMissing
 point-failover           | RestorePoint | breaks | StartShards=2 Txns={} MaxScale=0 MaxFailover=1 MaxRestart=0 MaxAttempts=1 Async=TRUE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | Restorable
 point-failover-later     | RestorePoint | breaks | StartShards=2 Txns={} MaxScale=0 MaxFailover=1 MaxRestart=0 MaxAttempts=1 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=FALSE CheckAgain=TRUE | Restorable
-point-fixed              | RestorePoint | holds  | StartShards=1 Txns={} MaxScale=1 MaxFailover=1 MaxRestart=1 MaxAttempts=2 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=TRUE CheckAgain=TRUE | Restorable NothingMissing
+point-pr6                | RestorePoint | holds  | StartShards=1 Txns={} MaxScale=1 MaxFailover=1 MaxRestart=1 MaxAttempts=2 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=TRUE CheckAgain=TRUE | Restorable NothingMissing
 
 # --- A restore whose container is killed
 restore-interrupted      | InterruptedRestore | breaks | Target=3 MaxKills=3 OnRestart="nothing" | ReadyMeansRestored
 restore-wiped            | InterruptedRestore | breaks | Target=3 MaxKills=3 OnRestart="wipe" | ReadyMeansRestored GetsThere
 restore-fixed            | InterruptedRestore | holds  | Target=3 MaxKills=3 OnRestart="wipe_and_unlock" | ReadyMeansRestored GetsThere
+restore-pr6              | InterruptedRestore | holds  | Target=3 MaxKills=3 OnRestart="datadir" | ReadyMeansRestored GetsThere
 
 # --- Promoting a standby cluster (standalone)
 standby-reaches-end      | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst=FALSE | NeverPromotes

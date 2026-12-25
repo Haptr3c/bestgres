@@ -25,27 +25,29 @@ You cannot say that Bestgres is proven correct, or free of bugs. Leave out every
 
 | Model | What always holds | Limits |
 | --- | --- | --- |
-| [ShardDrain](ShardDrain.tla) | The volumes of a worker are never deleted while Citus has a shard there, **if the operator checks a marked worker without its cache, see below** | 1 retired worker; 1 shard with 3 changes of `spec.shards` and 1 eviction, or 1 shard with 2 changes and 1 restart of the operator, or 2 shards with 1 change; no coordinator failover |
-| [MoveFailover](MoveFailover.tla) | No confirmed write is lost when shards move and any member fails over, **with synchronous replication**, the default for sharded clusters since PR 18 | 1 shard, 3 writes, 3 moves, 3 failovers |
+| [ShardDrain](ShardDrain.tla) | The volumes of a worker are never deleted while Citus has a shard there, since PR 18 | 1 retired worker; 1 shard with 3 changes of `spec.shards` and 1 eviction, or 1 shard with 2 changes and 1 restart of the operator, or 2 shards with 1 change; no coordinator failover |
+| [MoveFailover](MoveFailover.tla) | No confirmed write is lost when shards move and any member fails over, **with synchronous replication**, the default since PR 19 | 1 shard, 3 writes, 3 moves, 3 failovers |
 | [RebalanceRequest](RebalanceRequest.tla) | An operation is only `Completed` if its rebalance finished, and its request never runs again once the operator has removed it | 2 operations, 2 restarts or failovers |
-| [RestorePoint](RestorePoint.tla) | A completed restore point has every distributed transaction on all workers or on none, and everything committed before `status.time` | 2 workers, 2 transactions, or 1 with a restart of the coordinator pod; no failover, no worker being added |
+| [RestorePoint](RestorePoint.tla) | A completed restore point has every distributed transaction on all workers or on none, and everything committed before `status.time` | 2 workers, 2 transactions, or 1 with a restart of the coordinator pod; no failover, no worker being added. With PR 6 also 1 worker being added, 1 failover and 1 restart, but without transactions |
+| [InterruptedRestore](InterruptedRestore.tla) | A restored cluster is only ready at the point that was asked for, and gets there however it is interrupted, since PR 6 | 3 interruptions or failures |
 | [StandbyPromotion](StandbyPromotion.tla) | A promoted standby has everything that is in the bucket, if the bucket works and no pod fails during the promotion | 2 pods, 4 WAL files. Standalone clusters only |
 
 ### Problems the models found
 
-| Problem | Scenario | Also seen in |
-| --- | --- | --- |
-| A worker's volumes could be deleted while its pod was running, because the operator trusted a report from a moment without pods | `drain-before-pr15` | the Go code, in a unit test |
-| After a restart, an operator that reads an old state from the API server could delete the volumes of a new worker that has the same number as a deleted one | `drain-old-state` | the Go code of PR 18, in a unit test |
-| With asynchronous replication, a failover right after a shard moved can lose data that had long been replicated, or the whole shard | `move-default-worker`, `move-default-coordinator`, `drain-async-coordinator` | model only |
-| The last requested rebalance runs again after every restart or failover of the coordinator. Since PR 18 only until the operator has removed the request, moments after the end | `request-runs-again`, `request-pr18-window` | model only |
-| A restore whose container is killed while WAL is replayed comes up healthy at the wrong point | `restore-interrupted` | Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes |
-| A restore point can miss a worker that joins at that moment | `point-worker-joins` | model only |
-| A restore point can be `Completed` although a failover removed it, or be lost by a later one | `point-failover`, `point-failover-later` | model only |
-| A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only |
+| Problem | Scenario | Also seen in | Fixed by |
+| --- | --- | --- | --- |
+| A worker's volumes could be deleted while its pod was running, because the operator trusted a report from a moment without pods | `drain-before-pr15` | the Go code, in a unit test | PR 15 |
+| After a restart, an operator that reads an old state from the API server could delete the volumes of a new worker that has the same number as a deleted one | `drain-old-state` | the Go code of PR 18, in a unit test | PR 18 |
+| With asynchronous replication, a failover right after a shard moved can lose data that had long been replicated, or the whole shard | `move-default-worker`, `move-default-coordinator`, `drain-async-coordinator` | model only | PR 19 |
+| The last requested rebalance runs again after every restart or failover of the coordinator. Since PR 18 only until the operator has removed the request, moments after the end | `request-runs-again`, `request-pr18-window` | model only | PR 18 |
+| A restore whose container is killed while WAL is replayed comes up healthy at the wrong point | `restore-interrupted` | Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes | PR 6 |
+| A restore point can miss a worker that joins at that moment | `point-worker-joins` | model only | PR 6 |
+| A restore point can be `Completed` although a failover removed it, or be lost by a later one | `point-failover`, `point-failover-later` | model only | PR 6 |
+| A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only | PR 11, open |
 
-For each of them there is a scenario with a fix that holds: `drain`, `drain-old-state-checked`, `move-synchronous`, `request-pr18`,
-`point-fixed`, `restore-fixed` and `standby-fixed`. Whether the code has that fix is not something the checker can tell.
+The scenarios `drain`, `drain-old-state-checked`, `move-synchronous`, `request-pr18`, `point-pr6` and `restore-pr6`
+follow the fixed code and hold. `standby-fixed` is a proposal. Whether the code is written like its model is not
+something the checker can tell.
 
 ## Assumptions
 
@@ -64,8 +66,8 @@ Per model:
   People do not change `pg_dist_node`, the StatefulSet or `spec.instances` of a worker by hand. Except for
   `drain-async-coordinator`, a coordinator failover loses no transactions.
 - **MoveFailover:** a move fails if one of its members fails over before it commits. Clients write through the
-  coordinator. "Synchronous" means Patroni's `synchronous_mode`, and that nobody cancels a commit that waits for the replica.
-  The replica is always there. Without one, Patroni confirms commits alone, but then lets no other member take over.
+  coordinator. "Synchronous" means Patroni's `synchronous_mode` with one replica, and that nobody cancels a commit that waits for the replica.
+  Several replicas, of which a commit waits for any one (the quorum mode of PR 19), are not modelled. The replica is always there. Without one, Patroni confirms commits alone, but then lets no other member take over.
 - **RebalanceRequest:** automatic rebalancing is off. The coordinator pod reads the request and starts the job in one step.
 - **RestorePoint:** Citus 14.4, where `citus_create_restore_point` blocks commits on all nodes. Older versions block
   them only on the coordinator. Transactions on a single shard are not ordered across workers, which is how Citus works.

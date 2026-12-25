@@ -16,7 +16,7 @@ CONSTANTS
   Async,         \* TRUE: a failover may lose the last WAL of a member
   ArchiveUp,     \* TRUE: a replica that is promoted can read the repository, and first replays what is
                  \* there. PostgreSQL does this when restore_command is set, which backups do
-  \* Proposed fixes. FALSE is what the code does.
+  \* TRUE is what PR 6 does, FALSE is its first version.
   CheckTimeline, \* the timeline of every member must be the same before and after
   PinTimeline,   \* restore along the timeline the point was made on, not along the newest
   CheckAgain     \* check spec.shards and the Citus groups again once the restore point exists
@@ -131,8 +131,11 @@ RunReadsMembers ==
 RunChecksGroups ==
   /\ run.pc = "check"
   /\ run' = IF run.members = reg \cup {Coord}
-            THEN [pc |-> "create", members |-> run.members, tls |-> tl,
-                  before |-> {t \in Txns : txn[t] = "committed"}] ELSE Idle
+            THEN [pc |-> "timelines", members |-> run.members] ELSE Idle
+  /\ UNCHANGED <<wal, repl, lock, attempts, done>> /\ Rest
+RunReadsTimelines ==
+  /\ run.pc = "timelines"
+  /\ run' = [pc |-> "create", members |-> run.members, tls |-> tl, before |-> {t \in Txns : txn[t] = "committed"}]
   /\ UNCHANGED <<wal, repl, lock, attempts, done>> /\ Rest
 \* Waits for running commits, so any time can pass before this
 Lock ==
@@ -180,7 +183,7 @@ Next ==
   \/ \E t \in Txns : TxnPrepares(t) \/ TxnDecides(t) \/ \E w \in Range(Workers) : TxnResolves(t, w)
   \/ UserScales \/ \E w \in Range(Workers) : WorkerJoins(w)
   \/ \E m \in Members : Replicate(m) \/ Failover(m) \/ Archive(m) \/ Mark(m)
-  \/ RunReadsMembers \/ RunChecksGroups \/ Lock \/ Unlock \/ RunChecksAgain
+  \/ RunReadsMembers \/ RunChecksGroups \/ RunReadsTimelines \/ Lock \/ Unlock \/ RunChecksAgain
   \/ RunSwitchesWal \/ RunSeesArchived \/ RunRestarts
 Symmetry == Permutations(Txns)
 
