@@ -48,8 +48,18 @@ restore-fixed            | InterruptedRestore | holds  | Target=3 MaxKills=3 OnR
 restore-pr6              | InterruptedRestore | holds  | Target=3 MaxKills=3 OnRestart="datadir" | ReadyMeansRestored GetsThere
 
 # --- Promoting a standby cluster (standalone)
-standby-reaches-end      | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst=FALSE | NeverPromotes
-standby-calm             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=0 MaxFailovers=0 CatchUpFirst=FALSE | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
-standby-bucket-error     | StandbyPromotion | breaks | MaxWal=2 MaxOutages=1 MaxFailovers=0 CatchUpFirst=FALSE | SwitchoverKeepsAll
-standby-failover         | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst=FALSE | SwitchoverKeepsAll
-standby-fixed            | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=2 CatchUpFirst=TRUE | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-reaches-end      | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="nobody" | NeverPromotes
+standby-calm             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=0 MaxFailovers=0 CatchUpFirst="nobody" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-bucket-error     | StandbyPromotion | breaks | MaxWal=2 MaxOutages=1 MaxFailovers=0 CatchUpFirst="nobody" | SwitchoverKeepsAll
+standby-failover         | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="nobody" | SwitchoverKeepsAll
+standby-pr11             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=0 CatchUpFirst="connected" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-pr11-disconnected | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="connected" | SwitchoverKeepsAll
+standby-connected        | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=2 CatchUpFirst="everybody" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+
+# --- Promoting a standby of a sharded cluster. Without StaleCache, the runs with failovers are smaller
+sharded-reaches-end      | ShardedStandby | breaks | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=0 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | NeverPromotes
+sharded-first-version    | ShardedStandby | breaks | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=1 StaleCache=TRUE AllConnected=TRUE Fixed=FALSE | ShardsMatch AtRestorePoint
+sharded-two-workers      | ShardedStandby | holds  | Workers={"v","w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=0 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-old-state        | ShardedStandby | deep   | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=1 MaxRewind=1 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-disconnected     | ShardedStandby | breaks | Workers={"w"} MaxPoints=1 MaxFailovers=1 MaxPodLoss=0 MaxRewind=0 StaleCache=FALSE AllConnected=FALSE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-failover         | ShardedStandby | deep   | Workers={"w"} MaxPoints=2 MaxFailovers=1 MaxPodLoss=0 MaxRewind=0 StaleCache=FALSE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint

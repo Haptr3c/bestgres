@@ -5,7 +5,7 @@ TLC checker goes through **every** order in which the steps, crashes and stale r
 limits in [scenarios](scenarios).
 
 ```bash
-formal/check.sh              # all scenarios, about a minute. Needs Java 11
+formal/check.sh              # all scenarios, about two minutes. Needs Java 11
 formal/check.sh drain        # one scenario, with the counterexample if there is one
 formal/check.sh deep         # larger limits, a few minutes
 ```
@@ -30,7 +30,8 @@ You cannot say that Bestgres is proven correct, or free of bugs. Leave out every
 | [RebalanceRequest](RebalanceRequest.tla) | An operation is only `Completed` if its rebalance finished, and its request never runs again once the operator has removed it | 2 operations, 2 restarts or failovers |
 | [RestorePoint](RestorePoint.tla) | A completed restore point has every distributed transaction on all workers or on none, and everything committed before `status.time` | 2 workers, 2 transactions, or 1 with a restart of the coordinator pod; no failover, no worker being added. With PR 6 also 1 worker being added, 1 failover and 1 restart, but without transactions |
 | [InterruptedRestore](InterruptedRestore.tla) | A restored cluster is only ready at the point that was asked for, and gets there however it is interrupted, since PR 6 | 3 interruptions or failures |
-| [StandbyPromotion](StandbyPromotion.tla) | A promoted standby has everything that is in the bucket, if the bucket works and no pod fails during the promotion | 2 pods, 4 WAL files. Standalone clusters only |
+| [StandbyPromotion](StandbyPromotion.tla) | A promoted standby has everything that is in the bucket, since PR 11, if no pod that was disconnected takes over during the promotion | 2 pods, 4 WAL files, 2 outages of the bucket. Standalone clusters only |
+| [ShardedStandby](ShardedStandby.tla) | All members of a sharded standby are promoted at the same restore point, if no pod that was disconnected takes over during the promotion | 2 restore points; 2 workers without failures, or 1 worker with 1 failover, or 1 worker with 1 lost coordinator pod and 1 operator restart. The number of workers does not change |
 
 ### Problems the models found
 
@@ -43,10 +44,11 @@ You cannot say that Bestgres is proven correct, or free of bugs. Leave out every
 | A restore whose container is killed while WAL is replayed comes up healthy at the wrong point | `restore-interrupted` | Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes | PR 6 |
 | A restore point can miss a worker that joins at that moment | `point-worker-joins` | model only | PR 6 |
 | A restore point can be `Completed` although a failover removed it, or be lost by a later one | `point-failover`, `point-failover-later` | model only | PR 6 |
-| A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only | PR 11, open |
+| A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only | PR 11, except for a disconnected pod (`standby-pr11-disconnected`) |
+| An operator that restarts and reads an old state could set an older target, or miss that the promotion had started. A new leader could also promote at a target it had not updated. Then the shards do not match | `sharded-first-version` | model only | the second version of the sharded standby, before it was merged |
 
-The scenarios `drain`, `drain-old-state-checked`, `move-synchronous`, `request-pr18`, `point-pr6` and `restore-pr6`
-follow the fixed code and hold. `standby-fixed` is a proposal. Whether the code is written like its model is not
+The scenarios `drain`, `drain-old-state-checked`, `move-synchronous`, `request-pr18`, `point-pr6`, `restore-pr6`,
+`standby-pr11` and all `sharded-...` except `sharded-first-version` follow the fixed code. Whether the code is written like its model is not
 something the checker can tell.
 
 ## Assumptions
@@ -73,8 +75,10 @@ Per model:
   them only on the coordinator. Transactions on a single shard are not ordered across workers, which is how Citus works.
 - **InterruptedRestore:** pgBackRest restores `pg_control` last, so Patroni does not start from half the files.
 - **StandbyPromotion:** the source is stopped or lost before the promotion. Bestgres does not check that, so two
-  clusters can accept writes if it is not. In `standby-fixed`, a promotion waits for every pod. If it
-  does not wait for a pod that is disconnected, and that pod then takes over, changes can still be missing.
+  clusters can accept writes if it is not. A promotion waits only for the pods that
+  are connected to the leader. The model counts whole WAL files, so it does not cover a pod that takes over with half a file.
+- **ShardedStandby:** the gate hands out exactly the WAL up to the restore point. The search for restore points in the
+  bucket always finds the newest one. A failover and an old state of the operator are not combined in one run.
 
 ## Changing the code
 
