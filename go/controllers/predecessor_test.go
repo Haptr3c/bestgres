@@ -8,6 +8,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -29,13 +30,14 @@ func TestStaleCacheDoesNotDeletePatroniState(t *testing.T) {
 	}
 }
 
-// Without these ConfigMaps, an instance that the StatefulSet still starts would create a second database
-func TestPatroniConfigMapsOutliveTheStatefulSet(t *testing.T) {
+// Without these ConfigMaps, an instance that still has access to them would create a second database
+func TestPatroniConfigMapsOutliveTheStatefulSetAndRole(t *testing.T) {
 	cluster := &bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "new"}}
 	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "set"}}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "role"}}
 	state := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: testNamespace,
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "bestgres.io/v1", Kind: "BGCluster", Name: "db", UID: "old", Controller: ptr.To(true)}}}}
-	c, scheme := newFakeClient(t, cluster, set, state)
+	c, scheme := newFakeClient(t, cluster, set, role, state)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
 	if err := r.reconcileConfigMaps(t.Context(), cluster); err != nil {
 		t.Fatal(err)
@@ -47,7 +49,7 @@ func TestPatroniConfigMapsOutliveTheStatefulSet(t *testing.T) {
 	for _, owner := range state.OwnerReferences {
 		owners[owner.UID] = true
 	}
-	if len(owners) != 2 || !owners["new"] || !owners["set"] {
+	if len(owners) != 3 || !owners["new"] || !owners["set"] || !owners["role"] {
 		t.Errorf("unexpected owners: %v", state.OwnerReferences)
 	}
 }

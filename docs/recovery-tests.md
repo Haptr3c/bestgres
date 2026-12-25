@@ -19,6 +19,7 @@ Some rules are checked at every write of the operator. For example, it must not 
 | Test | What it does |
 | --- | --- |
 | `TestRecoveryFromRandomFaults` | Random faults and random user actions |
+| `TestRecoveryFromDeletingAndCreatingAgain` | Random faults while a cluster is deleted and created again and again |
 | `TestRecoveryFromCrashAtEveryWrite` | One script, with a crash before or after each write that changes something |
 | `TestRecoveryFromStaleCacheAtEveryWrite` | The same script, with the cache of one kind a minute behind from each of those writes |
 | `TestSimulationIsRepeatable` | A seed gives the same run every time |

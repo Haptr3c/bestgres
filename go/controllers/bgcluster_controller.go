@@ -109,12 +109,12 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		}},
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
-		{"ConfigMaps", r.reconcileConfigMaps},
 		{"replica Service", r.reconcileReplicaService},
 		{"credentials Secret", r.reconcileSecret},
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
+		{"ConfigMaps", r.reconcileConfigMaps}, // after the Role, which becomes an owner of some of them
 		{"changes to the pods", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
 			return err

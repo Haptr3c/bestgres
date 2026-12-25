@@ -236,7 +236,9 @@ if kubectl logs sh-worker-0-0 -c sh-worker-0 | grep "Started command"; then fail
 wait_for 180 200000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM load"
 [[ "$(rows)" == 1000 ]] || fail "wrong row count after the forced delete"
 kubectl delete pod slow
-# With less to write, the next replica does not have to wait minutes for a checkpoint
+# With less to write, the next replica does not have to wait minutes for a checkpoint. Citus can't drop
+# tables until the worker, which has a new address, has the current metadata again.
+wait_for 120 t sql sh-coordinator "$SH_PASSWORD" "SELECT bool_and(metadatasynced) FROM pg_dist_node"
 sql sh-coordinator "$SH_PASSWORD" "DROP TABLE load"
 
 step "A worker starts again after everything in its container was killed"

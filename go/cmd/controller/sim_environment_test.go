@@ -26,9 +26,9 @@ import (
 // collector, Patroni and Citus. Each function takes at most one step and tells whether it did.
 
 const (
-	simFinalizer          = "sim/running" // keeps a deleted pod until it has stopped
-	volumeFinalizer       = "kubernetes.io/pvc-protection"
-	roleLabel             = "role"
+	simFinalizer    = "sim/running" // keeps a deleted pod until it has stopped
+	volumeFinalizer = "kubernetes.io/pvc-protection"
+	roleLabel       = "role"
 )
 
 // simVolume is what is on the disk of an instance
@@ -183,6 +183,7 @@ func (s *simulation) createPod(set *appsv1.StatefulSet, ordinal int, revision st
 // Garbage collector
 
 func (s *simulation) collectGarbage() bool {
+	steps := []func(){}
 	for _, kind := range sortedKeys(s.server.objects) {
 		for _, name := range s.server.names(kind) {
 			object := s.server.objects[kind][name]
@@ -196,19 +197,25 @@ func (s *simulation) collectGarbage() bool {
 					alive = append(alive, owner)
 				}
 			}
-			if len(alive) == len(owners) {
-				continue
+			switch {
+			case len(alive) == len(owners):
+			case len(alive) == 0:
+				steps = append(steps, func() {
+					s.log("garbage collector deletes %s %s", kind, name)
+					s.server.must(s.server.delete(object, nil))
+				})
+			default:
+				steps = append(steps, func() {
+					object = object.DeepCopyObject().(client.Object)
+					object.SetOwnerReferences(alive)
+					s.server.must(s.server.update(object, false))
+				})
 			}
-			if len(alive) == 0 {
-				s.log("garbage collector deletes %s %s", kind, name)
-				s.server.must(s.server.delete(object, nil))
-				return true
-			}
-			object = object.DeepCopyObject().(client.Object)
-			object.SetOwnerReferences(alive)
-			s.server.must(s.server.update(object, false))
-			return true
 		}
+	}
+	if len(steps) > 0 {
+		pick(s.random, steps)() // it works on many objects at once, in no particular order
+		return true
 	}
 	// A volume is only released when no pod uses it
 	for _, claim := range all[*corev1.PersistentVolumeClaim](s.server) {
@@ -365,6 +372,8 @@ func (s *simulation) podStep(name string) bool {
 		return true
 	}
 	switch {
+	case volume.system == "" && system == "" && s.server.objects["Role"][pod.Labels[bgClusterNameLabel]] == nil:
+		return false // Patroni can't take the lock for the first start without access to the API
 	case volume.system == "" && system == "":
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)

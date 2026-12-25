@@ -123,8 +123,7 @@ func (s *simulation) fail(format string, args ...any) {
 // with the bug. SIM_STRICT=1 ignores the list.
 var knownProblems = []struct {
 	name, pattern string
-}{
-}
+}{}
 
 func knownProblem(problem string) string {
 	if os.Getenv("SIM_STRICT") != "" {
@@ -808,6 +807,28 @@ func (s *simulation) randomFaults() {
 	}
 }
 
+// runRecreate deletes a cluster again and again while it starts, and creates it again
+func (s *simulation) runRecreate() {
+	s.randomFaults()
+	s.log("faults: %+v", s.faults)
+	s.startOperator()
+	s.chaos = true
+	for range 5 + s.random.IntN(10) {
+		if standalone := find[*bestgresv1.BGCluster](s.server, "db"); standalone == nil {
+			s.createStandalone()
+		} else {
+			s.log("user deletes BGCluster db")
+			s.server.must(s.server.delete(standalone, nil))
+		}
+		for range s.random.IntN(300) {
+			if s.step(); s.failure != nil {
+				return
+			}
+		}
+	}
+	s.finish()
+}
+
 func (s *simulation) runRandom() {
 	s.randomFaults()
 	s.log("faults: %+v", s.faults)
@@ -910,9 +931,15 @@ func simEnv(t *testing.T, name string, fallback uint64) uint64 {
 
 // TestRecoveryFromRandomFaults runs many simulations. SIM_SEED sets the first seed and SIM_RUNS the
 // number of runs. With only SIM_SEED, it repeats that one run.
-func TestRecoveryFromRandomFaults(t *testing.T) {
+func TestRecoveryFromRandomFaults(t *testing.T) { randomRuns(t, 60, (*simulation).runRandom) }
+
+// TestRecoveryFromDeletingAndCreatingAgain is the same for a cluster that is deleted while it starts
+func TestRecoveryFromDeletingAndCreatingAgain(t *testing.T) {
+	randomRuns(t, 60, (*simulation).runRecreate)
+}
+
+func randomRuns(t *testing.T, runs uint64, run func(*simulation)) {
 	simSetup()
-	runs := uint64(60)
 	if os.Getenv("SIM_SEED") != "" {
 		runs = 1
 	}
@@ -920,7 +947,7 @@ func TestRecoveryFromRandomFaults(t *testing.T) {
 	for seed := first; seed < first+simEnv(t, "SIM_RUNS", runs); seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
-			simulate(t, seed, (*simulation).runRandom).report(t)
+			simulate(t, seed, run).report(t)
 		})
 	}
 }

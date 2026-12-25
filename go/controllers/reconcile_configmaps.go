@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,12 +35,17 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	}
 
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
-	// name would find the identity of the old one and refuse to start. But as long as there is a
-	// StatefulSet, it can start another instance, which would create a second, empty database without
-	// them. The garbage collector waits until both owners are gone.
-	sts := &appsv1.StatefulSet{}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); client.IgnoreNotFound(err) != nil {
-		return err
+	// name would find the identity of the old one and refuse to start. But without them, an instance
+	// that starts for the first time would create a second, empty database. That takes a StatefulSet
+	// that creates the pod or a Role that gives it access, so the garbage collector waits until all
+	// three owners are gone.
+	owners := []client.Object{}
+	for _, owner := range []client.Object{&appsv1.StatefulSet{}, &rbacv1.Role{}} {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), owner); err == nil {
+			owners = append(owners, owner)
+		} else if !errors.IsNotFound(err) {
+			return err
+		}
 	}
 	for _, cmName := range patroniConfigMapNames(bgCluster) {
 		if err := wait.ExponentialBackoff(wait.Backoff{
@@ -61,8 +67,8 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 			}
 
 			before := cm.DeepCopy()
-			if sts.UID != "" {
-				if err := controllerutil.SetOwnerReference(sts, cm, r.Scheme); err != nil {
+			for _, owner := range owners {
+				if err := controllerutil.SetOwnerReference(owner, cm, r.Scheme); err != nil {
 					return false, err
 				}
 			}
@@ -131,12 +137,13 @@ func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster 
 		return false, err
 	}
 	for i := range pods.Items {
-		if pods.Items[i].DeletionTimestamp != nil {
+		// Without its StatefulSet, a pod that still has an owner is about to be deleted as well
+		if pods.Items[i].DeletionTimestamp != nil || metav1.GetControllerOf(&pods.Items[i]) != nil {
 			return false, nil
 		}
 	}
 	if len(pods.Items) > 0 {
-		// Only the StatefulSet was deleted. The new one takes over its pods, which still need the ConfigMaps.
+		// Only the StatefulSet was deleted, with --cascade=orphan. The new one takes over its pods, which still need the ConfigMaps.
 		return true, nil
 	}
 
