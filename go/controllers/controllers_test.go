@@ -195,7 +195,7 @@ func TestShardedClusterSharesCredentialsAndReportsReadiness(t *testing.T) {
 	if got := status(); got != shardedClusterProgressing {
 		t.Errorf("status before the workers are known to be in Citus: got %q", got)
 	}
-	setReport(t, c, "sh", &topology.Report{Generation: 1, Groups: []topology.Group{{Group: 1, AcceptsShards: true}}, RunningGroups: []int{1}})
+	setReport(t, c, "sh", &topology.Report{Generation: 1, Groups: []topology.Group{{Group: 1, AcceptsShards: true}}})
 	if got := status(); got != shardedClusterReady {
 		t.Errorf("status with all members ready: got %q", got)
 	}
