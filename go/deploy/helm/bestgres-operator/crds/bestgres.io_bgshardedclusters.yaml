@@ -311,6 +311,11 @@ spec:
                           the source cluster. The standby has the same database roles, so it needs the same passwords.
                         minLength: 1
                         type: string
+                      force:
+                        description: |-
+                          Promote even if the repository cannot be read or its changes cannot be applied. Changes that
+                          were not applied yet are lost.
+                        type: boolean
                       processMax:
                         default: 4
                         description: Number of processes used to fetch files
@@ -322,7 +327,8 @@ spec:
                         default: false
                         description: |-
                           Stop following the source and accept writes. This cannot be undone. It does not stop the
-                          source, so make sure that nothing writes to it any more.
+                          source, so make sure that nothing writes to it any more. The promotion waits until all changes
+                          in the repository are applied.
                         type: boolean
                       repository:
                         description: The source cluster's backups
@@ -386,6 +392,8 @@ spec:
                     - message: a promoted cluster cannot become a standby again. Create
                         a new standby instead
                       rule: '!oldSelf.promote || self.promote'
+                    - message: force only works together with promote
+                      rule: '!has(self.force) || !self.force || self.promote'
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:
@@ -914,6 +922,11 @@ spec:
                           the source cluster. The standby has the same database roles, so it needs the same passwords.
                         minLength: 1
                         type: string
+                      force:
+                        description: |-
+                          Promote even if the repository cannot be read or its changes cannot be applied. Changes that
+                          were not applied yet are lost.
+                        type: boolean
                       processMax:
                         default: 4
                         description: Number of processes used to fetch files
@@ -925,7 +938,8 @@ spec:
                         default: false
                         description: |-
                           Stop following the source and accept writes. This cannot be undone. It does not stop the
-                          source, so make sure that nothing writes to it any more.
+                          source, so make sure that nothing writes to it any more. The promotion waits until all changes
+                          in the repository are applied.
                         type: boolean
                       repository:
                         description: The source cluster's backups
@@ -989,6 +1003,8 @@ spec:
                     - message: a promoted cluster cannot become a standby again. Create
                         a new standby instead
                       rule: '!oldSelf.promote || self.promote'
+                    - message: force only works together with promote
+                      rule: '!has(self.force) || !self.force || self.promote'
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:

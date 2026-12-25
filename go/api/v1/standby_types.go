@@ -8,6 +8,7 @@ import (
 // clusters never connect to each other, so they can be in different networks and regions.
 // +kubebuilder:validation:XValidation:rule="has(self.repository.path)",message="repository.path is required, and is the path of the source cluster's backups"
 // +kubebuilder:validation:XValidation:rule="!oldSelf.promote || self.promote",message="a promoted cluster cannot become a standby again. Create a new standby instead"
+// +kubebuilder:validation:XValidation:rule="!has(self.force) || !self.force || self.promote",message="force only works together with promote"
 // +kubebuilder:object:generate=true
 type StandbySpec struct {
 	// The source cluster's backups
@@ -19,9 +20,14 @@ type StandbySpec struct {
 	// +kubebuilder:validation:MinLength=1
 	CredentialsSecret string `json:"credentialsSecret"`
 	// Stop following the source and accept writes. This cannot be undone. It does not stop the
-	// source, so make sure that nothing writes to it any more.
+	// source, so make sure that nothing writes to it any more. The promotion waits until all changes
+	// in the repository are applied.
 	// +kubebuilder:default=false
 	Promote bool `json:"promote"`
+	// Promote even if the repository cannot be read or its changes cannot be applied. Changes that
+	// were not applied yet are lost.
+	// +kubebuilder:validation:Optional
+	Force bool `json:"force,omitempty"`
 	// Number of processes used to fetch files
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=999
@@ -54,7 +60,7 @@ type StandbyStatus struct {
 	ReplayedLSN string `json:"replayedLSN,omitempty"`
 	// WAL segments that are in the repository and still have to be applied
 	PendingSegments int64 `json:"pendingSegments"`
-	// Why the standby cannot follow its source
+	// Why the standby cannot follow its source, or what a promotion waits for
 	Message string `json:"message,omitempty"`
 	// When it was promoted
 	PromotionTime *metav1.Time `json:"promotionTime,omitempty"`

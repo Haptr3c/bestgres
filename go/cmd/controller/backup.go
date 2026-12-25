@@ -363,6 +363,7 @@ type stanzaInfo struct {
 // archiveInfo has the first and last WAL segment in the repository. A new entry is added when the
 // database is upgraded.
 type archiveInfo struct {
+	ID  string `json:"id"`
 	Min string `json:"min"`
 	Max string `json:"max"`
 }
@@ -405,6 +406,15 @@ func parseInfo(out string) (*stanzaInfo, error) {
 // runPgbackrest runs pgBackRest as the database user, logs what it prints, and returns its
 // standard output.
 func runPgbackrest(args ...string) (string, error) {
+	return execPgbackrest(args[len(args)-1] != "info", args...)
+}
+
+// querySourceRepository reads the backup repository of the cluster that this one follows.
+func querySourceRepository(args ...string) (string, error) {
+	return execPgbackrest(false, append([]string{"--config=" + pgbackrest.RestoreConfigPath, "--log-level-console=warn"}, args...)...)
+}
+
+func execPgbackrest(verbose bool, args ...string) (string, error) {
 	cmd := exec.Command("pgbackrest", append([]string{"--stanza=" + pgbackrest.Stanza}, args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -418,7 +428,7 @@ func runPgbackrest(args ...string) (string, error) {
 	}
 	command := args[len(args)-1]
 	err := cmd.Run()
-	if command != "info" || err != nil {
+	if verbose || err != nil {
 		log.Printf("pgbackrest %s:\n%s%s", command, stdout.String(), stderr.String())
 	}
 	if err != nil {

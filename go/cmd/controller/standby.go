@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -36,6 +37,8 @@ type standbyRunner struct {
 	// replayed is the last position seen, and since is when it was first seen
 	replayed string
 	since    time.Time
+	// left is set once Patroni was told to promote the cluster
+	left bool
 
 	// Replaced in tests
 	pgbackrest func(args ...string) (string, error)
@@ -49,7 +52,7 @@ func runStandbyLoop(c client.Client, clusterName string) {
 	r := &standbyRunner{
 		Client:     c,
 		cluster:    types.NamespacedName{Name: clusterName, Namespace: namespace},
-		pgbackrest: runPgbackrest,
+		pgbackrest: querySourceRepository,
 		query:      queryPsql,
 		answersOK:  patroniAnswersOK,
 		promote:    leaveStandbyCluster,
@@ -87,6 +90,9 @@ func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 		if old := bgCluster.Status.Standby; old != nil {
 			status.LastTransactionTime = old.LastTransactionTime
 			status.ReplayedLSN = old.ReplayedLSN
+			if old.Message == forcedMessage {
+				status.Message = old.Message
+			}
 		}
 		now := metav1.NewTime(r.now())
 		status.PromotionTime = &now
@@ -94,75 +100,192 @@ func (r *standbyRunner) step(ctx context.Context) (bool, error) {
 		return err == nil, err
 	}
 
-	phase := bestgresv1.StandbyFollowing
-	if bgCluster.Spec.Standby != nil && bgCluster.Spec.Standby.Promote {
-		// Nothing before this may depend on the repository, which can be gone. Postgres first
-		// replays all WAL it can still get.
-		if err := r.promote(ctx); err != nil {
-			return false, fmt.Errorf("promoting: %w", err)
-		}
-		phase = bestgresv1.StandbyPromoting
+	if spec := bgCluster.Spec.Standby; spec != nil && spec.Promote {
+		return false, r.promoteWhenComplete(ctx, bgCluster, spec.Force)
 	}
-	if old := bgCluster.Status.Standby; old != nil && old.Phase == phase && r.now().Before(r.nextStatus) {
+	if old := bgCluster.Status.Standby; old != nil && old.Phase == bestgresv1.StandbyFollowing && r.now().Before(r.nextStatus) {
 		return false, nil
 	}
 	r.nextStatus = r.now().Add(standbyStatusInterval)
-	status, err := r.progress(ctx, phase)
+	position, err := r.position(ctx)
 	if err != nil {
 		return false, err
+	}
+	status := position.status(bestgresv1.StandbyFollowing)
+	if err := r.compare(position, &status); err != nil {
+		status.Message = fmt.Sprintf("cannot read the source's backup repository: %v", err)
 	}
 	return false, r.patchStatus(ctx, bgCluster, status)
 }
 
-const standbyProgressSQL = `
-SELECT json_build_object(
-  'lsn', pg_last_wal_replay_lsn(),
-  'segment', div(pg_last_wal_replay_lsn() - '0/0', pg_size_bytes(current_setting('wal_segment_size'))),
-  'segment_size', pg_size_bytes(current_setting('wal_segment_size')),
-  'last_transaction', floor(extract(epoch FROM pg_last_xact_replay_timestamp())))`
+// forcedMessage stays in the status of a cluster that was promoted without all changes
+const forcedMessage = "promoted with force, so changes that were only in the source's backup repository are missing"
 
-// progress compares the position of this standby with the WAL in the repository.
-func (r *standbyRunner) progress(ctx context.Context, phase bestgresv1.StandbyPhase) (bestgresv1.StandbyStatus, error) {
-	status := bestgresv1.StandbyStatus{Phase: phase}
-	output, err := r.query(ctx, "postgres", standbyProgressSQL)
+// promoteWhenComplete promotes the cluster when it has applied everything in the repository.
+//
+// PostgreSQL cannot be trusted with that. During a promotion it takes any error of the
+// restore_command as the end of the WAL, also when the repository was only unreachable for a moment.
+// The replicas need everything too. They cannot get the source's WAL any more after the promotion
+// starts, so if the leader failed then, one of them would take over with what it has.
+func (r *standbyRunner) promoteWhenComplete(ctx context.Context, bgCluster *bestgresv1.BGCluster, force bool) error {
+	if r.left {
+		return nil // Patroni is promoting it
+	}
+	status := bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoting}
+	position, err := r.position(ctx)
+	if err == nil {
+		status = position.status(bestgresv1.StandbyPromoting)
+		status.Message, err = r.missing(position)
+	}
 	if err != nil {
-		return status, fmt.Errorf("reading the replay position: %w", err)
+		status.Message = fmt.Sprintf("the promotion waits, because it is not known whether all changes are applied: %v. "+
+			"If the backup repository is lost, set standby.force", err)
 	}
-	position := struct {
-		LSN             string `json:"lsn"`
-		Segment         int64  `json:"segment"`
-		SegmentSize     int64  `json:"segment_size"`
-		LastTransaction int64  `json:"last_transaction"`
-	}{}
-	if err := json.Unmarshal([]byte(output), &position); err != nil {
-		return status, fmt.Errorf("parsing the replay position: %w", err)
+	if status.Message != "" && force {
+		status.Message = forcedMessage
 	}
-	status.ReplayedLSN = position.LSN
-	status.LastTransactionTime = unixTime(position.LastTransaction)
-	if position.LSN != r.replayed {
-		r.replayed, r.since = position.LSN, r.now()
+	if err := r.patchStatus(ctx, bgCluster, status); err != nil {
+		return err
 	}
-	if phase != bestgresv1.StandbyFollowing {
-		return status, nil
+	if status.Message != "" && !force {
+		return nil
 	}
+	if err := r.promote(ctx); err != nil {
+		return fmt.Errorf("promoting: %w", err)
+	}
+	r.left = true
+	return nil
+}
 
-	output, err = r.pgbackrest("--config="+pgbackrest.RestoreConfigPath, "--output=json", "--log-level-console=warn", "info")
+// missing returns what still has to be applied before a promotion, or nothing.
+func (r *standbyRunner) missing(position *standbyPosition) (string, error) {
+	stuck := ""
+	if r.now().Sub(r.since) >= standbyStuckAfter {
+		stuck = ". There is no progress; the database log has the cause. To promote without these changes, set standby.force"
+	}
+	if !position.Waiting {
+		return "the promotion waits until all changes in the backup repository are applied" + stuck, nil
+	}
+	// The segment that has the replay position was read completely, unless the position is at its start
+	next := position.Segment
+	if position.Offset > 0 {
+		next++
+	}
+	found, err := r.inRepository(next, position.SegmentSize)
 	if err != nil {
-		status.Message = fmt.Sprintf("cannot read the source's backup repository: %v", err)
-		return status, nil
+		return "", err
+	}
+	if found {
+		return "the promotion waits until all changes in the backup repository are applied" + stuck, nil
+	}
+	if position.Behind > 0 {
+		return fmt.Sprintf("the promotion waits for %d replicas to catch up", position.Behind) + stuck, nil
+	}
+	return "", nil
+}
+
+// inRepository tells whether the repository has a WAL segment, on any timeline.
+func (r *standbyRunner) inRepository(segment, segmentSize int64) (bool, error) {
+	info, err := r.archive()
+	if err != nil {
+		return false, err
+	}
+	perDirectory := (int64(1) << 32) / segmentSize
+	directory := fmt.Sprintf("%08X", segment/perDirectory)
+	file := fmt.Sprintf("%s%08X-", directory, segment%perDirectory)
+	root := "archive/" + pgbackrest.Stanza + "/" + info.ID
+	output, err := r.pgbackrest("repo-ls", root)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range strings.Fields(output) {
+		if len(name) != 16 || !strings.HasSuffix(name, directory) {
+			continue
+		}
+		files, err := r.pgbackrest("repo-ls", root+"/"+name)
+		if err != nil {
+			return false, err
+		}
+		for _, f := range strings.Fields(files) {
+			if strings.HasPrefix(f, name[:8]+file) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// archive returns the newest WAL archive in the repository.
+func (r *standbyRunner) archive() (*archiveInfo, error) {
+	output, err := r.pgbackrest("--output=json", "info")
+	if err != nil {
+		return nil, err
 	}
 	info, err := parseInfo(output)
 	if err != nil {
-		status.Message = fmt.Sprintf("cannot read the source's backup repository: %v", err)
-		return status, nil
+		return nil, err
 	}
 	if len(info.Archive) == 0 || info.Archive[len(info.Archive)-1].Max == "" {
-		status.Message = "the source's backup repository has no WAL"
-		return status, nil
+		return nil, errors.New("it has no WAL")
 	}
-	newest, err := segmentNumber(info.Archive[len(info.Archive)-1].Max, position.SegmentSize)
+	return &info.Archive[len(info.Archive)-1], nil
+}
+
+// While the startup process has nothing to replay, it runs the restore_command again and again with a
+// pause in between.
+const standbyPositionSQL = `
+SELECT json_build_object(
+  'lsn', lsn,
+  'segment', div(lsn - '0/0', size),
+  'offset', mod(lsn - '0/0', size),
+  'segment_size', size,
+  'last_transaction', floor(extract(epoch FROM pg_last_xact_replay_timestamp())),
+  'waiting', EXISTS (SELECT FROM pg_stat_activity WHERE backend_type = 'startup'
+    AND wait_event IN ('RecoveryRetrieveRetryInterval', 'RestoreCommand')),
+  'behind', (SELECT count(*) FROM pg_stat_replication WHERE state <> 'backup' AND (replay_lsn < lsn) IS NOT FALSE))
+FROM (SELECT pg_last_wal_replay_lsn() AS lsn, pg_size_bytes(current_setting('wal_segment_size')) AS size) p`
+
+// standbyPosition is how far the leader of a standby has replayed
+type standbyPosition struct {
+	LSN             string `json:"lsn"`
+	Segment         int64  `json:"segment"`
+	Offset          int64  `json:"offset"` // in the segment
+	SegmentSize     int64  `json:"segment_size"`
+	LastTransaction int64  `json:"last_transaction"`
+	// Waiting means that it has replayed all WAL it could get
+	Waiting bool `json:"waiting"`
+	// Behind is the number of replicas that have replayed less
+	Behind int `json:"behind"`
+}
+
+func (p *standbyPosition) status(phase bestgresv1.StandbyPhase) bestgresv1.StandbyStatus {
+	return bestgresv1.StandbyStatus{Phase: phase, ReplayedLSN: p.LSN, LastTransactionTime: unixTime(p.LastTransaction)}
+}
+
+func (r *standbyRunner) position(ctx context.Context) (*standbyPosition, error) {
+	output, err := r.query(ctx, "postgres", standbyPositionSQL)
 	if err != nil {
-		return status, err
+		return nil, fmt.Errorf("reading the replay position: %w", err)
+	}
+	position := &standbyPosition{}
+	if err := json.Unmarshal([]byte(output), position); err != nil {
+		return nil, fmt.Errorf("parsing the replay position: %w", err)
+	}
+	if position.LSN != r.replayed {
+		r.replayed, r.since = position.LSN, r.now()
+	}
+	return position, nil
+}
+
+// compare adds to the status how far the standby is behind the repository.
+func (r *standbyRunner) compare(position *standbyPosition, status *bestgresv1.StandbyStatus) error {
+	archive, err := r.archive()
+	if err != nil {
+		return err
+	}
+	newest, err := segmentNumber(archive.Max, position.SegmentSize)
+	if err != nil {
+		return err
 	}
 	// The replay position is after the last applied record, so in the first segment still missing
 	status.PendingSegments = max(newest+1-position.Segment, 0)
@@ -170,7 +293,7 @@ func (r *standbyRunner) progress(ctx context.Context, phase bestgresv1.StandbyPh
 		status.Message = "the WAL in the repository cannot be applied; the database log has the cause. " +
 			"If WAL is missing, or the source lost changes in a failover that the standby already had, create a new standby"
 	}
-	return status, nil
+	return nil
 }
 
 // segmentNumber returns the position of a WAL segment, counted in segments. The first eight digits

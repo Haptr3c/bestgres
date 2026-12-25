@@ -22,6 +22,9 @@ type standbyFixture struct {
 	role       string // the Patroni health check that succeeds
 	lsn        string
 	segment    int
+	offset     int    // in the segment
+	busy       bool   // it still has WAL to replay
+	behind     int    // replicas
 	newest     string // newest WAL segment in the repository
 	repository error
 	promotions int
@@ -45,11 +48,20 @@ func newStandby(t *testing.T, promote bool) *standbyFixture {
 	f.standbyRunner = &standbyRunner{
 		Client:  fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build(),
 		cluster: types.NamespacedName{Name: "dr", Namespace: "ns"},
-		pgbackrest: func(...string) (string, error) {
-			return fmt.Sprintf(`[{"name":"db","archive":[{"min":"000000010000000000000001","max":%q}]}]`, f.newest), f.repository
+		pgbackrest: func(args ...string) (string, error) {
+			switch path := args[len(args)-1]; {
+			case path == "info":
+				return fmt.Sprintf(`[{"name":"db","archive":[{"id":"18-1","min":"000000010000000000000001","max":%q}]}]`, f.newest), f.repository
+			case strings.HasSuffix(path, "/18-1"):
+				return "0000000100000000\n0000000200000000\n", f.repository
+			case strings.HasSuffix(path, "/"+f.newest[:16]):
+				return "000000010000000000000001-0123.zst\n" + f.newest + "-4567.zst\n", f.repository
+			}
+			return "", f.repository
 		},
 		query: func(context.Context, string, string) (string, error) {
-			return fmt.Sprintf(`{"lsn":%q,"segment":%d,"segment_size":16777216,"last_transaction":1799999990}`, f.lsn, f.segment), nil
+			return fmt.Sprintf(`{"lsn":%q,"segment":%d,"offset":%d,"segment_size":16777216,"last_transaction":1799999990,"waiting":%v,"behind":%d}`,
+				f.lsn, f.segment, f.offset, !f.busy, f.behind), nil
 		},
 		answersOK: func(path string) bool { return path == f.role },
 		promote:   func(context.Context) error { f.promotions++; return nil },
@@ -110,8 +122,6 @@ func TestStandbyReportsProgress(t *testing.T) {
 
 func TestStandbyPromotion(t *testing.T) {
 	f := newStandby(t, true)
-	// The region with the repository can be gone too
-	f.repository = errors.New("no route to host")
 	if status := f.after(t, 0, false); status.Phase != bestgresv1.StandbyPromoting || f.promotions != 1 {
 		t.Errorf("after %d promotions got %+v", f.promotions, status)
 	}
@@ -123,6 +133,56 @@ func TestStandbyPromotion(t *testing.T) {
 	promoted := status.PromotionTime
 	if status = f.after(t, time.Minute, true); !status.PromotionTime.Equal(promoted) {
 		t.Error("a restart changed the promotion time")
+	}
+}
+
+func TestPromotionWaitsForAllChanges(t *testing.T) {
+	f := newStandby(t, true)
+	waits := func(message string) {
+		t.Helper()
+		status := f.after(t, time.Second, false)
+		if status.Phase != bestgresv1.StandbyPromoting || !strings.Contains(status.Message, message) || f.promotions != 0 {
+			t.Errorf("after %d promotions got %+v, expected %q", f.promotions, status, message)
+		}
+	}
+	f.repository = errors.New("no route to host")
+	waits("no route to host")
+	f.repository = nil
+	f.newest = "000000020000000000000005"
+	waits("until all changes")
+	f.newest, f.busy = "000000010000000000000004", true
+	waits("until all changes")
+	f.busy, f.behind = false, 1
+	waits("1 replicas")
+	f.behind = 0
+	// It is somewhere in the newest segment and has read that completely
+	f.newest, f.offset = "000000010000000000000005", 100
+	if status := f.after(t, time.Second, false); f.promotions != 1 || status.Message != "" {
+		t.Errorf("after %d promotions got %+v", f.promotions, status)
+	}
+	f.busy = true
+	if f.after(t, time.Second, false); f.promotions != 1 {
+		t.Errorf("there were %d promotions", f.promotions)
+	}
+}
+
+func TestForcedPromotion(t *testing.T) {
+	f := newStandby(t, true)
+	cluster := &bestgresv1.BGCluster{}
+	if err := f.Get(context.Background(), f.cluster, cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Spec.Standby.Force = true
+	if err := f.Update(context.Background(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	f.repository = errors.New("no route to host")
+	if f.after(t, 0, false); f.promotions != 1 {
+		t.Errorf("there were %d promotions", f.promotions)
+	}
+	f.role = "/primary"
+	if status := f.after(t, time.Minute, true); status.Phase != bestgresv1.StandbyPromoted || status.Message != forcedMessage {
+		t.Errorf("it does not say that changes are missing: %+v", status)
 	}
 }
 

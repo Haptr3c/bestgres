@@ -121,7 +121,10 @@ wait_for 90 0 field bgcluster dr '{.status.standby.pendingSegments}'
 [[ -z "$(field bgcluster dr '{.status.standby.message}')" ]] || fail "$(field bgcluster dr '{.status.standby.message}')"
 [[ -z "$(kubectl get bgbackups -o name)" ]] || fail "the standby has backups of its own"
 
-step "Region A is lost right after a change reached the bucket"
+step "Region A is lost right after a change reached the bucket, which region B cannot read at the moment"
+in_b
+bucket() { kubectl patch service s3 --type merge -p "{\"spec\": {\"selector\": {\"app\": \"$1\"}}}"; }
+bucket none
 in_a
 sql src "INSERT INTO t (name) VALUES ('five')"
 segment="$(sql src "SELECT pg_walfile_name(pg_switch_wal())")"
@@ -130,11 +133,15 @@ wait_for 60 t archived
 docker pause "$REGION_A_NODE"
 trap 'docker unpause "$REGION_A_NODE" 2>/dev/null || true; rm -rf "${certs:-}"' EXIT
 
-step "Promote the standby"
+step "A promotion does not skip changes that it cannot read"
 in_b
-start=$SECONDS
 kubectl patch bgcluster dr --type merge -p '{"spec": {"standby": {"promote": true}}}'
-wait_for 120 Promoted phase dr
+unreadable() { field bgcluster dr '{.status.standby.message}' | grep -o 'set standby.force'; }
+wait_for 150 'set standby.force' unreadable
+[[ "$(phase dr)" == Promoting && "$(sql dr "SELECT pg_is_in_recovery()")" == t ]] || fail "the standby was promoted without the last change"
+bucket s3
+start=$SECONDS
+wait_for 180 Promoted phase dr
 echo "It took $((SECONDS - start)) seconds"
 wait_for 10 one,two,three,four,five rows dr
 sql dr "INSERT INTO t (name) VALUES ('six')"
