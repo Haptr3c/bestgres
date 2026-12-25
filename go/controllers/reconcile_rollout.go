@@ -31,6 +31,7 @@ const (
 type rolloutStep struct {
 	done       bool
 	message    string
+	updating   string // how far the rollout is, or empty if no pod is outdated
 	replace    *corev1.Pod
 	switchover *corev1.Pod // the primary that has to hand over to a replica
 }
@@ -52,12 +53,12 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 	}
 	if step.replace == nil || podStarted(step.replace) {
 		if r.changedJustNow(bgCluster, revision) {
-			return rolloutStep{message: "about to restart"}, nil
+			return rolloutStep{message: "about to restart", updating: step.updating}, nil
 		}
 		if before, err := r.memberBefore(ctx, bgCluster); err != nil {
 			return rolloutStep{}, err
 		} else if before != "" {
-			return rolloutStep{message: "waiting for the restart of " + before}, nil
+			return rolloutStep{message: "waiting for the restart of " + before, updating: step.updating}, nil
 		}
 	}
 
@@ -107,10 +108,15 @@ func nextRolloutStep(pods []corev1.Pod, revision, statefulSet string, instances 
 		}
 	}
 
+	progress := ""
+	if len(outdated) > 0 {
+		progress = fmt.Sprintf("%d of %d instances updated", max(0, instances-len(outdated)), instances)
+	}
+
 	// The new template may be the fix for a pod that cannot start, and there is nothing to lose
 	for _, pod := range outdated {
 		if !podStarted(pod) {
-			return rolloutStep{replace: pod, message: "replacing " + pod.Name + ", which could not start"}
+			return rolloutStep{replace: pod, message: "replacing " + pod.Name + ", which could not start", updating: progress}
 		}
 	}
 	if waitingFor == "" {
@@ -120,27 +126,26 @@ func nextRolloutStep(pods []corev1.Pod, revision, statefulSet string, instances 
 		return rolloutStep{done: true}
 	}
 	if waitingFor != "" {
-		return rolloutStep{message: "waiting for " + waitingFor + " to be ready"}
+		return rolloutStep{message: "waiting for " + waitingFor + " to be ready", updating: progress}
 	}
 	if len(pods) != instances {
-		return rolloutStep{message: fmt.Sprintf("waiting for scaling down to %d instances", instances)}
+		return rolloutStep{message: fmt.Sprintf("waiting for scaling down to %d instances", instances), updating: progress}
 	}
 
 	if primary == nil {
-		return rolloutStep{message: "waiting for a primary"}
+		return rolloutStep{message: "waiting for a primary", updating: progress}
 	}
 
-	progress := fmt.Sprintf("%d of %d instances updated", instances-len(outdated), instances)
 	for _, pod := range outdated {
 		if pod != primary {
-			return rolloutStep{replace: pod, message: progress + ", restarting " + pod.Name}
+			return rolloutStep{replace: pod, message: progress + ", restarting " + pod.Name, updating: progress}
 		}
 	}
 	// Only the primary is left, and all replicas are ready
 	if instances > 1 {
-		return rolloutStep{switchover: primary, message: progress + ", switching over from " + primary.Name}
+		return rolloutStep{switchover: primary, message: progress + ", switching over from " + primary.Name, updating: progress}
 	}
-	return rolloutStep{replace: primary, message: progress + ", restarting " + primary.Name}
+	return rolloutStep{replace: primary, message: progress + ", restarting " + primary.Name, updating: progress}
 }
 
 // missingPod returns the first pod that does not exist. Counting pods is not enough, because one that

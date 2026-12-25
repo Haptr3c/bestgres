@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-func TestUpdateAnnotationWhilePatroniChangesThePod(t *testing.T) {
+func TestUpdateAnnotationsWhilePatroniChangesThePod(t *testing.T) {
 	ctx := context.Background()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: "test", Annotations: map[string]string{"status": "old"}}}
 	// Patroni changes the pod after every read, so a full update always comes too late
@@ -23,7 +23,7 @@ func TestUpdateAnnotationWhilePatroniChangesThePod(t *testing.T) {
 		},
 	}).Build()
 
-	if err := updateAnnotation(c, "db-0", "test", bgClusterInitializedAnnotation, "true"); err != nil {
+	if err := updateAnnotations(c, "db-0", "test", map[string]string{bgClusterInitializedAnnotation: "true"}); err != nil {
 		t.Fatal(err)
 	}
 	got := &corev1.Pod{}

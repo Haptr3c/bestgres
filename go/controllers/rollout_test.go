@@ -268,6 +268,7 @@ func TestVolumesGrow(t *testing.T) {
 func TestRefusedVolumeGrowthIsRetried(t *testing.T) {
 	ctx := context.Background()
 	cluster := newCluster("db", 1)
+	cluster.Annotations = map[string]string{initializedAnnotation: "true"}
 	c, scheme := newFakeClient(t, cluster, &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "pgdata-db-0", Namespace: testNamespace, Labels: labelsForBGCluster(cluster)},
 		Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{

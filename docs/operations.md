@@ -59,7 +59,7 @@ A changed image, or any other change to the pods, is rolled out by the operator,
 - If a new pod does not become ready, for example because the image does not exist, the rollout stops there and the other
   instances keep running. Correct the `BGCluster`, and the pod that failed is replaced first.
 - The members of a sharded cluster take turns, the coordinator first.
-- `status.message` of the `BGCluster` says what the operator is doing or waiting for.
+- Meanwhile the [status](./monitoring.md#status) of the `BGCluster` is `Updating`, and `status.message` says what the operator is doing or waiting for.
 
 ## Volume size
 
