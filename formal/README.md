@@ -66,10 +66,12 @@ Per model:
 
 - **ShardDrain:** Citus refuses to remove a node that has shards, and a shard is only placed on a worker that answers.
   People do not change `pg_dist_node`, the StatefulSet or `spec.instances` of a worker by hand. Except for
-  `drain-async-coordinator`, a coordinator failover loses no transactions.
+  `drain-async-coordinator`, a coordinator failover loses no transactions. Growing the volumes of a worker, which
+  replaces its StatefulSet, while the worker is being removed is not modelled.
 - **MoveFailover:** a move fails if one of its members fails over before it commits. Clients write through the
   coordinator. "Synchronous" means Patroni's `synchronous_mode` with one replica, and that nobody cancels a commit that waits for the replica.
   Several replicas, of which a commit waits for any one (the quorum mode of PR 19), are not modelled. The replica is always there. Without one, Patroni confirms commits alone, but then lets no other member take over.
+  An old primary confirms nothing after a new one took over. Patroni sees to that, and `fence.go` if Patroni hangs.
 - **RebalanceRequest:** automatic rebalancing is off. The coordinator pod reads the request and starts the job in one step.
 - **RestorePoint:** Citus 14.4, where `citus_create_restore_point` blocks commits on all nodes. Older versions block
   them only on the coordinator. Transactions on a single shard are not ordered across workers, which is how Citus works.
