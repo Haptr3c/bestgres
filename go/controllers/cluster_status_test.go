@@ -71,6 +71,13 @@ func TestClusterStatus(t *testing.T) {
 		"setup":     {cluster(2, false), clusterState{pods: []corev1.Pod{primary, replica}}, bestgresv1.ClusterCreating, true, "finish their setup"},
 		"replica":   {cluster(2, true), clusterState{pods: []corev1.Pod{primary, brokenReplica}}, bestgresv1.ClusterDegraded, true, "db-1 (replica) is not ready"},
 		"no leader": {cluster(1, true), clusterState{pods: []corev1.Pod{replica}}, bestgresv1.ClusterUnavailable, false, "no instance is the primary"},
+		"updating": {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, rollout: rolloutStep{updating: "0 of 2", message: "0 of 2, restarting db-1"}},
+			bestgresv1.ClusterUpdating, true, "0 of 2, restarting db-1"},
+		"update stuck": {cluster(2, true), clusterState{pods: []corev1.Pod{primary, brokenReplica}, rollout: rolloutStep{updating: "1 of 2", message: "waiting"}},
+			bestgresv1.ClusterUpdating, true, "1 of 2; db-1 (replica) is not ready"},
+		"update without primary": {cluster(1, true), clusterState{pods: []corev1.Pod{replica}, rollout: rolloutStep{updating: "0 of 1"}},
+			bestgresv1.ClusterUnavailable, false, "no instance is the primary"},
+		"volume":    {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, volumeProblem: "cannot grow"}, bestgresv1.ClusterReady, true, "cannot grow"},
 		"extension": {extended, clusterState{pods: []corev1.Pod{primary}}, bestgresv1.ClusterReady, true, "extension vector: version 9 does not exist"},
 		"starting":  {cluster(1, true), clusterState{pods: []corev1.Pod{starting}}, bestgresv1.ClusterUnavailable, false, "is not ready: PostgreSQL is starting"},
 		"error":     {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, problem: errors.New("forbidden")}, bestgresv1.ClusterError, true, "forbidden"},
@@ -167,5 +174,21 @@ func TestPodUpdatesOfPatroniAreIgnored(t *testing.T) {
 	after.Labels[roleLabel] = primaryRole
 	if !podStateChanged.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
 		t.Error("a failover does not start a reconciliation")
+	}
+}
+
+func TestStandbyDoesNotClaimToAcceptWrites(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Annotations = map[string]string{initializedAnnotation: "true"}
+	cluster.Spec.Standby = &bestgresv1.StandbySpec{}
+	state := clusterState{pods: []corev1.Pod{*newPod(cluster, "db-0", primaryRole, time.Now(), true)}}
+	computeClusterStatus(cluster, state)
+	if cluster.Status.Phase != bestgresv1.ClusterReady || meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable) {
+		t.Errorf("unexpected status %+v", cluster.Status)
+	}
+	cluster.Status.Standby = &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyPromoted}
+	computeClusterStatus(cluster, state)
+	if !meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable) {
+		t.Errorf("a promoted cluster accepts writes, but the status is %+v", cluster.Status)
 	}
 }

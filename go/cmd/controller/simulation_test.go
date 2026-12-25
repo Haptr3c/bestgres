@@ -124,12 +124,6 @@ func (s *simulation) fail(format string, args ...any) {
 var knownProblems = []struct {
 	name, pattern string
 }{
-	{name: "a restart can take down two instances at once",
-		pattern: `is restarted while \S+ is still down`},
-	{name: "with a stale cache, an operation fails because it does not see its cluster",
-		pattern: `BGDbOps \S+ is "Failed": the BGCluster was deleted`},
-	{name: "a restart of a sharded cluster does not notice that a worker was removed",
-		pattern: `BGShardedDbOps restart-\S+ is "In Progress"`},
 }
 
 func knownProblem(problem string) string {

@@ -11,7 +11,13 @@ groups:
       summary: '{{ $labels.bgcluster }} has no primary'
       description: Nothing can be written. The reason is in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
   - alert: BestgresClusterDegraded
-    expr: bestgres_cluster_phase{phase="Degraded"} == 1
+    # A change that breaks new pods leaves the cluster in Updating. A working rollout has all
+    # instances ready between two restarts, which resets the 15 minutes.
+    expr: |
+      sum by (namespace, bgcluster) (bestgres_cluster_phase{phase="Degraded"}) == 1
+        or on (namespace, bgcluster) (
+          bestgres_cluster_ready_instances < bestgres_cluster_instances
+            and on (namespace, bgcluster) bestgres_cluster_phase{phase="Updating"} == 1)
     for: 15m
     labels: {severity: warning}
     annotations:

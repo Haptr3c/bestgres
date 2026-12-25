@@ -11,6 +11,7 @@ tests:
   - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Degraded"}', values: '0x3000'}
   - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Error"}', values: '0x3000'}
   - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="db"}', values: '2x3000'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="db"}', values: '2x3000'}
   - {series: 'bestgres_cluster_available{namespace="n", bgcluster="db"}', values: '1x3000'}
   - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="db"}', values: '1x3000'}
   - {series: 'bestgres_cluster_last_backup_failed{namespace="n", bgcluster="db"}', values: '0x3000'}
@@ -37,6 +38,21 @@ tests:
       exp_annotations:
         summary: db has no primary
         description: Nothing can be written. The reason is in the MESSAGE column of "kubectl get bgcluster db".
+
+- name: a missing pooler, a change that breaks a pod, and one that restarts pods in turn
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="pooler", phase="Degraded"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="pooler"}', values: '1x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="pooler"}', values: '1x60'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="stuck", phase="Updating"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="stuck"}', values: '3x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="stuck"}', values: '2x60'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="busy", phase="Updating"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="busy"}', values: '3x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="busy"}', values: '2x9 3 2x9 3 2x9 3 2x9 3 2x9'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresClusterDegraded", alertstate="firing"})', eval_time: 45m, exp_samples: [{labels: '{bgcluster="pooler"}', value: 1}, {labels: '{bgcluster="stuck"}', value: 1}]}
 
 - name: the operator is gone
   interval: 1m

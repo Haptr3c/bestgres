@@ -33,12 +33,13 @@ type clusterState struct {
 	claims []corev1.PersistentVolumeClaim
 	// problem is why the operator cannot apply the specification
 	problem error
+	// volumeProblem is why the volumes cannot get the size in the specification
+	volumeProblem string
+	rollout       rolloutStep
 }
 
-// updateStatus reports the state of the cluster. problem is the error that stopped the
-// reconciliation, or nil.
-func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestgresv1.BGCluster, problem error) error {
-	state := clusterState{problem: problem}
+// updateStatus adds the pods to the state of the cluster, and reports it
+func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestgresv1.BGCluster, state clusterState) error {
 	pods := &corev1.PodList{}
 	selector := []client.ListOption{client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))}
 	if err := r.List(ctx, pods, selector...); err != nil {
@@ -131,6 +132,13 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		if message == "" {
 			message = "spec.instances is 0"
 		}
+	case status.Primary != "" && initialized && state.rollout.updating != "":
+		status.Phase = bestgresv1.ClusterUpdating
+		if message == "" {
+			message = state.rollout.message
+		} else {
+			message = state.rollout.updating + "; " + message
+		}
 	case status.Primary != "" && initialized && ready >= wanted && !poolersMissing:
 		status.Phase = bestgresv1.ClusterReady
 	case !initialized:
@@ -150,6 +158,10 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		}
 	}
 
+	if state.volumeProblem != "" && (message == "" || status.Phase == bestgresv1.ClusterUpdating) {
+		message = state.volumeProblem
+	}
+
 	status.Nodes = getPodNames(state.pods)
 	status.ReadyInstances = int32(ready)
 	status.ReadyPoolers = int32(readyPoolers)
@@ -157,7 +169,9 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 
 	setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionReady,
 		status.Phase == bestgresv1.ClusterReady, string(status.Phase), message)
-	if status.Primary != "" {
+	if bgCluster.Spec.Standby != nil && (status.Standby == nil || status.Standby.Phase != bestgresv1.StandbyPromoted) {
+		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, false, "Standby", "a standby is read-only until it is promoted")
+	} else if status.Primary != "" {
 		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, true, "PrimaryReady", status.Primary+" accepts writes")
 	} else {
 		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, false, "NoPrimary", "no instance accepts writes")
@@ -268,7 +282,7 @@ func (r *BGClusterReconciler) recordChanges(bgCluster *bestgresv1.BGCluster, bef
 	now := &bgCluster.Status
 	if now.Phase != before.Phase {
 		recordPhase(r.Recorder, bgCluster, string(now.Phase), now.Message, now.Phase == bestgresv1.ClusterReady && now.Message == "" ||
-			now.Phase == bestgresv1.ClusterCreating || now.Phase == bestgresv1.ClusterStopped)
+			now.Phase == bestgresv1.ClusterCreating || now.Phase == bestgresv1.ClusterUpdating || now.Phase == bestgresv1.ClusterStopped)
 	}
 	if r.Recorder != nil && now.Primary != "" && now.Primary != before.Primary {
 		r.Recorder.Eventf(bgCluster, nil, corev1.EventTypeNormal, "PrimaryChanged", "Report", "%s is the primary", now.Primary)

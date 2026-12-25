@@ -195,7 +195,8 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 			return err
 		}
 		// A member that was just created may not be in the cache yet
-		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances {
+		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances ||
+			member.Status.Phase == bestgresv1.ClusterUpdating {
 			message := "waiting for " + name
 			if member.Status.Message != "" {
 				message += ": " + member.Status.Message

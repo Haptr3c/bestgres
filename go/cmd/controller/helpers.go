@@ -197,7 +197,7 @@ func waitForDatabase(timeout time.Duration) (primary bool, err error) {
 		if patroniAnswersOK("/primary") {
 			return true, nil
 		}
-		if patroniAnswersOK("/replica") {
+		if patroniAnswersOK("/replica") || patroniAnswersOK("/standby-leader") {
 			output, err := queryPsql(context.TODO(), "postgres", "SELECT pg_is_in_recovery()")
 			if err == nil && strings.TrimSpace(output) == "t" {
 				return false, nil

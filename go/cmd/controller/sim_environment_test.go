@@ -28,7 +28,6 @@ import (
 const (
 	simFinalizer          = "sim/running" // keeps a deleted pod until it has stopped
 	volumeFinalizer       = "kubernetes.io/pvc-protection"
-	simRevisionAnnotation = "sim/revision"
 	roleLabel             = "role"
 )
 
@@ -101,7 +100,7 @@ func (s *simulation) statefulSetStep(name string) bool {
 	}
 	revision := s.revisions[version]
 	pods := map[int]*corev1.Pod{}
-	status := appsv1.StatefulSetStatus{ObservedGeneration: set.Generation}
+	status := appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, UpdateRevision: revision}
 	for _, pod := range all[*corev1.Pod](s.server) {
 		if metav1.IsControlledBy(pod, set) {
 			ordinal, _ := strconv.Atoi(pod.Name[strings.LastIndex(pod.Name, "-")+1:])
@@ -131,7 +130,8 @@ func (s *simulation) statefulSetStep(name string) bool {
 	ordinals := sortedKeys(pods)
 	for i := len(ordinals) - 1; i >= 0; i-- {
 		pod := pods[ordinals[i]]
-		if ordinals[i] < replicas && pod.Annotations[simRevisionAnnotation] == revision {
+		// The operator replaces outdated pods itself (OnDelete)
+		if ordinals[i] < replicas {
 			continue
 		}
 		if pod.DeletionTimestamp != nil {
@@ -166,7 +166,7 @@ func (s *simulation) createPod(set *appsv1.StatefulSet, ordinal int, revision st
 	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: set.Namespace, Finalizers: []string{simFinalizer},
-			Labels: map[string]string{}, Annotations: map[string]string{simRevisionAnnotation: revision},
+			Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: revision}, Annotations: map[string]string{},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}},
 	}
 	for key, value := range set.Spec.Template.Labels {
@@ -309,6 +309,27 @@ func (s *simulation) isLeader(name string) bool {
 	return leader != nil && leader.UID == pod.UID
 }
 
+// switchover does what the leader is asked for in the failover ConfigMap
+func (s *simulation) switchover(leader *corev1.Pod) bool {
+	request := find[*corev1.ConfigMap](s.server, patroniPrefix(leader)+"-failover")
+	if request == nil || request.Annotations["leader"] == "" {
+		return false
+	}
+	if request.Annotations["leader"] == leader.Name {
+		for _, pod := range all[*corev1.Pod](s.server) {
+			if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && podIsReady(pod) && pod.DeletionTimestamp == nil &&
+				s.runs(pod) && s.volume(pod).system == s.volume(leader).system {
+				s.log("switchover from %s to %s", leader.Name, pod.Name)
+				s.patroniWrite(pod, simLeaderName, pod.Name)
+				break
+			}
+		}
+	}
+	request.Annotations = nil
+	s.server.must(s.server.update(request, false))
+	return true
+}
+
 func (s *simulation) podStep(name string) bool {
 	pod := find[*corev1.Pod](s.server, name)
 	if pod == nil {
@@ -340,6 +361,9 @@ func (s *simulation) podStep(name string) bool {
 	}
 
 	system, leader := s.patroniRead(pod, simSystem), s.leaderOf(pod)
+	if leader != nil && leader.UID == pod.UID && s.switchover(pod) {
+		return true
+	}
 	switch {
 	case volume.system == "" && system == "":
 		s.systems++

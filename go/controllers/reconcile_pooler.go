@@ -57,7 +57,7 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 		return fmt.Errorf("reading the credentials: %w", err)
 	}
 	config := pgbouncer.Config(bgCluster.Spec.Pooler, fmt.Sprintf("%s.%s.svc", bgCluster.Name, bgCluster.Namespace))
-	users := pgbouncer.Users(string(credentials.Data["pooler-password"]))
+	users := pgbouncer.Users(string(credentials.Data[poolerPasswordKey]))
 	hash := sha256.Sum256([]byte(config + users))
 
 	if err := r.apply(ctx, bgCluster, secret, func() {
