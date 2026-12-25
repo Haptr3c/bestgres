@@ -224,7 +224,7 @@ func TestScheduledRestorePointsGoWithTheirBackups(t *testing.T) {
 }
 
 func TestOnlyOurOwnFenceIsLifted(t *testing.T) {
-	for setting, want := range map[string]int{"sslmode=require": 1, "sslmode=verify-ca sslrootcert=/bestgres-restoring": 2} {
+	for setting, want := range map[string]int{"sslmode=require": 1, "sslmode=verify-ca sslrootcert=/bestgres-restoring": 7} {
 		calls := 0
 		err := liftCitusFence(context.Background(), func(context.Context, string, string) (string, error) {
 			calls++

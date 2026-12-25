@@ -334,11 +334,12 @@ func liftCitusFence(ctx context.Context, query func(ctx context.Context, databas
 	if err != nil || !strings.Contains(settings, pgbackrest.CitusFenceMarker) {
 		return err
 	}
-	_, err = query(ctx, "postgres", `ALTER SYSTEM RESET citus.node_conninfo;
-ALTER SYSTEM RESET citus.enable_ddl_propagation;
-`+reloadCitus)
-	// Daemons that started just before the reload can miss it or not be listed yet
-	for i := 0; i < 4 && err == nil; i++ {
+	if _, err := query(ctx, "postgres", `ALTER SYSTEM RESET citus.node_conninfo;
+ALTER SYSTEM RESET citus.enable_ddl_propagation`); err != nil {
+		return err
+	}
+	// Daemons that started just before the first reload can miss it or not be listed yet
+	for i := 0; i < 5; i++ {
 		_, err = query(ctx, "postgres", reloadCitus)
 	}
 	return err
