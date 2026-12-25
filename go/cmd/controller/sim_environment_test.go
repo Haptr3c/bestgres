@@ -642,6 +642,8 @@ func (s *simulation) query(sharded, podName, sql string) (string, error) {
 		sort.Slice(nodes, func(i, j int) bool { return nodes[i].Group < nodes[j].Group })
 		encoded, err := json.Marshal(nodes)
 		return string(encoded), err
+	case sql == stuckDaemonSQL:
+		return "0", nil
 	case sql == citusJobSQL:
 		jobs := []citusJob{}
 		if job := citus.job; job != nil {
@@ -700,7 +702,7 @@ type simAgent struct {
 
 func (a *simAgent) query(sql string) (output string, err error) {
 	what := strings.Join(strings.Fields(sql), " ")
-	write := sql != citusNodesSQL && sql != citusJobSQL
+	write := sql != citusNodesSQL && sql != citusJobSQL && sql != stuckDaemonSQL
 	if !write {
 		what = what[:40]
 	}

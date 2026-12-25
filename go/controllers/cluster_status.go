@@ -34,6 +34,8 @@ type clusterState struct {
 	// volumeProblem is why the volumes cannot get the size in the specification
 	volumeProblem string
 	rollout       rolloutStep
+	// upgrade is what a change of the database image is doing
+	upgrade string
 }
 
 // updateStatus adds the pods to the state of the cluster, and reports it
@@ -74,7 +76,7 @@ func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestg
 // computeClusterStatus fills in the status of the BGCluster, except for the backup and the extensions
 func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	status := &bgCluster.Status
-	wanted := int(bgCluster.Spec.Instances)
+	wanted := int(wantedInstances(bgCluster))
 	initialized := bgCluster.Annotations[initializedAnnotation] == "true"
 
 	ready, bootstrapError := 0, ""
@@ -103,6 +105,13 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	case state.problem != nil:
 		status.Phase = bestgresv1.ClusterError
 		message = state.problem.Error()
+	case majorUpgradeRunning(bgCluster):
+		status.Phase = bestgresv1.ClusterUpgrading
+		if message == "" || wanted == 0 {
+			message = state.upgrade
+		} else {
+			message = state.upgrade + "; " + message
+		}
 	case wanted == 0:
 		status.Phase = bestgresv1.ClusterStopped
 		if message == "" {
@@ -134,6 +143,11 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		}
 	}
 
+	if upgrade := status.Upgrade; message == "" {
+		message = state.upgrade
+	} else if upgrade != nil && upgrade.Phase == bestgresv1.UpgradeFailed && state.upgrade != "" {
+		message += "; " + state.upgrade
+	}
 	if state.volumeProblem != "" && (message == "" || status.Phase == bestgresv1.ClusterUpdating) {
 		message = state.volumeProblem
 	}
@@ -257,7 +271,7 @@ func (r *BGClusterReconciler) recordChanges(bgCluster *bestgresv1.BGCluster, bef
 	now := &bgCluster.Status
 	if now.Phase != before.Phase {
 		recordPhase(r.Recorder, bgCluster, string(now.Phase), now.Message, now.Phase == bestgresv1.ClusterReady && now.Message == "" ||
-			now.Phase == bestgresv1.ClusterCreating || now.Phase == bestgresv1.ClusterUpdating || now.Phase == bestgresv1.ClusterStopped)
+			now.Phase == bestgresv1.ClusterCreating || now.Phase == bestgresv1.ClusterUpdating || now.Phase == bestgresv1.ClusterUpgrading || now.Phase == bestgresv1.ClusterStopped)
 	}
 	if r.Recorder != nil && now.Primary != "" && now.Primary != before.Primary {
 		r.Recorder.Eventf(bgCluster, nil, corev1.EventTypeNormal, "PrimaryChanged", "Report", "%s is the primary", now.Primary)

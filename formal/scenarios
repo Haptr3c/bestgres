@@ -5,14 +5,17 @@
 # interesting states at all. "deep" scenarios take longer and only run with: check.sh deep
 
 # --- Removing a worker and deleting its volumes
-drain-reaches-end        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NeverRemoved
-drain-worker-returns     | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NeverReturns
-drain-before-pr15        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="no" OneReporter=FALSE | NoDeleteWithShards
-drain-before-pr15-calm   | ShardDrain | breaks | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="no" OneReporter=FALSE | NoDeleteWithShards
-drain                    | ShardDrain | holds  | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
-drain-evicted            | ShardDrain | holds  | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
-drain-async-coordinator  | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=1 Async=TRUE ProveStopped="yes" OneReporter=FALSE | NoShardLost
-drain-changed-3-times    | ShardDrain | deep   | Shards={s1} MaxGen=4 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-reaches-end        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NeverRemoved
+drain-worker-returns     | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NeverReturns
+drain-before-pr15        | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="no" Mark="no" MaxRewind=0 OneReporter=FALSE | NoDeleteWithShards
+drain-before-pr15-calm   | ShardDrain | breaks | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="no" Mark="no" MaxRewind=0 OneReporter=FALSE | NoDeleteWithShards
+drain                    | ShardDrain | holds  | Shards={s1,s2} MaxGen=2 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-evicted            | ShardDrain | holds  | Shards={s1} MaxGen=2 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-async-coordinator  | ShardDrain | breaks | Shards={s1} MaxGen=2 MaxEvict=0 MaxFailover=1 Async=TRUE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost
+drain-old-state          | ShardDrain | breaks | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="yes" MaxRewind=1 OneReporter=FALSE | NoDeleteWithShards
+drain-old-state-checked  | ShardDrain | holds  | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=1 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-pr18               | ShardDrain | holds  | Shards={s1} MaxGen=3 MaxEvict=0 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="yes" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
+drain-changed-3-times    | ShardDrain | deep   | Shards={s1} MaxGen=4 MaxEvict=1 MaxFailover=0 Async=FALSE ProveStopped="yes" Mark="checked" MaxRewind=0 OneReporter=FALSE | NoShardLost NoDeleteWithShards
 
 # --- Moving shards while members fail over
 move-reaches-end         | MoveFailover | breaks | MaxWrites=2 MaxMoves=2 MaxFailovers=1 SyncCoordinator=TRUE SyncWorkers=TRUE | NeverMovesBack
@@ -22,10 +25,12 @@ move-default-worker      | MoveFailover | breaks | MaxWrites=3 MaxMoves=2 MaxFai
 default-without-moves    | MoveFailover | holds  | MaxWrites=3 MaxMoves=0 MaxFailovers=2 SyncCoordinator=FALSE SyncWorkers=FALSE | NoSettledWriteLost ShardExists
 
 # --- Rebalancing on request
-request-reaches-end      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=1 ClearRequest=FALSE | NeverCompletes
-request-outcome          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=FALSE | CompletedIsTrue
-request-runs-again       | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=FALSE | NothingAfterTheEnd
-request-cleared          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest=TRUE | CompletedIsTrue NothingAfterTheEnd
+request-reaches-end      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=1 ClearRequest="never" | NeverCompletes
+request-outcome          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="never" | CompletedIsTrue
+request-runs-again       | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="never" | NothingAfterTheEnd
+request-cleared          | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="first" | CompletedIsTrue NothingAfterTheEnd
+request-pr18             | RebalanceRequest | holds  | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="after" | CompletedIsTrue NothingAfterClearing
+request-pr18-window      | RebalanceRequest | breaks | Ops={"o1","o2"} MaxRestarts=2 ClearRequest="after" | NothingAfterTheEnd
 
 # --- Making a restore point of a sharded cluster
 point-reaches-end        | RestorePoint | breaks | StartShards=2 Txns={t1,t2} MaxScale=0 MaxFailover=0 MaxRestart=0 MaxAttempts=1 Async=FALSE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | NeverCompletes
@@ -34,16 +39,27 @@ point-runner-restarts    | RestorePoint | holds  | StartShards=2 Txns={t1} MaxSc
 point-worker-joins       | RestorePoint | breaks | StartShards=1 Txns={} MaxScale=1 MaxFailover=0 MaxRestart=0 MaxAttempts=1 Async=FALSE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | NothingMissing
 point-failover           | RestorePoint | breaks | StartShards=2 Txns={} MaxScale=0 MaxFailover=1 MaxRestart=0 MaxAttempts=1 Async=TRUE ArchiveUp=TRUE CheckTimeline=FALSE PinTimeline=FALSE CheckAgain=FALSE | Restorable
 point-failover-later     | RestorePoint | breaks | StartShards=2 Txns={} MaxScale=0 MaxFailover=1 MaxRestart=0 MaxAttempts=1 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=FALSE CheckAgain=TRUE | Restorable
-point-fixed              | RestorePoint | holds  | StartShards=1 Txns={} MaxScale=1 MaxFailover=1 MaxRestart=1 MaxAttempts=2 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=TRUE CheckAgain=TRUE | Restorable NothingMissing
+point-pr6                | RestorePoint | holds  | StartShards=1 Txns={} MaxScale=1 MaxFailover=1 MaxRestart=1 MaxAttempts=2 Async=TRUE ArchiveUp=FALSE CheckTimeline=TRUE PinTimeline=TRUE CheckAgain=TRUE | Restorable NothingMissing
 
 # --- A restore whose container is killed
 restore-interrupted      | InterruptedRestore | breaks | Target=3 MaxKills=3 OnRestart="nothing" | ReadyMeansRestored
 restore-wiped            | InterruptedRestore | breaks | Target=3 MaxKills=3 OnRestart="wipe" | ReadyMeansRestored GetsThere
 restore-fixed            | InterruptedRestore | holds  | Target=3 MaxKills=3 OnRestart="wipe_and_unlock" | ReadyMeansRestored GetsThere
+restore-pr6              | InterruptedRestore | holds  | Target=3 MaxKills=3 OnRestart="datadir" | ReadyMeansRestored GetsThere
 
 # --- Promoting a standby cluster (standalone)
-standby-reaches-end      | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst=FALSE | NeverPromotes
-standby-calm             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=0 MaxFailovers=0 CatchUpFirst=FALSE | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
-standby-bucket-error     | StandbyPromotion | breaks | MaxWal=2 MaxOutages=1 MaxFailovers=0 CatchUpFirst=FALSE | SwitchoverKeepsAll
-standby-failover         | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst=FALSE | SwitchoverKeepsAll
-standby-fixed            | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=2 CatchUpFirst=TRUE | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-reaches-end      | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="nobody" | NeverPromotes
+standby-calm             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=0 MaxFailovers=0 CatchUpFirst="nobody" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-bucket-error     | StandbyPromotion | breaks | MaxWal=2 MaxOutages=1 MaxFailovers=0 CatchUpFirst="nobody" | SwitchoverKeepsAll
+standby-failover         | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="nobody" | SwitchoverKeepsAll
+standby-pr11             | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=0 CatchUpFirst="connected" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+standby-pr11-disconnected | StandbyPromotion | breaks | MaxWal=2 MaxOutages=0 MaxFailovers=1 CatchUpFirst="connected" | SwitchoverKeepsAll
+standby-connected        | StandbyPromotion | holds  | MaxWal=4 MaxOutages=2 MaxFailovers=2 CatchUpFirst="everybody" | AppliesTheBucket SwitchoverKeepsAll OnlyWhenAsked
+
+# --- Promoting a standby of a sharded cluster. Without StaleCache, the runs with failovers are smaller
+sharded-reaches-end      | ShardedStandby | breaks | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=0 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | NeverPromotes
+sharded-first-version    | ShardedStandby | breaks | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=1 StaleCache=TRUE AllConnected=TRUE Fixed=FALSE | ShardsMatch AtRestorePoint
+sharded-two-workers      | ShardedStandby | holds  | Workers={"v","w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=0 MaxRewind=0 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-old-state        | ShardedStandby | deep   | Workers={"w"} MaxPoints=2 MaxFailovers=0 MaxPodLoss=1 MaxRewind=1 StaleCache=TRUE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-disconnected     | ShardedStandby | breaks | Workers={"w"} MaxPoints=1 MaxFailovers=1 MaxPodLoss=0 MaxRewind=0 StaleCache=FALSE AllConnected=FALSE Fixed=TRUE | ShardsMatch AtRestorePoint
+sharded-failover         | ShardedStandby | deep   | Workers={"w"} MaxPoints=2 MaxFailovers=1 MaxPodLoss=0 MaxRewind=0 StaleCache=FALSE AllConnected=TRUE Fixed=TRUE | ShardsMatch AtRestorePoint

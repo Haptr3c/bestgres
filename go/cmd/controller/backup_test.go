@@ -220,3 +220,35 @@ func TestExpiredScheduledBackupsAreRemoved(t *testing.T) {
 		t.Errorf("left with %q", got)
 	}
 }
+
+func TestRepositoryAfterAnUpgrade(t *testing.T) {
+	for name, test := range map[string]struct {
+		from     string
+		upgraded bool
+	}{
+		"of this cluster":    {"7100000000000000001", true},
+		"of another cluster": {"7100000000000000002", false},
+		"without an upgrade": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			upgraded := false
+			r := newRunner(t, &fakeRepository{})
+			r.current = &bestgresv1.BGCluster{}
+			if test.from != "" {
+				r.current.Status.Upgrade = &bestgresv1.UpgradeStatus{FromSystemID: test.from}
+			}
+			r.pgbackrest = func(args ...string) (string, error) {
+				switch args[len(args)-1] {
+				case "stanza-create":
+					return "", errors.New("the stanza belongs to another database")
+				case "stanza-upgrade":
+					upgraded = true
+				}
+				return `[{"name":"db","db":[{"id":1,"system-id":7000000000000000000},{"id":2,"system-id":7100000000000000001}]}]`, nil
+			}
+			if err := r.prepareStanza(); (err == nil) != test.upgraded || upgraded != test.upgraded {
+				t.Errorf("err = %v, upgraded = %v", err, upgraded)
+			}
+		})
+	}
+}

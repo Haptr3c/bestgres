@@ -1,4 +1,4 @@
-package controller
+package volumelock
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
+func TestTakeWaitsForTheOtherPod(t *testing.T) {
 	volume := t.TempDir()
 	data := filepath.Join(volume, "pgroot", "data")
 	if err := os.MkdirAll(data, 0700); err != nil {
@@ -35,7 +35,7 @@ func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	taken := make(chan error, 1)
-	go func() { taken <- takeVolume(volume, sockets) }()
+	go func() { taken <- Take(volume, sockets) }()
 
 	select {
 	case err := <-taken:
@@ -64,9 +64,9 @@ func TestTakeVolumeWaitsForTheOtherPod(t *testing.T) {
 	}
 }
 
-func TestTakeVolumeWhenEmpty(t *testing.T) {
+func TestTakeWhenEmpty(t *testing.T) {
 	start := time.Now()
-	if err := takeVolume(t.TempDir(), t.TempDir()); err != nil {
+	if err := Take(t.TempDir(), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took > time.Second {

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"cmp"
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
 	"crypto/rand"
@@ -24,13 +25,15 @@ func getOperatorImage() (string) {
 
 // databaseImage returns the image of the cluster, or the default that the operator was installed with
 func databaseImage(bgCluster *bestgresv1.BGCluster) (string, error) {
-	if image := bgCluster.Spec.Image.Tag; image != "" {
-		return image, nil
-	}
-	if image := os.Getenv("DATABASE_IMAGE"); image != "" {
+	if image := wantedImage(bgCluster.Spec.Image); image != "" {
 		return image, nil
 	}
 	return "", fmt.Errorf("spec.image.tag is empty and the operator has no DATABASE_IMAGE to use instead")
+}
+
+// wantedImage is empty if there is neither an image in the specification nor a default
+func wantedImage(spec bestgresv1.ImageSpec) string {
+	return cmp.Or(spec.Tag, os.Getenv("DATABASE_IMAGE"))
 }
 
 // imagePullSecrets returns the Secrets for private registries that the operator was installed with
