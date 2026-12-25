@@ -86,8 +86,8 @@ type BGClusterSpec struct {
 // ImageSpec defines the Image-specific configuration
 type ImageSpec struct {
 	// Full image reference, including the registry. Without it the cluster follows the default image
-	// of the operator, so an operator upgrade can also update the database image. An image with another major version of
-	// PostgreSQL is refused.
+	// of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+	// upgrades the database, but only if it is set here.
 	// +kubebuilder:validation:Optional
 	Tag string `json:"tag,omitempty"`
 	// +kubebuilder:default="/home/postgres"
@@ -195,8 +195,9 @@ type UpgradePhase string
 
 const (
 	UpgradeChecking    UpgradePhase = "Checking"
-	UpgradeChecked     UpgradePhase = "Checked" // only in sharded clusters, like Quiescing, Converted and Started
+	UpgradeChecked     UpgradePhase = "Checked" // only in sharded clusters, like Prepared, Quiescing, Converted and Started
 	UpgradePreparing   UpgradePhase = "Preparing"
+	UpgradePrepared    UpgradePhase = "Prepared"
 	UpgradeQuiescing   UpgradePhase = "Quiescing"
 	UpgradeStopping    UpgradePhase = "Stopping"
 	UpgradeConverting  UpgradePhase = "Converting"
@@ -227,8 +228,8 @@ func (u *UpgradeStatus) IsStopping() bool {
 // +kubebuilder:object:generate=true
 type UpgradeStatus struct {
 	// Checking, Preparing, Stopping, Converting, RollingBack, Switching, Starting, Finishing, Completed or
-	// Failed. The members of a sharded cluster also wait for each other in Checked, Quiescing, Converted
-	// and Started.
+	// Failed. The members of a sharded cluster also wait for each other in Checked, Prepared, Quiescing,
+	// Converted and Started.
 	Phase UpgradePhase `json:"phase"`
 	// The image to change to
 	Image string `json:"image"`
@@ -246,6 +247,11 @@ type UpgradeStatus struct {
 	Message string `json:"message,omitempty"`
 	// Why the upgrade is rolled back
 	Failure string `json:"failure,omitempty"`
+	// Identifies the time in which the first instance has been the primary. If another instance becomes the
+	// primary before all have stopped, the upgrade ends, because only the first volume is converted.
+	LeaderTerm string `json:"leaderTerm,omitempty"`
+	// Position in the write-ahead log that the primary last recorded, in bytes. The volume has to reach it.
+	LastPosition string `json:"lastPosition,omitempty"`
 	// System identifiers of the database before and after an upgrade to another major version
 	FromSystemID string `json:"fromSystemID,omitempty"`
 	SystemID     string `json:"systemID,omitempty"`

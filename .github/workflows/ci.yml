@@ -125,7 +125,7 @@ jobs:
           kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,unsafeMajorUpgrades=true
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/${{ matrix.test }}.sh
         env:
@@ -243,7 +243,7 @@ jobs:
           kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE" "$UPGRADE_IMAGE" "$PGVECTOR_UPGRADE_IMAGE"
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,unsafeMajorUpgrades=true
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/extensions.sh
       - name: Diagnostics

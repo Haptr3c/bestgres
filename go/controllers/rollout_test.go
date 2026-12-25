@@ -89,6 +89,7 @@ func TestNextRolloutStep(t *testing.T) {
 func startRollout(t *testing.T, r *BGClusterReconciler, cluster *bestgresv1.BGCluster, roles ...string) {
 	t.Helper()
 	ctx := context.Background()
+	setPatroniState(t, r.Client, patroniObjectPrefix(cluster)+"-config", map[string]string{"initialize": "42"})
 	if err := r.reconcileStatefulSet(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestSwitchoverRequest(t *testing.T) {
 	c, scheme := newFakeClient(t, cluster)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
 	request := func() *corev1.ConfigMap {
-		if err := r.requestSwitchover(ctx, cluster, "sh-worker-0-1", ""); err != nil {
+		if err := r.requestSwitchover(ctx, cluster, "sh-worker-0-1"); err != nil {
 			t.Fatal(err)
 		}
 		return get(t, c, "sh-citus-1-failover", &corev1.ConfigMap{})

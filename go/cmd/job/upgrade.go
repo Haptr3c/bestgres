@@ -218,7 +218,7 @@ func newUpgrade(ctx context.Context, dataDir string) (*upgrade, error) {
 	return u, os.Chdir(scratch)
 }
 
-func runUpgrade(ctx context.Context, op string) (*dbjob.Result, error) {
+func runUpgrade(ctx context.Context, op, position string) (*dbjob.Result, error) {
 	// Before anything else, so that all files belong to the right user
 	if err := dropRoot(); err != nil {
 		return nil, err
@@ -236,7 +236,7 @@ func runUpgrade(ctx context.Context, op string) (*dbjob.Result, error) {
 		if err := u.provideCopy(); err != nil {
 			return nil, err
 		}
-		return u.link(ctx)
+		return u.link(ctx, position)
 	case dbjob.OpUpgradeCommit:
 		return u.commit(ctx)
 	}
@@ -259,7 +259,7 @@ func dataVersion(dir string) (int, error) {
 }
 
 // link makes the new data directory. If anything goes wrong, rollback makes the old one work again.
-func (u *upgrade) link(ctx context.Context) (*dbjob.Result, error) {
+func (u *upgrade) link(ctx context.Context, position string) (*dbjob.Result, error) {
 	major, err := dataVersion(u.data)
 	if err != nil {
 		if u.exists(linkedMarker) || u.exists(oldDirectory) {
@@ -298,9 +298,25 @@ func (u *upgrade) link(ctx context.Context) (*dbjob.Result, error) {
 	default:
 		return nil, permanent("the database is not a primary that was stopped, but %q", state)
 	}
+	stopped := control["Database cluster state"] == "shut down"
+	if stopped {
+		if err := reaches(control, position); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := u.prepareOld(ctx, old); err != nil {
 		return nil, err
+	}
+	if !stopped {
+		// Only the recovery that just ran finds the end of the write-ahead log
+		recovered, err := u.controlData(ctx, old, u.data)
+		if err != nil {
+			return nil, err
+		}
+		if err := reaches(recovered, position); err != nil {
+			return nil, err
+		}
 	}
 	options, err := u.settings(ctx, old)
 	if err != nil {
@@ -331,6 +347,26 @@ func (u *upgrade) link(ctx context.Context) (*dbjob.Result, error) {
 	}
 	syscall.Sync()
 	return u.linked(ctx, newDirectory)
+}
+
+// reaches fails if the volume ends before the position in the write-ahead log that the last primary
+// recorded, because the other volumes, which are deleted later, could then have writes that this one lacks
+func reaches(control map[string]string, position string) error {
+	if position == "" {
+		return permanent("the last position of the primary is not known")
+	}
+	wanted, err := strconv.ParseUint(position, 10, 64)
+	if err != nil {
+		return permanent("cannot read the last position of the primary: %w", err)
+	}
+	var high, low uint64
+	if _, err := fmt.Sscanf(control["Latest checkpoint location"], "%X/%X", &high, &low); err != nil {
+		return permanent("cannot read where the database ends from %q: %w", control["Latest checkpoint location"], err)
+	}
+	if end := high<<32 | low; end < wanted {
+		return permanent("the volume ends at %X/%X, but the primary had reached %X/%X", high, low, wanted>>32, wanted&0xffffffff)
+	}
+	return nil
 }
 
 // linked reports the identity of the new database, which Patroni and pgBackRest know the cluster by

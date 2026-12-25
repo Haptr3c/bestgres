@@ -30,7 +30,3 @@ metrics:
     enabled: false
   prometheusRule:
     enabled: false
-
-# For tests only. Upgrades a database when its image has a new major version of PostgreSQL. A failure in the
-# middle of such an upgrade can lose writes or keep the database down.
-unsafeMajorUpgrades: false
