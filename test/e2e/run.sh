@@ -132,7 +132,7 @@ leader() { field configmap ha-leader '{.metadata.annotations.leader}'; }
 in_sync() { field configmap ha-sync '{.metadata.annotations.sync_standby}'; }
 if [[ "$(leader)" == ha-0 ]]; then
   wait_for 120 ha-1 in_sync
-  kubectl annotate bgcluster ha bestgres.io/restarted-at="$(date -u +%FT%TZ)" # ends with a switchover
+  kubectl annotate --overwrite bgcluster ha bestgres.io/restarted-at="$(date -u +%FT%TZ)" # ends with a switchover
   wait_for 300 ha-1 leader
 fi
 wait_for 180 ha-0 in_sync
