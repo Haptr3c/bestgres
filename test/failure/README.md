@@ -34,7 +34,10 @@ After every fault, all instances must recover by themselves and hold the same da
 | `lose-replicas-then-primary` | the primary loses its replicas for 85 seconds, then the API too |
 | `kill-replica`, `freeze-replica` | the same for a replica |
 | `move-shards-then-kill`, `move-shards-then-cut-off` | two shards move to a worker, which then breaks at once. Sharded clusters only |
-| `api-server-down` | nobody reaches the Kubernetes API. Hits every database, so it only runs when asked for |
+| `api-server-down` | nobody reaches the Kubernetes API |
+| `api-down-then-kill`, `-freeze-pod`, `-freeze-patroni`, `-cut-off` | the same, and the primary breaks 45 seconds later. The API comes back after 5 more, so that a replica can take over |
+
+The last two rows hit every database in the Kubernetes cluster, so they only run when asked for.
 
 ## Run it
 

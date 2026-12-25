@@ -20,6 +20,7 @@ var (
 	rounds    = flag.Int("rounds", 1, "how often to inject every fault")
 	outDir    = flag.String("out", "", "directory for histories and results")
 	expect    = flag.String("expect", "safe", "safe fails on any violation, report only reports them")
+	maxOutage = flag.Duration("max-outage", 0, "longest time without a confirmed write that is accepted (default: any)")
 	workers   = flag.Int("workers", 4, "workers for each target")
 	pause     = flag.Duration("pause", 40*time.Millisecond, "average pause of a worker between two operations")
 	recovery  = flag.Duration("recovery", 7*time.Minute, "how long the cluster may take to recover. Kubernetes waits up to 5 minutes before it restarts a container that failed often")
