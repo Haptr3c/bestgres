@@ -75,6 +75,9 @@ jobs:
               psql -h "$(kubectl get "$pod" -o 'jsonpath={.status.podIP}')" -U postgres -d postgres -w -x \
               -c "SELECT * FROM pg_dist_background_task WHERE status <> 'done'" \
               -c "SELECT * FROM pg_dist_node" \
+              -c "SELECT * FROM pg_prepared_xacts" \
+              -c "SELECT * FROM pg_stat_replication" \
+              -c "SELECT * FROM pg_replication_slots" \
               -c "SELECT pid, backend_type, application_name, client_addr, state, wait_event_type, wait_event, now() - query_start AS age, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid()" || true
           done
 
