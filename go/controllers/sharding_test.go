@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func newShardedCluster(shards int32) *bestgresv1.BGShardedCluster {
@@ -223,6 +224,43 @@ func TestShrinkingDeletesWorkerOnlyWhenEmptyAndUnregistered(t *testing.T) {
 	}
 	if status := reconcile(); len(status.Shards) != 1 || !reflect.DeepEqual(status.WorkerClusters, []string{"sh-worker-0"}) {
 		t.Errorf("status after the worker is gone: %+v", status)
+	}
+}
+
+func TestStaleCacheDoesNotDeleteTheVolumesOfANewWorker(t *testing.T) {
+	ctx := context.Background()
+	sharded := newShardedCluster(1)
+	current, scheme := newFakeClient(t, sharded)
+	if _, err := (&BGShardedClusterReconciler{Client: current, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	worker := get(t, current, "sh-worker-0", &bestgresv1.BGCluster{})
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: "pgdata-sh-worker-0-0", Namespace: testNamespace, Labels: labelsForBGCluster(worker),
+	}}
+	if err := current.Create(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+
+	// After a restart the cache can still show the worker that the new one replaced
+	old := worker.DeepCopy()
+	old.UID = "uid-old"
+	old.Annotations[deletingAnnotation] = "true"
+	cached := interceptor.NewClient(current.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if workers, ok := list.(*bestgresv1.BGClusterList); ok {
+				workers.Items = []bestgresv1.BGCluster{*old}
+				return nil
+			}
+			return c.List(ctx, list, options...)
+		},
+	})
+	r := &BGShardedClusterReconciler{Client: cached, Scheme: scheme, APIReader: current}
+	if _, _, err := r.reconcileWorkers(ctx, sharded, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, current, "pgdata-sh-worker-0-0", &corev1.PersistentVolumeClaim{}) {
+		t.Error("the volume of the new worker was deleted")
 	}
 }
 

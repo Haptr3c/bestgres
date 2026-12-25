@@ -125,8 +125,17 @@ func isBeingDeleted(worker *bestgresv1.BGCluster) bool {
 }
 
 // deleteWorker deletes a marked worker, last of all, and everything that a new worker with the same
-// number must not find. It reads without the cache, which could miss a volume.
+// number must not find. It reads without the cache, which could miss a volume, or after a restart
+// still show a worker that has already been replaced.
 func (r *BGShardedClusterReconciler) deleteWorker(ctx context.Context, worker *bestgresv1.BGCluster, group int) error {
+	current := &bestgresv1.BGCluster{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(worker), current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if current.UID != worker.UID || !isBeingDeleted(current) {
+		return nil
+	}
+
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := r.uncached().List(ctx, claims, client.InNamespace(worker.Namespace), client.MatchingLabels(labelsForBGCluster(worker))); err != nil {
 		return err
