@@ -272,3 +272,30 @@ func TestFailedActionIsRetriedWhenSettingsChange(t *testing.T) {
 		t.Error("the error of the old transfer mode was kept")
 	}
 }
+
+func TestEndStuckSwitchoverOnlyForWorkersThatGoAway(t *testing.T) {
+	original := queryPsql
+	defer func() { queryPsql = original }()
+	queries := []string{}
+	queryPsql = func(_ context.Context, _, sql string) (string, error) {
+		queries = append(queries, sql)
+		return "1", nil
+	}
+	manager := &citusManager{}
+	coordinator := citusNode{Group: 0, Host: "10.0.0.9", Port: 5432, Role: "primary"}
+	nodes := []citusNode{coordinator, worker(1, 8, true), worker(2, 0, true)}
+
+	// A worker that stays gets a new primary, and until then Patroni rightly holds back its queries
+	if err := manager.endStuckSwitchover(context.Background(), citusState{desired: 2, nodes: nodes}); err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 0 {
+		t.Errorf("ended the switchover of a worker that stays: %q", queries)
+	}
+	if err := manager.endStuckSwitchover(context.Background(), citusState{desired: 1, nodes: nodes}); err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 || queries[0] != stuckSwitchoverSQL {
+		t.Errorf("did not end the switchover of a retired worker: %q", queries)
+	}
+}
