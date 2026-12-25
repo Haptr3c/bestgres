@@ -61,10 +61,10 @@ step "PostgreSQL settings and memory apply to a running cluster, and managed set
 if kubectl patch bgcluster ha --type merge -p '{"spec": {"postgresql": {"parameters": {"archive_command": "true"}}}}' 2>/dev/null; then
   fail "a managed parameter was accepted"
 fi
-kubectl patch bgcluster ha --type merge -p '{"spec": {"resources": {"requests": {"memory": "256Mi"}}, "postgresql": {"parameters": {"max_connections": "150", "work_mem": "8MB"}}}}'
+kubectl patch bgcluster ha --type merge -p '{"spec": {"resources": {"requests": {"memory": "256Mi"}}, "postgresql": {"parameters": {"max_connections": "600", "work_mem": "8MB"}}}}'
 settings() { sql "$1" "$HA_PASSWORD" "SELECT concat_ws(' ', current_setting('max_connections'), current_setting('work_mem'), current_setting('shared_buffers'))"; }
-wait_for 300 "150 8MB 64MB" settings ha
-wait_for 300 "150 8MB 64MB" settings ha-repl
+wait_for 300 "600 8MB 64MB" settings ha
+wait_for 300 "600 8MB 64MB" settings ha-repl
 wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
 
 step "Restart replaces every pod and keeps the data"
