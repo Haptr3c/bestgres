@@ -1,4 +1,4 @@
-# Running clusters
+# Monitoring clusters
 
 ## Status
 
