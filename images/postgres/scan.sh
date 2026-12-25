@@ -13,7 +13,7 @@ set -euo pipefail
 image=$1
 out=${2:-scan}
 components=("${@:3}")
-[ ${#components[@]} -gt 0 ] || components=(postgresql citus pgbackrest patroni)
+[ ${#components[@]} -gt 0 ] || components=(postgresql citus pgbackrest pg_repack patroni)
 cache=${SCAN_CACHE:-$(mktemp -d)}
 mkdir -p "$out" "$cache"
 

@@ -24,6 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
+- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters
@@ -56,6 +57,10 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
 
+## Checked models
+
+The steps that can lose data, such as deleting a drained worker, are modelled in TLA+ and checked in every order of events, within limits. [formal](./formal/README.md) has the models, the results, and what they do not cover.
+
 ## Principles
 
 - Minimal dependencies for security and simplicity
@@ -83,6 +88,7 @@ Add pgvector, PostGIS or your own extensions to a cluster as images that are mou
 - [x] fix replicas
 - [x] add db restart bgdbops
 - [x] add db restart bgshardeddbops
+- [x] add vacuum, repack and benchmark ([guide](./docs/operations.md))
 - [ ] add spindown safety
   - [ ] add finalizers
   - [x] add clean db shutdown handling
