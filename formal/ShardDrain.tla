@@ -225,6 +225,8 @@ MgrListsPods(c) ==
 
 \* wantedActions. SQL that changes something fails on a pod that is not the primary any more. After
 \* starting a rebalance the loop ends, so the worker is removed in a later round at the earliest.
+\* An empty worker may be removed while it still accepts shards. PR 22 does that when the pod is gone;
+\* before, the manager drained the worker first. The model allows both.
 MgrActs(c) ==
   /\ mgr[c].pc = "act" /\ c = prim /\ meta.reg
   /\ LET retired == mgr[c].desired = 1
@@ -233,7 +235,7 @@ MgrActs(c) ==
      \/ /\ meta.shs = retired
         /\ meta' = [meta EXCEPT !.shs = ~retired]
         /\ UNCHANGED <<job, mgr>>
-     \/ /\ retired /\ ~meta.shs /\ On(meta, "ret") = {} /\ job = "none"
+     \/ /\ retired /\ On(meta, "ret") = {} /\ job = "none"
         /\ meta' = [meta EXCEPT !.reg = FALSE]
         /\ UNCHANGED <<job, mgr>>
      \/ /\ retired /\ (On(meta, "ret") # {} \/ meta.shs) /\ job = "none"
