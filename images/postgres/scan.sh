@@ -1,17 +1,19 @@
 #!/bin/bash
-# Usage: scan.sh <image> [output directory]
+# Usage: scan.sh <image> [output directory] [component...]
 #
 # Writes an SPDX SBOM and scans the image with Trivy and Grype. Fails when a
 # finding of any severity has a fix, because then a rebuild or a version bump
 # removes it. Findings without a fix are listed but do not fail the scan.
 #
 # The scanners are downloaded from their GitHub releases and checked against the
-# hashes below. Set SCAN_CACHE to keep them between runs, and SBOM_COMPONENTS to
-# scan another image than the database image.
+# hashes below. The SBOM has to list the components, by default those of the
+# database image. Set SCAN_CACHE to keep them between runs.
 set -euo pipefail
 
 image=$1
 out=${2:-scan}
+components=("${@:3}")
+[ ${#components[@]} -gt 0 ] || components=(postgresql citus pgbackrest pg_repack patroni)
 cache=${SCAN_CACHE:-$(mktemp -d)}
 mkdir -p "$out" "$cache"
 
@@ -55,7 +57,7 @@ fetch grype "https://github.com/anchore/grype/releases/download/v0.124.0/grype_0
   -o "spdx-json=$out/sbom.spdx.json" -o "syft-json=$out/sbom.syft.json"
 
 status=0
-for name in ${SBOM_COMPONENTS-postgresql citus pgbackrest pg_repack patroni}; do
+for name in "${components[@]}"; do
   grep -q "\"name\": *\"$name\"" "$out/sbom.spdx.json" || { echo "The SBOM does not list $name" >&2; status=1; }
 done
 

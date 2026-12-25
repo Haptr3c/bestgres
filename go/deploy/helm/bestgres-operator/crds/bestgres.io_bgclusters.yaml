@@ -156,6 +156,67 @@ spec:
                 items:
                   type: string
                 type: array
+              extensions:
+                description: |-
+                  Extensions that are not in the database image. Each one is an image that is mounted next to it.
+                  Changing this restarts the instances one after the other.
+                items:
+                  description: ExtensionSpec adds the files of an extension to the
+                    database without changing the database image
+                  properties:
+                    create:
+                      description: |-
+                        Extensions to create, and to update when the image has a newer version, such as vector. They are
+                        never dropped. Without this, run CREATE EXTENSION yourself.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      type: array
+                    databases:
+                      description: |-
+                        Databases to create them in. The default is postgres, or the Citus database of a sharded cluster.
+                        A database that does not exist yet gets them once it does.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      type: array
+                    image:
+                      description: |-
+                        Image with the control and SQL files in /share/extension and the libraries in /lib. It has to be
+                        built for the PostgreSQL major version, Linux distribution and architecture of the database image.
+                      minLength: 1
+                      type: string
+                    imagePullPolicy:
+                      description: When to pull the image. The default is Always for
+                        the tag latest and otherwise IfNotPresent.
+                      enum:
+                      - Always
+                      - IfNotPresent
+                      - Never
+                      type: string
+                    name:
+                      description: Name of the mount, unique in the cluster. The image
+                        is mounted at /extensions/<name>.
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    sharedPreloadLibraries:
+                      description: Libraries to load when Postgres starts, for extensions
+                        that ask for it
+                      items:
+                        pattern: ^[A-Za-z0-9_.-]+$
+                        type: string
+                      type: array
+                  required:
+                  - image
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               image:
                 default: {}
                 description: The database image. Defaults to the one that this version
@@ -340,6 +401,26 @@ spec:
                 required:
                 - archiving
                 type: object
+              extensions:
+                description: State of each entry of spec.extensions. In a sharded
+                  cluster, the coordinator has it.
+                items:
+                  description: ExtensionStatus describes one entry of spec.extensions
+                  properties:
+                    message:
+                      description: What it is waiting for, or what went wrong
+                      type: string
+                    name:
+                      type: string
+                    ready:
+                      description: Whether every instance has the image and the extensions
+                        are created and up to date
+                      type: boolean
+                  required:
+                  - name
+                  - ready
+                  type: object
+                type: array
               nodes:
                 items:
                   type: string

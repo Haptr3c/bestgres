@@ -70,12 +70,10 @@ jobs:
             docker image inspect "operator:$arch" --format '{{.Architecture}}' | grep -qx "$arch"
           done
       - name: Scan and write the SBOM
-        env:
-          SBOM_COMPONENTS: k8s.io/client-go
         run: |
           set -o pipefail
           for arch in arm64 amd64; do
-            images/postgres/scan.sh "operator:$arch" "scan/$arch" | tee -a "$GITHUB_STEP_SUMMARY"
+            images/postgres/scan.sh "operator:$arch" "scan/$arch" k8s.io/client-go | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Package
         run: |
