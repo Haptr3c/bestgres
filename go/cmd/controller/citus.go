@@ -174,7 +174,7 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 	now := time.Now()
 	m.trackMissing(state, now)
 	// Every action changes the outcome of the next decision. A failed one is not picked again.
-	for action := m.nextAction(state, now); action != nil; action = m.nextAction(state, now) {
+	for action := m.nextAction(state, now); action != nil && !state.restoring(); action = m.nextAction(state, now) {
 		m.execute(ctx, action, state, now)
 		// Report the result, not the state from before the action
 		if err := m.readCitus(ctx, &state); err != nil {
@@ -308,6 +308,17 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 	return actions
 }
 
+// restoring tells whether some members of a restored cluster have not registered yet. Patroni gives
+// them their new address. Until then nothing can be done with them.
+func (s *citusState) restoring() bool {
+	for _, node := range s.nodes {
+		if strings.HasPrefix(node.Host, topology.RestoredHostPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *citusState) primary(group int) *citusNode {
 	for i := range s.nodes {
 		if s.nodes[i].Group == group && s.nodes[i].Role == "primary" {
@@ -434,7 +445,7 @@ func (m *citusManager) trackMissing(state citusState, now time.Time) {
 func buildReport(state citusState, stopped []topology.StoppedWorker) *topology.Report {
 	report := &topology.Report{Groups: []topology.Group{}, Stopped: stopped}
 	for _, node := range state.nodes {
-		if node.Role == "primary" {
+		if node.Role == "primary" && !strings.HasPrefix(node.Host, topology.RestoredHostPrefix) {
 			report.Groups = append(report.Groups, topology.Group{
 				Group: node.Group, Placements: node.Placements, AcceptsShards: node.ShouldHaveShards,
 			})

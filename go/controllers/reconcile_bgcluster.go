@@ -33,7 +33,11 @@ const (
 )
 
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
-	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, sharded.Spec.Coordinator)
+	spec := sharded.Spec.Coordinator
+	if restoring(sharded) {
+		spec.Restore = &sharded.Spec.Restore.Coordinator
+	}
+	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, spec)
 }
 
 // reconcileWorkers creates and updates the wanted workers and retires the others. It returns the
@@ -41,7 +45,12 @@ func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, s
 func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, sharded *bestgresv1.BGShardedCluster, report *topology.Report) (wanted []string, retiring []int, err error) {
 	for index := 0; index < int(sharded.Spec.Shards); index++ {
 		name := topology.WorkerName(sharded.Name, index)
-		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), sharded.Spec.Workers); err != nil {
+		spec := sharded.Spec.Workers
+		// More workers than the source had start empty
+		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
+			spec.Restore = &sharded.Spec.Restore.Workers[index]
+		}
+		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), spec); err != nil {
 			return nil, nil, err
 		}
 		wanted = append(wanted, name)
@@ -196,6 +205,8 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 	if !metav1.IsControlledBy(member, sharded) {
 		return fmt.Errorf("BGCluster %s exists and does not belong to this BGShardedCluster", name)
 	}
+	// Only read when a member is created
+	spec.Restore = member.Spec.Restore
 	if member.DeletionTimestamp != nil || isBeingDeleted(member) || reflect.DeepEqual(member.Spec, spec) {
 		return nil
 	}

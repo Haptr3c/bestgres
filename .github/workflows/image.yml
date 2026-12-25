@@ -43,7 +43,7 @@ jobs:
       - name: Programs start as an unprivileged user on a read-only filesystem
         run: |
           for command in "postgres --version" "initdb --version" "pg_dump --version" "pg_basebackup --version" \
-              "pg_rewind --version" "psql --version" "patroni --version" "pgbackrest version" "openssl version"; do
+              "pg_rewind --version" "psql --version" "patroni --version" "pgbackrest version" "pg_repack --version" "pgbench --version" "openssl version"; do
             docker run --rm --read-only --cap-drop ALL --network none --entrypoint /usr/bin/sh bestgres/postgres:ci -c "$command"
           done
           docker image inspect bestgres/postgres:ci --format 'User {{.Config.User}}, {{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"

@@ -5,6 +5,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
@@ -49,33 +50,48 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
 	}
 
-	if bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op == "rebalance" {
+	if bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op == bestgresv1.OpRebalance {
 		return r.reconcileRebalance(ctx, bgShardedDbOps)
 	}
 
-	// Create a BGDbOps for every member cluster and combine their results
-	members := append([]string{bgShardedCluster.Status.CoordinatorCluster}, bgShardedCluster.Status.WorkerClusters...)
+	// Create a BGDbOps for every member cluster and combine their results. The coordinator runs a
+	// benchmark, because it knows where the shards of the test tables are.
+	members := []string{bgShardedCluster.Status.CoordinatorCluster}
+	if op := bgShardedDbOps.Spec.BGDbOpsClusterSpec; op.Op != bestgresv1.OpBenchmark {
+		members = append(members, bgShardedCluster.Status.WorkerClusters...)
+	} else if op.Benchmark != nil && op.Benchmark.Target == "replicas" {
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, dbOpsFailed, "a sharded cluster can only be measured through its primaries")
+	}
 	completed := 0
-	failure := ""
+	failures := []string{}
+	last := &bestgresv1.BGDbOps{}
 	for _, member := range members {
 		child, err := r.ensureBGDbOps(ctx, bgShardedDbOps, member)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		last = child
 		switch child.Status.Status {
 		case dbOpsCompleted:
 			completed++
 		case dbOpsFailed:
-			failure = fmt.Sprintf("%s: %s", member, child.Status.Message)
+			failures = append(failures, fmt.Sprintf("%s: %s", member, child.Status.Message))
 		}
 	}
 
 	status := dbOpsInProgress
 	message := fmt.Sprintf("%d of %d clusters completed", completed, len(members))
-	if failure != "" {
-		status, message = dbOpsFailed, failure
-	} else if completed == len(members) {
+	if len(members) == 1 && last.Status.Message != "" {
+		message = last.Status.Message
+		bgShardedDbOps.Status.Benchmark = last.Status.Benchmark
+	}
+	if completed == len(members) {
 		status = dbOpsCompleted
+	} else if len(failures) > 0 {
+		message = fmt.Sprintf("%s, %d failed: %s", message, len(failures), strings.Join(failures, "; "))
+		if completed+len(failures) == len(members) {
+			status = dbOpsFailed
+		}
 	}
 	return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, status, message)
 }
@@ -165,13 +181,9 @@ func (r *BGShardedDbOpsReconciler) ensureBGDbOps(ctx context.Context, bgShardedD
 			Namespace: bgShardedDbOps.Namespace,
 		},
 		Spec: bestgresv1.BGDbOpsSpec{
-			BGCluster:  bgClusterName,
-			Op:         bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op,
-			MaxRetries: bgShardedDbOps.Spec.BGDbOpsClusterSpec.MaxRetries,
-			Benchmark:  bgShardedDbOps.Spec.BGDbOpsClusterSpec.Benchmark,
-			Repack:     bgShardedDbOps.Spec.BGDbOpsClusterSpec.Repack,
-			Restart:    bgShardedDbOps.Spec.BGDbOpsClusterSpec.Restart,
-			Vacuum:     bgShardedDbOps.Spec.BGDbOpsClusterSpec.Vacuum,
+			BGCluster:        bgClusterName,
+			Op:               bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op,
+			OperationOptions: *bgShardedDbOps.Spec.BGDbOpsClusterSpec.OperationOptions.DeepCopy(),
 		},
 	}
 
