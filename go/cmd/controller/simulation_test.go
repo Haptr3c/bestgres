@@ -76,6 +76,7 @@ type simulation struct {
 	registered map[types.UID]map[int]string // what Patroni on a coordinator pod registered
 	addresses  int
 	systems    int
+	leftovers  map[string]bool // databases that were initialized after their BGCluster was deleted
 
 	faults    simFaults
 	chaos     bool
@@ -99,7 +100,7 @@ func newSimulation(seed uint64) *simulation {
 	return &simulation{
 		seed: seed, random: rand.New(rand.NewPCG(seed, 0)), server: newSimServer(simScheme()),
 		agents: map[types.UID]*simAgent{}, volumes: map[types.UID]*simVolume{}, citus: map[string]*simCitus{},
-		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, revisions: map[string]string{},
+		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, leftovers: map[string]bool{}, revisions: map[string]string{},
 	}
 }
 
@@ -123,6 +124,8 @@ func (s *simulation) fail(format string, args ...any) {
 var knownProblems = []struct {
 	name, pattern string
 }{
+	{name: "a cluster that is deleted while it starts, and created again at once, finds two different databases",
+		pattern: `was initialized after its BGCluster was deleted`},
 	{name: "a worker that is wanted again while it is being deleted finds half of its old state",
 		pattern: `pod sh-worker-\S+ is not ready \(database &\{system:\}`},
 	{name: "a stale cache lets the operator miss a volume of a deleted worker",
@@ -548,12 +551,19 @@ func (s *simulation) checkWrite(verb string, object client.Object) {
 		}
 		if object.Status.Status == "Completed" {
 			for _, pod := range all[*corev1.Pod](s.server) {
-				if pod.Labels[bgClusterNameLabel] == object.Spec.BGCluster && pod.CreationTimestamp.Time.Before(object.Status.StartedAt.Time) {
+				if pod.Labels[bgClusterNameLabel] == object.Spec.BGCluster && !s.isSurplus(pod) && pod.CreationTimestamp.Time.Before(object.Status.StartedAt.Time) {
 					s.fail("BGDbOps %s completes, but pod %s was not restarted", object.Name, pod.Name)
 				}
 			}
 		}
 	}
+}
+
+// isSurplus tells whether the StatefulSet is about to remove a pod, because fewer instances are wanted
+func (s *simulation) isSurplus(pod *corev1.Pod) bool {
+	set := find[*appsv1.StatefulSet](s.server, pod.Labels[bgClusterNameLabel])
+	ordinal, _ := strconv.Atoi(pod.Name[strings.LastIndex(pod.Name, "-")+1:])
+	return set != nil && ordinal >= int(*set.Spec.Replicas)
 }
 
 // checkVolumeDeletion makes sure that nothing on the volume is needed any more
@@ -664,7 +674,7 @@ func (s *simulation) unfinished() []string {
 		}
 	}
 	for _, operation := range all[*bestgresv1.BGDbOps](s.server) {
-		if _, exists := wanted[operation.Spec.BGCluster]; exists && operation.Status.Status != "Completed" {
+		if _, exists := wanted[operation.Spec.BGCluster]; exists && operation.Status.Status != "Completed" && !s.clusterWasReplaced(operation) {
 			problem("BGDbOps %s is %q: %s", operation.Name, operation.Status.Status, operation.Status.Message)
 		}
 	}
@@ -674,6 +684,13 @@ func (s *simulation) unfinished() []string {
 		}
 	}
 	return problems
+}
+
+// clusterWasReplaced tells whether an operation rightly failed, because its BGCluster was deleted and
+// created again after it started
+func (s *simulation) clusterWasReplaced(operation *bestgresv1.BGDbOps) bool {
+	member := find[*bestgresv1.BGCluster](s.server, operation.Spec.BGCluster)
+	return operation.Status.Status == "Failed" && operation.Status.StartedAt != nil && !member.CreationTimestamp.Before(operation.Status.StartedAt)
 }
 
 func (s *simulation) checkMember(name string, instances int32, problem func(string, ...any)) {
@@ -690,7 +707,11 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 		pods = append(pods, pod.Name)
 		if !podIsReady(pod) {
 			volume := s.volume(pod)
-			problem("pod %s is not ready (database %+v, Patroni expects %q)", pod.Name, volume, s.patroniRead(pod, simSystem))
+			expected, note := s.patroniRead(pod, simSystem), ""
+			if s.leftovers[expected] || volume != nil && s.leftovers[volume.system] {
+				note = ", one of them was initialized after its BGCluster was deleted"
+			}
+			problem("pod %s is not ready (database %+v, Patroni expects %q%s)", pod.Name, volume, expected, note)
 		}
 		if pod.Labels[roleLabel] == "master" {
 			leaders++

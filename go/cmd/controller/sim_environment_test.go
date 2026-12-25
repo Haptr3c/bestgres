@@ -332,6 +332,9 @@ func (s *simulation) podStep(name string) bool {
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)
 		s.log("pod %s initializes %s of %s", name, volume.system, patroniPrefix(pod))
+		if find[*bestgresv1.BGCluster](s.server, pod.Labels[bgClusterNameLabel]) == nil {
+			s.leftovers[volume.system] = true
+		}
 		s.patroniWrite(pod, simSystem, volume.system)
 		return true
 	case volume.system == "" && leader != nil:
