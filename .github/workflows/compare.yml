@@ -1,0 +1,49 @@
+name: Temporary comparison
+on:
+  push:
+    branches: [claude/project-thread-gmbm53]
+    paths: ['.github/workflows/compare.yml']
+permissions:
+  contents: read
+jobs:
+  stackgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: kind create cluster --wait 120s
+      - name: Install StackGres and start a cluster
+        run: |
+          helm install --create-namespace -n stackgres stackgres-operator https://stackgres.io/downloads/stackgres-k8s/stackgres/1.19.8/helm/stackgres-operator.tgz --timeout 10m
+          kubectl wait -n stackgres deployment --all --for=condition=Available --timeout=600s
+          cat > sg.yaml <<YAML
+          apiVersion: stackgres.io/v1
+          kind: SGCluster
+          metadata: {name: demo, namespace: default}
+          spec:
+            instances: 1
+            profile: development
+            postgres: {version: latest}
+            pods: {persistentVolume: {size: 2Gi}}
+          YAML
+          for i in $(seq 40); do kubectl apply -f sg.yaml && break; sleep 10; done
+          for i in $(seq 60); do kubectl get pod demo-0 >/dev/null 2>&1 && break; sleep 5; done
+          kubectl wait pod/demo-0 --for=condition=Ready --timeout=600s || kubectl describe pod demo-0
+      - name: Permissions
+        if: always()
+        run: |
+          kubectl get clusterrolebindings -o json | jq -r '.items[] | select(any(.subjects[]?; .namespace=="stackgres")) | [.metadata.name,.roleRef.name] | @tsv' | tee roles.txt
+          cut -f2 roles.txt | sort -u | while read r; do echo "## $r"; kubectl get clusterrole "$r" -o json | jq -c '.rules[] | [.apiGroups,.resources,.verbs]'; done
+          kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations
+      - name: Images
+        if: always()
+        run: |
+          kubectl get pods -A -o json | jq -r '.items[] | select(.metadata.namespace=="stackgres" or .metadata.namespace=="default") | .metadata.namespace as $n | (.spec.containers+(.spec.initContainers//[]))[] | [$n,.image]|@tsv' | sort -u | tee images.txt
+      - name: Scan
+        if: always()
+        run: |
+          scan() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy:/root/.cache mirror.gcr.io/aquasec/trivy:latest image --quiet --scanners vuln --db-repository mirror.gcr.io/aquasec/trivy-db:2 --java-db-repository mirror.gcr.io/aquasec/trivy-java-db:1 --format json "$1" > r.json
+            jq -r --arg i "$1" '[.Results[]?.Vulnerabilities[]?] as $v | "RESULT \($i) os=\(.Metadata.OS.Family) \(.Metadata.OS.Name) critical=\([$v[]|select(.Severity=="CRITICAL")]|length) high=\([$v[]|select(.Severity=="HIGH")]|length) total=\($v|length) fixable=\([$v[]|select(.FixedVersion!=null and .FixedVersion!="")]|length)"' r.json; }
+          docker run --rm mirror.gcr.io/aquasec/trivy:latest --version
+          docker build -q -t bestgres/operator:cmp go
+          { cut -f2 images.txt | sort -u; echo bestgres/operator:cmp; echo ghcr.io/haptr3c/bestgres/postgres:18-amd64; } | while read i; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; scan "$i"; docker image inspect "$i" -f 'size={{.Size}} user={{.Config.User}} created={{.Created}}'; done
