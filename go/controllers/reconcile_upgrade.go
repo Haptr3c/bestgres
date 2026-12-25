@@ -572,6 +572,10 @@ func createUpgradeJob(name string, bgCluster *bestgresv1.BGCluster, op string) (
 	// Two pods must never work on the same volume
 	job.Spec.PodReplacementPolicy = ptr.To(batchv1.Failed)
 	pod := &job.Spec.Template.Spec
+	if scheduling := bgCluster.Spec.Scheduling; scheduling != nil {
+		// The volume can be tied to a node that only takes pods with these tolerations
+		pod.NodeSelector, pod.Tolerations = scheduling.NodeSelector, scheduling.Tolerations
+	}
 	database := &pod.Containers[0]
 	running := *database.DeepCopy()
 	running.Name = runningImageContainer
