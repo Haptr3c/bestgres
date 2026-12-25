@@ -46,6 +46,8 @@ type BGShardedClusterReconciler struct {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgrestorepoints,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgrestorepoints/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -65,6 +67,13 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		status := bgShardedCluster.Status.DeepCopy()
 		status.Status = shardedClusterUnsupported
 		status.Message = "created by an older version of the operator. Create a new BGShardedCluster and move the data there"
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedCluster, status)
+	}
+
+	if problem := restoreProblem(bgShardedCluster); problem != "" {
+		status := bgShardedCluster.Status.DeepCopy()
+		status.Status = shardedClusterUnsupported
+		status.Message = problem
 		return ctrl.Result{}, r.setStatus(ctx, bgShardedCluster, status)
 	}
 
@@ -93,20 +102,28 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	next, err := r.reconcileRestorePoints(ctx, bgShardedCluster)
+	problem := ""
+	if err != nil {
+		logger.Error(err, "Failed to schedule restore points")
+		problem = err.Error()
+	}
+
 	// Update status
-	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report); err != nil {
+	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report, problem); err != nil {
 		logger.Error(err, "Failed to update BGShardedCluster status")
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: next}, err
 }
 
-func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report) error {
+func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report, problem string) error {
 	status := &bestgresv1.BGShardedClusterStatus{
 		Status:             shardedClusterReady,
 		CoordinatorCluster: topology.CoordinatorName(bgShardedCluster.Name),
 		WorkerClusters:     workerClusters,
+		Message:            problem,
 	}
 	progressing := func(message string) {
 		if status.Message == "" {
@@ -162,6 +179,7 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 			State: rebalance.State, Done: int32(rebalance.Done), Total: int32(rebalance.Total), Message: rebalance.Message,
 		}
 	}
+	status.Initialized = bgShardedCluster.Status.Initialized || status.Status == shardedClusterReady
 	return r.setStatus(ctx, bgShardedCluster, status)
 }
 

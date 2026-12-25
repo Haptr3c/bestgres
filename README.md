@@ -24,6 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
+- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters
@@ -83,6 +84,7 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
 - [x] fix replicas
 - [x] add db restart bgdbops
 - [x] add db restart bgshardeddbops
+- [x] add vacuum, repack and benchmark ([guide](./docs/operations.md))
 - [ ] add spindown safety
   - [ ] add finalizers
   - [x] add clean db shutdown handling
@@ -96,7 +98,7 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
-- [ ] restore a sharded cluster to one consistent point
+- [x] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
 - [ ] (maybe) add support for arbitrary pg extensions via oci image

@@ -348,6 +348,213 @@ spec:
                     - block_writes
                     type: string
                 type: object
+              restore:
+                description: Create the cluster from a BGRestorePoint of another one
+                properties:
+                  coordinator:
+                    description: |-
+                      RestoreSpec creates a cluster from another cluster's backups. It is only read when the
+                      cluster is first created, and never changes the source backups.
+                    properties:
+                      backupLabel:
+                        description: Start from this backup instead of letting pgBackRest
+                          choose
+                        pattern: ^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$
+                        type: string
+                      processMax:
+                        default: 4
+                        description: Number of processes used to fetch files
+                        format: int32
+                        maximum: 999
+                        minimum: 1
+                        type: integer
+                      repository:
+                        description: The source cluster's backups
+                        properties:
+                          encryptionSecret:
+                            description: |-
+                              Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                              changed later, and backups cannot be read if it is lost.
+                            type: string
+                          path:
+                            description: |-
+                              Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                              Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                            pattern: ^(/[A-Za-z0-9._-]+)+$
+                            type: string
+                          s3:
+                            description: S3Repository describes a bucket on S3 or
+                              a compatible service.
+                            properties:
+                              bucket:
+                                pattern: ^[A-Za-z0-9.-]+$
+                                type: string
+                              caSecret:
+                                description: Secret whose "ca.crt" key is trusted
+                                  for the endpoint's certificate
+                                type: string
+                              credentialsSecret:
+                                description: |-
+                                  Secret with the keys "access-key-id" and "secret-access-key".
+                                  Leave out to use the credentials of the node's instance role.
+                                type: string
+                              endpoint:
+                                description: Host name, with an optional port. The
+                                  service must use TLS.
+                                pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                type: string
+                              pathStyle:
+                                description: Put the bucket in the path instead of
+                                  the host name, as most self-hosted services need
+                                type: boolean
+                              region:
+                                pattern: ^[A-Za-z0-9-]+$
+                                type: string
+                            required:
+                            - bucket
+                            - endpoint
+                            - region
+                            type: object
+                        required:
+                        - s3
+                        type: object
+                      targetLSN:
+                        description: Restore to a WAL position
+                        pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
+                        type: string
+                      targetName:
+                        description: Restore to a named restore point. Set backupLabel
+                          too if a backup was taken after it.
+                        maxLength: 63
+                        pattern: ^[A-Za-z0-9._:-]+$
+                        type: string
+                      targetTime:
+                        description: Restore to this moment
+                        format: date-time
+                        type: string
+                    required:
+                    - repository
+                    type: object
+                    x-kubernetes-validations:
+                    - message: repository.path is required, and is the path of the
+                        source cluster's backups
+                      rule: has(self.repository.path)
+                    - message: set at most one of targetTime, targetName and targetLSN
+                      rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
+                        x).size() <= 1'
+                  workers:
+                    description: One entry for every worker, in order
+                    items:
+                      description: |-
+                        RestoreSpec creates a cluster from another cluster's backups. It is only read when the
+                        cluster is first created, and never changes the source backups.
+                      properties:
+                        backupLabel:
+                          description: Start from this backup instead of letting pgBackRest
+                            choose
+                          pattern: ^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$
+                          type: string
+                        processMax:
+                          default: 4
+                          description: Number of processes used to fetch files
+                          format: int32
+                          maximum: 999
+                          minimum: 1
+                          type: integer
+                        repository:
+                          description: The source cluster's backups
+                          properties:
+                            encryptionSecret:
+                              description: |-
+                                Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                                changed later, and backups cannot be read if it is lost.
+                              type: string
+                            path:
+                              description: |-
+                                Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                                Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                              pattern: ^(/[A-Za-z0-9._-]+)+$
+                              type: string
+                            s3:
+                              description: S3Repository describes a bucket on S3 or
+                                a compatible service.
+                              properties:
+                                bucket:
+                                  pattern: ^[A-Za-z0-9.-]+$
+                                  type: string
+                                caSecret:
+                                  description: Secret whose "ca.crt" key is trusted
+                                    for the endpoint's certificate
+                                  type: string
+                                credentialsSecret:
+                                  description: |-
+                                    Secret with the keys "access-key-id" and "secret-access-key".
+                                    Leave out to use the credentials of the node's instance role.
+                                  type: string
+                                endpoint:
+                                  description: Host name, with an optional port. The
+                                    service must use TLS.
+                                  pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                  type: string
+                                pathStyle:
+                                  description: Put the bucket in the path instead
+                                    of the host name, as most self-hosted services
+                                    need
+                                  type: boolean
+                                region:
+                                  pattern: ^[A-Za-z0-9-]+$
+                                  type: string
+                              required:
+                              - bucket
+                              - endpoint
+                              - region
+                              type: object
+                          required:
+                          - s3
+                          type: object
+                        targetLSN:
+                          description: Restore to a WAL position
+                          pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
+                          type: string
+                        targetName:
+                          description: Restore to a named restore point. Set backupLabel
+                            too if a backup was taken after it.
+                          maxLength: 63
+                          pattern: ^[A-Za-z0-9._:-]+$
+                          type: string
+                        targetTime:
+                          description: Restore to this moment
+                          format: date-time
+                          type: string
+                      required:
+                      - repository
+                      type: object
+                      x-kubernetes-validations:
+                      - message: repository.path is required, and is the path of the
+                          source cluster's backups
+                        rule: has(self.repository.path)
+                      - message: set at most one of targetTime, targetName and targetLSN
+                        rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
+                          x).size() <= 1'
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                required:
+                - coordinator
+                - workers
+                type: object
+                x-kubernetes-validations:
+                - message: every member needs the same targetName, because only a
+                    restore point is consistent across members
+                  rule: has(self.coordinator.targetName) && self.workers.all(w, has(w.targetName)
+                    && w.targetName == self.coordinator.targetName)
+              restorePointSchedule:
+                description: |-
+                  When to create a BGRestorePoint, as a five-field cron expression in UTC. The members can only
+                  be restored together to a restore point, so this is how much can be lost. Needs backups on the
+                  coordinator and the workers.
+                minLength: 1
+                type: string
               shards:
                 description: |-
                   Number of shards (worker clusters). New workers join Citus on their own. When this is lowered,
@@ -625,12 +832,28 @@ spec:
             - shards
             - workers
             type: object
+            x-kubernetes-validations:
+            - message: use spec.restore, which restores all members to the same point
+              rule: '!has(self.coordinator.restore) && !has(self.workers.restore)'
+            - message: workers.backup.repository.path cannot be set, because every
+                worker needs its own path
+              rule: '!has(self.workers.backup) || !has(self.workers.backup.repository.path)'
+            - message: restore can only be set when the cluster is created
+              rule: '!has(self.restore) || has(oldSelf.restore)'
+            - message: restorePointSchedule needs coordinator.backup and workers.backup
+              rule: '!has(self.restorePointSchedule) || (has(self.coordinator.backup)
+                && has(self.workers.backup))'
           status:
             description: BGShardedClusterStatus defines the observed state of BGShardedCluster
             properties:
               coordinatorCluster:
                 description: Names of the coordinator and worker BGClusters
                 type: string
+              initialized:
+                description: |-
+                  Whether the cluster has been ready before. From then on spec.restore is ignored, so that a
+                  worker that is removed and added again starts empty.
+                type: boolean
               message:
                 description: Explanation of the status
                 type: string
