@@ -55,6 +55,37 @@ wait_for 180 1 field bgcluster stay '{.status.readyInstances}'
 [[ "$(content stay)" == "$before" ]] || fail "the data changed"
 sql stay "DROP TABLE functions"
 
+step "If the primary changes while the instances stop, the upgrade ends and no write is lost"
+image_of() { field pod "$1" '{.spec.containers[0].image}'; }
+operator() { kubectl scale deployment bestgres-operator --replicas "$1"; }
+wait_for 300 2 field bgcluster up '{.status.readyInstances}'
+wait_for 60 up-0 primary up
+operator 0
+kubectl wait --for=delete pod -l app.kubernetes.io/name=bestgres-operator --timeout=60s || true
+term="$(field configmap up-leader '{.metadata.uid}')/$(field configmap up-leader '{.metadata.annotations.transitions}')"
+# As if the operator had stopped right after it stored that the instances have to stop
+set_image up "$UPGRADE_IMAGE"
+kubectl patch bgcluster up --subresource=status --type merge -p "{\"status\": {\"upgrade\": {\"phase\": \"Stopping\", \"image\": \"$UPGRADE_IMAGE\",
+  \"fromVersion\": \"$from\", \"toVersion\": \"new\", \"majorVersion\": 99, \"leaderTerm\": \"$term\", \"startedAt\": \"$(date -u +%FT%TZ)\"}}}"
+# The first instance fails and does not come back, because its image does not exist
+kubectl patch statefulset up --type json -p '[{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": "does.not/exist:1"}]'
+kubectl delete pod up-0 --grace-period=0 --force
+wait_for 120 up-1 primary up
+sql up "CREATE TABLE late AS SELECT generate_series(1, 1000) AS id"
+kubectl scale statefulset up --replicas 0
+no_pods() { [[ -z "$(kubectl get pods -l bgcluster.bestgres.io/name=up,role -o name)" ]] && echo yes; }
+wait_for 300 yes no_pods
+operator 1
+wait_for 180 Failed phase up
+field bgcluster up '{.status.upgrade.message}'; echo
+[[ "$(field bgcluster up '{.status.upgrade.message}')" == *"the primary changed"* ]] || fail "the message does not say why"
+wait_for 300 2 field bgcluster up '{.status.readyInstances}'
+[[ "$(sql up "SELECT count(*) FROM late")" == 1000 ]] || fail "confirmed writes were lost"
+[[ "$(major up)" == "$from" ]] || fail "the old version does not run"
+sql up "DROP TABLE late"
+set_image up "$POSTGRES_IMAGE"
+wait_for 60 "" phase up
+
 step "Upgrade with a replica"
 kubectl run writer --image="$POSTGRES_IMAGE" --image-pull-policy=IfNotPresent --restart=Never \
   --env=PGPASSWORD="$(kubectl get secret up -o 'jsonpath={.data.superuser-password}' | base64 -d)" --env=PGCONNECT_TIMEOUT=2 \

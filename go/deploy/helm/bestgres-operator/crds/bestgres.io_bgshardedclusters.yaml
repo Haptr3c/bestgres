@@ -260,8 +260,8 @@ spec:
                       tag:
                         description: |-
                           Full image reference, including the registry. Without it the cluster follows the default image
-                          of the operator, so an operator upgrade can also update the database image. An image with another major version of
-                          PostgreSQL is refused.
+                          of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+                          upgrades the database, but only if it is set here.
                         type: string
                       workingDir:
                         default: /home/postgres
@@ -1328,8 +1328,8 @@ spec:
                       tag:
                         description: |-
                           Full image reference, including the registry. Without it the cluster follows the default image
-                          of the operator, so an operator upgrade can also update the database image. An image with another major version of
-                          PostgreSQL is refused.
+                          of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
+                          upgrades the database, but only if it is set here.
                         type: string
                       workingDir:
                         default: /home/postgres

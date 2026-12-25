@@ -199,7 +199,7 @@ make test
 - [x] restore a sharded cluster to one consistent point
 - [x] add standby clusters in another region ([guide](./docs/disaster-recovery.md))
   - [x] standbys of sharded clusters
-- [ ] add support for pgupgrades ([turned off for now](./docs/operations.md#upgrade-to-a-new-major-version))
+- [x] add support for [pgupgrades](./docs/operations.md#upgrade-to-a-new-major-version)
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 

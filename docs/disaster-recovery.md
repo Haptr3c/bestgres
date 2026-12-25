@@ -169,8 +169,13 @@ What is different from a standalone standby:
 - A member of the standby reads the same WAL file again every five seconds while it waits. That is why its log repeats
   `invalid record length` and `waiting for WAL`. Both are normal there.
 
+## Upgrade the source to a new major version
+
+[Upgrade](./operations.md#upgrade-to-a-new-major-version) the source, wait for its new full backup, and create a new standby
+with the new image. The old standby cannot follow any more. Delete it when the new one follows. This is the same for a
+sharded cluster.
+
 ## Not supported yet
 
-- [Upgrading](./operations.md#upgrade-to-a-new-major-version) the source to a new major version.
 - Streaming directly from the source, which would lose less than a minute of changes but needs a network connection
   between the regions.

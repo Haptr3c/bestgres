@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -48,6 +49,7 @@ func startCommand(command []string, workingDir string) (<-chan int, error) {
 
 	go func() {
 		for s := range signals {
+			waitForRewind("/proc", rewindTimeout)
 			log.Printf("Forwarding signal %v to the main process", s)
 			if err := cmd.Process.Signal(s); err != nil {
 				log.Printf("Failed to forward signal: %v", err)
@@ -63,6 +65,29 @@ func startCommand(command []string, workingDir string) (<-chan int, error) {
 		exited <- cmd.ProcessState.ExitCode()
 	}()
 	return exited, nil
+}
+
+// rewindTimeout leaves Patroni enough of the pod's termination grace period of 5 minutes to stop Postgres
+const rewindTimeout = 3 * time.Minute
+
+// waitForRewind waits until pg_rewind has ended. Patroni runs it when a former primary comes back, so often
+// just when the pod is replaced or removed. Stopped halfway, it leaves files that are cut off, and
+// Postgres can neither start with them nor rewind again.
+func waitForRewind(proc string, timeout time.Duration) {
+	for end := time.Now().Add(timeout); isRunning(proc, "pg_rewind") && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// isRunning tells whether a program with this name runs in the container
+func isRunning(proc, name string) bool {
+	files, _ := filepath.Glob(filepath.Join(proc, "[0-9]*", "comm"))
+	for _, file := range files {
+		if comm, err := os.ReadFile(file); err == nil && strings.TrimSpace(string(comm)) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // bootstrapBGCluster runs the user's bootstrap SQL once, when the BGCluster is new. Patroni sets up
