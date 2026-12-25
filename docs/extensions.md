@@ -45,6 +45,7 @@ Every change to the images restarts the instances one after the other. With one 
 
 - **Update:** change `image`. When all instances have the new image, the operator runs `ALTER EXTENSION ... UPDATE` for everything in `create`.
 - **Wrong image name:** the update stops at the first instance and the others keep running. The status names the image that cannot be pulled. Correct it, and the update continues.
+- **New PostgreSQL major version:** change `spec.image` and the extension images in one step, see [the guide](./operations.md#upgrade-to-a-new-major-version).
 - **Remove:** run `DROP EXTENSION` first, then remove the entry. The operator never drops an extension, because that deletes the columns that use it. If you remove only the entry, queries that need the extension fail until you add it again.
 - **Restore from a backup:** give the new cluster the same extensions as the source.
 

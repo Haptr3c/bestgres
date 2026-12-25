@@ -69,6 +69,11 @@ type Rebalance struct {
 	Message string `json:"message,omitempty"`
 }
 
+// IsActive tells whether shards are still being moved
+func (r *Rebalance) IsActive() bool {
+	return r.State != "finished" && r.State != "failed" && r.State != "cancelled"
+}
+
 // Request is the outcome of the latest rebalance request
 type Request struct {
 	ID      string `json:"id"`
