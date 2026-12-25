@@ -35,6 +35,9 @@ kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/best
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres --version $version
 ```
 
+This keeps the values you set before. To change a value in the same step, add `--reset-then-reuse-values` with `--set`. Do not use
+`--reuse-values`: it also keeps the defaults of the old chart, such as its database image.
+
 An upgrade restarts the database pods one at a time, because each pod runs a part of the operator. Clusters
 without `spec.image.tag` also move to the database image of the new version. Set the tag to decide yourself
 when that happens. A new major version of PostgreSQL is never used without the tag. Clusters with a single instance are unavailable while their pod restarts.
