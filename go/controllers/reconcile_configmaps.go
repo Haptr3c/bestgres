@@ -11,12 +11,14 @@ import (
 	"gopkg.in/yaml.v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
@@ -27,8 +29,18 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 		return err
 	}
 
+	if err := r.reconcileReplicationMode(ctx, bgCluster); err != nil {
+		return err
+	}
+
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
-	// name would find the identity of the old one and refuse to start.
+	// name would find the identity of the old one and refuse to start. But as long as there is a
+	// StatefulSet, it can start another instance, which would create a second, empty database without
+	// them. The garbage collector waits until both owners are gone.
+	sts := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); client.IgnoreNotFound(err) != nil {
+		return err
+	}
 	for _, cmName := range patroniConfigMapNames(bgCluster) {
 		if err := wait.ExponentialBackoff(wait.Backoff{
 			Duration: time.Second,
@@ -48,12 +60,16 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 				return false, err
 			}
 
-			// Check if the BGCluster is already the owner
-			if isOwnedByBGCluster(cm, bgCluster) {
+			before := cm.DeepCopy()
+			if sts.UID != "" {
+				if err := controllerutil.SetOwnerReference(sts, cm, r.Scheme); err != nil {
+					return false, err
+				}
+			}
+			if metav1.IsControlledBy(cm, bgCluster) && equality.Semantic.DeepEqual(before.OwnerReferences, cm.OwnerReferences) {
 				return true, nil
 			}
 
-			// Update the owner reference
 			if err := ctrl.SetControllerReference(bgCluster, cm, r.Scheme); err != nil {
 				log.Error(err, "Failed to set controller reference", "ConfigMap", cmName)
 				return false, err
@@ -92,14 +108,26 @@ func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
 // first pod starts. Patroni keeps running for a moment after its ConfigMaps are deleted and then
 // creates them again without an owner. A new Patroni that finds itself listed as the leader there,
 // but has no data, waits forever. It returns false while pods of the old BGCluster are stopping.
+//
+// Without the ConfigMaps of a cluster that runs, its next instance would start a second, empty
+// database. So this asks the API server, because the cache may not show a new StatefulSet yet.
 func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster *bestgresv1.BGCluster) (bool, error) {
-	err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
-	if !errors.IsNotFound(err) {
-		return err == nil, err
+	reader := r.uncached()
+	for _, source := range []client.Reader{r.Client, reader} {
+		sts := &appsv1.StatefulSet{}
+		err := source.Get(ctx, client.ObjectKeyFromObject(bgCluster), sts)
+		if err == nil {
+			// The garbage collector has yet to delete the one of a predecessor. Taking it over would keep
+			// pods that still use the old Secret.
+			owner := metav1.GetControllerOf(sts)
+			return owner == nil || owner.UID == bgCluster.UID, nil
+		}
+		if !errors.IsNotFound(err) {
+			return false, err
+		}
 	}
-
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return false, err
 	}
 	for i := range pods.Items {
@@ -218,6 +246,7 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		}
 	}
 
+	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
 
 	// TODO enable user-supplied configuration options

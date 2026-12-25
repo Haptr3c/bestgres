@@ -174,7 +174,7 @@ func (m *citusManager) reconcile(ctx context.Context) error {
 	now := time.Now()
 	m.trackMissing(state, now)
 	// Every action changes the outcome of the next decision. A failed one is not picked again.
-	for action := m.nextAction(state, now); action != nil; action = m.nextAction(state, now) {
+	for action := m.nextAction(state, now); action != nil && !state.restoring(); action = m.nextAction(state, now) {
 		m.execute(ctx, action, state, now)
 		// Report the result, not the state from before the action
 		if err := m.readCitus(ctx, &state); err != nil {
@@ -233,13 +233,15 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 	}
 
 	// A job that was planned earlier may still move shards to a retired worker, so wait for it.
-	// Citus refuses to remove a node that has the only copy of a shard.
-	drain := false
+	// Citus refuses to remove a node that has the only copy of a shard. A node without shards is removed
+	// even if it still accepts them: when its pod is gone, that can no longer be changed.
+	drain, stillAccepts := false, false
 	for _, node := range state.nodes {
 		if !retired(node.Group) || node.Role != "primary" {
 			continue
 		}
-		if node.Placements > 0 || node.ShouldHaveShards {
+		stillAccepts = stillAccepts || node.ShouldHaveShards
+		if node.Placements > 0 {
 			drain = true
 		} else if !state.job.active() {
 			actions = append(actions, &citusAction{
@@ -284,6 +286,9 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 		}
 		return actions
 	}
+	if stillAccepts {
+		return actions // a rebalance would move shards to a retired worker
+	}
 	if state.requestID != "" && (m.request == nil || m.request.ID != state.requestID) {
 		return append(actions, &citusAction{
 			description: "rebalance on request " + state.requestID,
@@ -306,6 +311,17 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 		})
 	}
 	return actions
+}
+
+// restoring tells whether some members of a restored cluster have not registered yet. Patroni gives
+// them their new address. Until then nothing can be done with them.
+func (s *citusState) restoring() bool {
+	for _, node := range s.nodes {
+		if strings.HasPrefix(node.Host, topology.RestoredHostPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *citusState) primary(group int) *citusNode {
@@ -434,7 +450,7 @@ func (m *citusManager) trackMissing(state citusState, now time.Time) {
 func buildReport(state citusState, stopped []topology.StoppedWorker) *topology.Report {
 	report := &topology.Report{Groups: []topology.Group{}, Stopped: stopped}
 	for _, node := range state.nodes {
-		if node.Role == "primary" {
+		if node.Role == "primary" && !strings.HasPrefix(node.Host, topology.RestoredHostPrefix) {
 			report.Groups = append(report.Groups, topology.Group{
 				Group: node.Group, Placements: node.Placements, AcceptsShards: node.ShouldHaveShards,
 			})
@@ -586,6 +602,8 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 			}
 			pod.Annotations[topology.ReportAnnotation] = report
 		}
+		// If the patch fails it may still have been applied, so forget what the pod says
+		m.lastReport = ""
 		// A patch, because Patroni keeps updating other annotations of the same pod
 		if err := m.client.Patch(ctx, pod, client.MergeFrom(original)); err != nil {
 			return err
@@ -595,8 +613,11 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 	return nil
 }
 
-// queryPsql runs SQL and returns the unaligned output
-func queryPsql(ctx context.Context, database, sql string) (string, error) {
+// queryPsql is a variable so that tests can answer in place of a database
+var queryPsql = runPsql
+
+// runPsql runs SQL and returns the unaligned output
+func runPsql(ctx context.Context, database, sql string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sqlTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer

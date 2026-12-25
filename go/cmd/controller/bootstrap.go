@@ -68,30 +68,32 @@ func startCommand(command []string, workingDir string) (<-chan int, error) {
 // bootstrapBGCluster runs the user's bootstrap SQL once, when the BGCluster is new. Patroni sets up
 // Citus itself. Replicas get everything through replication.
 func bootstrapBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client, primary bool) {
+	annotations := map[string]string{bgClusterInitializedAnnotation: "true"}
+
 	// If this bgcluster has already been initialized, we assume this pod is coming back up
 	// after a restart. In that case, we don't need to run the bootstrap commands again.
 	if checkAnnotation(bgCluster, bgClusterInitializedAnnotation) == "true" {
 		log.Println("BGCluster already initialized")
 	} else if len(bgCluster.Spec.BootstrapSQL) > 0 && primary {
 		log.Println("Running bootstrap SQL")
-		database := "postgres"
-		if isPartOfShardedCluster(bgCluster) {
-			database = bgCluster.Annotations[topology.DatabaseAnnotation]
-		}
 		if isCoordinatorNode(bgCluster) {
 			// The SQL may create distributed tables
 			waitForWorkers(bgCluster, c, 5*time.Minute)
 		}
-		if err := runPsqlCommands(database, bgCluster.Spec.BootstrapSQL); err != nil {
+		if len(bgCluster.Spec.Extensions) > 0 && (isCoordinatorNode(bgCluster) || !isPartOfShardedCluster(bgCluster)) {
+			newExtensionRunner(c, bgCluster).waitUntilCreated(extensionBootstrapTimeout)
+		}
+		if err := runPsqlCommands(mainDatabase(bgCluster), bgCluster.Spec.BootstrapSQL); err != nil {
 			log.Printf("Failed to run bootstrap SQL commands: %v", err)
-			// may want to exit here if the bootstrap commands are critical
+			// The operator shows this in the status of the BGCluster
+			annotations[topology.BootstrapErrorAnnotation] = err.Error()
 		}
 	}
 
 	// Also after a restart, because the annotation is lost with the old pod. The cluster never
 	// becomes ready without it, so keep trying.
 	for {
-		err := updateAnnotation(c, podName, namespace, bgClusterInitializedAnnotation, "true")
+		err := updateAnnotations(c, podName, namespace, annotations)
 		if err == nil {
 			return
 		}

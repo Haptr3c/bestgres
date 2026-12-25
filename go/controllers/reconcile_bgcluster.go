@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strconv"
 
@@ -12,6 +11,7 @@ import (
 	"bestgres/topology"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,10 +26,19 @@ const (
 	bgClusterRoleLabel    = "bgcluster.bestgres.io/role"
 	coordinatorRole       = "coordinator"
 	workerRole            = "worker"
+
+	// deletingAnnotation marks a worker whose volumes are being deleted. It never comes back, not
+	// even if it is wanted again: a new worker takes its place.
+	deletingAnnotation = "bgshardedcluster.bestgres.io/deleting"
 )
 
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
-	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, sharded.Spec.Coordinator)
+	spec := sharded.Spec.Coordinator
+	spec.Extensions = sharded.Spec.Extensions
+	if restoring(sharded) {
+		spec.Restore = &sharded.Spec.Restore.Coordinator
+	}
+	return r.reconcileMember(ctx, sharded, topology.CoordinatorName(sharded.Name), topology.CoordinatorGroup, spec)
 }
 
 // reconcileWorkers creates and updates the wanted workers and retires the others. It returns the
@@ -37,7 +46,13 @@ func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, s
 func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, sharded *bestgresv1.BGShardedCluster, report *topology.Report) (wanted []string, retiring []int, err error) {
 	for index := 0; index < int(sharded.Spec.Shards); index++ {
 		name := topology.WorkerName(sharded.Name, index)
-		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), sharded.Spec.Workers); err != nil {
+		spec := sharded.Spec.Workers
+		spec.Extensions = sharded.Spec.Extensions
+		// More workers than the source had start empty
+		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
+			spec.Restore = &sharded.Spec.Restore.Workers[index]
+		}
+		if err := r.reconcileMember(ctx, sharded, name, topology.WorkerGroup(index), spec); err != nil {
 			return nil, nil, err
 		}
 		wanted = append(wanted, name)
@@ -51,10 +66,18 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 	for i := range workers.Items {
 		worker := &workers.Items[i]
 		group, known := citusGroup(worker)
-		if !known || topology.WorkerIndex(group) < int(sharded.Spec.Shards) || !metav1.IsControlledBy(worker, sharded) {
+		if !known || !metav1.IsControlledBy(worker, sharded) {
 			continue
 		}
-		if worker.DeletionTimestamp == nil {
+		if isBeingDeleted(worker) {
+			if err := r.deleteWorker(ctx, worker, group); err != nil {
+				return nil, nil, err
+			}
+		}
+		if topology.WorkerIndex(group) < int(sharded.Spec.Shards) {
+			continue
+		}
+		if !isBeingDeleted(worker) && worker.DeletionTimestamp == nil {
 			if err := r.retireWorker(ctx, sharded, worker, group, report); err != nil {
 				return nil, nil, err
 			}
@@ -70,7 +93,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 //  2. The worker is scaled down. Until then, Patroni can register it in Citus again, and it could
 //     receive new shards.
 //  3. When the coordinator confirms that it is still not registered, now that it is scaled down and
-//     has no pods, the worker is deleted with its volumes.
+//     has no pods, the worker is marked and then deleted with its volumes.
 func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *bestgresv1.BGShardedCluster, worker *bestgresv1.BGCluster, group int, report *topology.Report) error {
 	logger := log.FromContext(ctx)
 
@@ -96,10 +119,36 @@ func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *
 		return nil
 	}
 
-	// A new worker with the same number must not find any of this
+	// The update fails if the worker has changed, for example because it is wanted again
+	if worker.Annotations == nil {
+		worker.Annotations = map[string]string{}
+	}
+	worker.Annotations[deletingAnnotation] = "true"
+	if err := r.Update(ctx, worker); err != nil {
+		return err
+	}
 	logger.Info("Deleting retired worker and its volumes", "BGCluster.Name", worker.Name)
+	return r.deleteWorker(ctx, worker, group)
+}
+
+func isBeingDeleted(worker *bestgresv1.BGCluster) bool {
+	return worker.Annotations[deletingAnnotation] != ""
+}
+
+// deleteWorker deletes a marked worker, last of all, and everything that a new worker with the same
+// number must not find. It reads without the cache, which could miss a volume, or after a restart
+// still show a worker that has already been replaced.
+func (r *BGShardedClusterReconciler) deleteWorker(ctx context.Context, worker *bestgresv1.BGCluster, group int) error {
+	current := &bestgresv1.BGCluster{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(worker), current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if current.UID != worker.UID || !isBeingDeleted(current) {
+		return nil
+	}
+
 	claims := &corev1.PersistentVolumeClaimList{}
-	if err := r.List(ctx, claims, client.InNamespace(worker.Namespace), client.MatchingLabels(labelsForBGCluster(worker))); err != nil {
+	if err := r.uncached().List(ctx, claims, client.InNamespace(worker.Namespace), client.MatchingLabels(labelsForBGCluster(worker))); err != nil {
 		return err
 	}
 	for i := range claims.Items {
@@ -108,7 +157,7 @@ func (r *BGShardedClusterReconciler) retireWorker(ctx context.Context, sharded *
 		}
 	}
 	configMaps := &corev1.ConfigMapList{}
-	if err := r.List(ctx, configMaps, client.InNamespace(worker.Namespace), client.MatchingLabels{
+	if err := r.uncached().List(ctx, configMaps, client.InNamespace(worker.Namespace), client.MatchingLabels{
 		"cluster-name":      patroniScope(worker),
 		topology.GroupLabel: strconv.Itoa(group),
 	}); err != nil {
@@ -158,7 +207,9 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 	if !metav1.IsControlledBy(member, sharded) {
 		return fmt.Errorf("BGCluster %s exists and does not belong to this BGShardedCluster", name)
 	}
-	if member.DeletionTimestamp != nil || reflect.DeepEqual(member.Spec, spec) {
+	// Only read when a member is created
+	spec.Restore = member.Spec.Restore
+	if member.DeletionTimestamp != nil || isBeingDeleted(member) || equality.Semantic.DeepEqual(member.Spec, spec) {
 		return nil
 	}
 	member.Spec = spec

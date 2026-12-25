@@ -201,109 +201,6 @@ func TestShardedClusterSharesCredentialsAndReportsReadiness(t *testing.T) {
 	}
 }
 
-func TestNextPodToRestart(t *testing.T) {
-	start := time.Now().Truncate(time.Second)
-	before, after := start.Add(-time.Hour), start.Add(time.Minute)
-	cluster := newCluster("db", 2)
-	terminating := newPod(cluster, "db-1", "replica", before, true)
-	terminating.DeletionTimestamp = &metav1.Time{Time: after}
-
-	tests := []struct {
-		name          string
-		pods          []*corev1.Pod
-		wantNext      string
-		wantRestarted int
-		wantWaiting   bool
-	}{
-		{"replica goes first", []*corev1.Pod{newPod(cluster, "db-0", "master", before, true), newPod(cluster, "db-1", "replica", before, true)}, "db-1", 0, false},
-		{"waits for shutdown", []*corev1.Pod{newPod(cluster, "db-0", "master", before, true), terminating}, "", 0, true},
-		{"waits for the replacement", []*corev1.Pod{newPod(cluster, "db-0", "master", before, true), newPod(cluster, "db-1", "replica", after, false)}, "", 0, true},
-		{"then the primary", []*corev1.Pod{newPod(cluster, "db-0", "master", before, true), newPod(cluster, "db-1", "replica", after, true)}, "db-0", 1, false},
-		{"all done", []*corev1.Pod{newPod(cluster, "db-0", "replica", after, true), newPod(cluster, "db-1", "master", after, true)}, "", 2, false},
-		{"unready old pod can be restarted", []*corev1.Pod{newPod(cluster, "db-0", "master", before, false)}, "db-0", 0, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			pods := make([]corev1.Pod, len(test.pods))
-			for i := range test.pods {
-				pods[i] = *test.pods[i]
-			}
-			next, restarted, waiting := nextPodToRestart(pods, start)
-			name := ""
-			if next != nil {
-				name = next.Name
-			}
-			if name != test.wantNext || restarted != test.wantRestarted || waiting != test.wantWaiting {
-				t.Errorf("got (%q, %d, %v), want (%q, %d, %v)", name, restarted, waiting, test.wantNext, test.wantRestarted, test.wantWaiting)
-			}
-		})
-	}
-}
-
-func TestRestartRunsOnePodAtATime(t *testing.T) {
-	ctx := context.Background()
-	cluster := newCluster("db", 2)
-	old := time.Now().Add(-time.Hour)
-	ops := &bestgresv1.BGDbOps{
-		ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: testNamespace},
-		Spec:       bestgresv1.BGDbOpsSpec{BGCluster: "db", Op: "restart"},
-	}
-	c, scheme := newFakeClient(t, cluster, ops, newPod(cluster, "db-0", "master", old, true), newPod(cluster, "db-1", "replica", old, true))
-	r := &BGDbOpsReconciler{Client: c, Scheme: scheme}
-
-	podNames := func() []string {
-		pods := &corev1.PodList{}
-		if err := c.List(ctx, pods); err != nil {
-			t.Fatal(err)
-		}
-		return getPodNames(pods.Items)
-	}
-	reconcile := func() string {
-		t.Helper()
-		if _, err := r.Reconcile(ctx, request("op")); err != nil {
-			t.Fatal(err)
-		}
-		return get(t, c, "op", &bestgresv1.BGDbOps{}).Status.Status
-	}
-	replace := func(name, role string) {
-		t.Helper()
-		if err := c.Create(ctx, newPod(cluster, name, role, time.Now().Add(time.Minute), true)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	reconcile() // records the start
-	reconcile() // restarts the replica
-	reconcile() // must not touch the primary while the replica is missing
-	if got := podNames(); len(got) != 1 || got[0] != "db-0" {
-		t.Fatalf("pods after restarting the replica: %v", got)
-	}
-	replace("db-1", "replica")
-	reconcile() // restarts the primary
-	if got := podNames(); len(got) != 1 || got[0] != "db-1" {
-		t.Fatalf("pods after restarting the primary: %v", got)
-	}
-	replace("db-0", "replica")
-	if got := reconcile(); got != dbOpsCompleted {
-		t.Errorf("final status: %q", got)
-	}
-}
-
-func TestUnimplementedOperationFails(t *testing.T) {
-	ops := &bestgresv1.BGDbOps{
-		ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: testNamespace},
-		Spec:       bestgresv1.BGDbOpsSpec{BGCluster: "db", Op: "vacuum"},
-	}
-	c, scheme := newFakeClient(t, ops)
-	r := &BGDbOpsReconciler{Client: c, Scheme: scheme}
-	if _, err := r.Reconcile(context.Background(), request("op")); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(t, c, "op", &bestgresv1.BGDbOps{}).Status; got.Status != dbOpsFailed || got.Message == "" {
-		t.Errorf("status: %+v", got)
-	}
-}
-
 func TestShardedOperationCombinesChildren(t *testing.T) {
 	ctx := context.Background()
 	sharded := &bestgresv1.BGShardedCluster{
@@ -392,7 +289,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 	r := &BGClusterReconciler{}
 	cluster := newCluster("db", 1)
 
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "db").Spec
 	if !*pod.SecurityContext.RunAsNonRoot || *pod.SecurityContext.RunAsUser != postgresUID {
 		t.Errorf("pod may run as root: %+v", pod.SecurityContext)
 	}
@@ -404,7 +301,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 	checkMountsHaveVolumes(t, r, cluster)
 
 	cluster.Spec.Image.RunAsRoot = true
-	pod = r.createPodTemplateSpec(cluster).Spec
+	pod = r.createPodTemplateSpec(cluster, "db").Spec
 	if pod.SecurityContext != nil || pod.Containers[0].SecurityContext != nil {
 		t.Error("runAsRoot must leave the user to the image")
 	}
@@ -416,7 +313,7 @@ func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
 
 func checkMountsHaveVolumes(t *testing.T, r *BGClusterReconciler, cluster *bestgresv1.BGCluster) {
 	t.Helper()
-	pod := r.createPodTemplateSpec(cluster).Spec
+	pod := r.createPodTemplateSpec(cluster, "db").Spec
 	volumes := map[string]bool{}
 	for _, volume := range pod.Volumes {
 		volumes[volume.Name] = true
@@ -428,5 +325,69 @@ func checkMountsHaveVolumes(t *testing.T, r *BGClusterReconciler, cluster *bestg
 		if !volumes[mount.Name] {
 			t.Errorf("mount %s has no volume", mount.Name)
 		}
+	}
+}
+
+func TestDatabaseImageDefaultsToTheOneOfTheOperator(t *testing.T) {
+	cluster := newCluster("db", 1)
+	cluster.Spec.Image.Tag = ""
+	t.Setenv("DATABASE_IMAGE", "")
+	if _, err := databaseImage(cluster); err == nil {
+		t.Error("expected an error without any image")
+	}
+	t.Setenv("DATABASE_IMAGE", "registry/postgres:18")
+	if image, err := databaseImage(cluster); err != nil || image != "registry/postgres:18" {
+		t.Errorf("got %q, %v", image, err)
+	}
+	cluster.Spec.Image.Tag = "own/postgres:18"
+	if image, err := databaseImage(cluster); err != nil || image != "own/postgres:18" {
+		t.Errorf("got %q, %v", image, err)
+	}
+}
+
+func TestStorageClassIsOptional(t *testing.T) {
+	r := &BGClusterReconciler{}
+	cluster := newCluster("db", 1)
+	for _, claim := range r.createVolumeClaimTemplates(cluster) {
+		if class := claim.Spec.StorageClassName; class == nil || *class != "standard" {
+			t.Errorf("%s has storage class %v", claim.Name, class)
+		}
+	}
+	cluster.Spec.VolumeSpec.StorageClass = ""
+	for _, claim := range r.createVolumeClaimTemplates(cluster) {
+		if claim.Spec.StorageClassName != nil {
+			t.Errorf("%s does not use the default storage class", claim.Name)
+		}
+	}
+}
+
+func TestPodsGetPullSecrets(t *testing.T) {
+	r := &BGClusterReconciler{}
+	cluster := newCluster("db", 1)
+	if secrets := r.createPodTemplateSpec(cluster, "db").Spec.ImagePullSecrets; len(secrets) != 0 {
+		t.Errorf("unexpected pull secrets %v", secrets)
+	}
+	t.Setenv("IMAGE_PULL_SECRETS", "one,two")
+	secrets := r.createPodTemplateSpec(cluster, "db").Spec.ImagePullSecrets
+	if len(secrets) != 2 || secrets[0].Name != "one" || secrets[1].Name != "two" {
+		t.Errorf("got pull secrets %v", secrets)
+	}
+}
+
+func TestJobsUseTheDefaultImageAndPullSecrets(t *testing.T) {
+	t.Setenv("DATABASE_IMAGE", "registry/postgres:18")
+	t.Setenv("IMAGE_PULL_SECRETS", "one")
+	cluster := newCluster("db", 1)
+	cluster.Spec.Image.Tag = ""
+	job, err := createDatabaseImageJob("job", cluster, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	if image := pod.Containers[0].Image; image != "registry/postgres:18" {
+		t.Errorf("got image %q", image)
+	}
+	if len(pod.ImagePullSecrets) != 1 {
+		t.Errorf("got pull secrets %v", pod.ImagePullSecrets)
 	}
 }

@@ -1,44 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end test of backup and restore against the cluster of the current kubectl context.
-# Needs the operator to be installed, and POSTGRES_IMAGE and S3_IMAGE to be available to the nodes.
+# See backup-lib.sh for what it needs.
 set -euo pipefail
 
-STORAGE_CLASS="${STORAGE_CLASS:-standard}"
-: "${POSTGRES_IMAGE:?}"
-S3_IMAGE="${S3_IMAGE:-chrislusf/seaweedfs:4.59}"
+source "$(dirname "$0")/backup-lib.sh"
 
-step() { echo; echo "=== $(date +%T) $*"; }
-fail() { echo "FAILED: $*" >&2; exit 1; }
-
-# wait_for <seconds> <expected> <command...>: until the command prints the expected text
-wait_for() {
-  local deadline=$((SECONDS + $1)) expected="$2" actual=""
-  shift 2
-  while ((SECONDS < deadline)); do
-    actual="$("$@" 2>/dev/null || true)"
-    [[ "$actual" == "$expected" ]] && return 0
-    sleep 2
-  done
-  fail "expected '$expected' but got '$actual' from: $*"
-}
-field() { kubectl get "$1" "$2" -o "jsonpath=$3"; }
-primary() { kubectl get pods -l "bgcluster.bestgres.io/name=$1,role=master" -o 'jsonpath={.items[0].metadata.name}'; }
-# sql <cluster> <statement>: runs on the primary
-sql() { kubectl exec "$(primary "$1")" -- psql -U postgres -v ON_ERROR_STOP=1 -Atqc "$2"; }
-rows() { sql "$1" "SELECT string_agg(name, ',' ORDER BY id) FROM t"; }
-backup() {
-  kubectl apply -f - <<YAML
-apiVersion: bestgres.io/v1
-kind: BGBackup
-metadata: {name: $1}
-spec: {bgCluster: $2, type: $3}
-YAML
-}
-repository() { # [path]
-  cat <<YAML
-{s3: {bucket: backups, region: us-east-1, endpoint: "s3:8333", pathStyle: true, credentialsSecret: s3, caSecret: s3-ca}, encryptionSecret: backup-key${1:+, path: $1}}
-YAML
-}
 # cluster <name> <instances> <extra spec, as a YAML flow map body>
 cluster() {
   kubectl apply -f - <<YAML
@@ -49,43 +15,7 @@ spec: {instances: $2, volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STO
 YAML
 }
 
-step "Start object storage that uses TLS"
-certs="$(mktemp -d)"
-trap 'rm -rf "$certs"' EXIT
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 \
-  -keyout "$certs/tls.key" -out "$certs/ca.crt" 2>/dev/null
-cat > "$certs/s3.json" <<JSON
-{"identities": [{"name": "test", "credentials": [{"accessKey": "test-access", "secretKey": "test-secret"}], "actions": ["Admin", "Read", "Write", "List"]}]}
-JSON
-kubectl create secret generic s3 --from-literal=access-key-id=test-access --from-literal=secret-access-key=test-secret
-kubectl create secret generic s3-ca --from-file="$certs/ca.crt"
-kubectl create secret generic s3-server --from-file="$certs"
-kubectl create secret generic backup-key --from-literal=passphrase=test-passphrase
-kubectl apply -f - <<YAML
-apiVersion: v1
-kind: Service
-metadata: {name: s3}
-spec: {selector: {app: s3}, ports: [{port: 8333}]}
----
-apiVersion: v1
-kind: Pod
-metadata: {name: s3, labels: {app: s3}}
-spec:
-  enableServiceLinks: false # its S3_PORT would be read as a setting
-  containers:
-  - name: s3
-    image: "$S3_IMAGE"
-    imagePullPolicy: IfNotPresent
-    command: [weed, server, -dir=/tmp, -volume.max=50, -master.volumeSizeLimitMB=64, -s3, -s3.config=/s3/s3.json, -s3.key.file=/s3/tls.key, -s3.cert.file=/s3/ca.crt]
-    readinessProbe: {tcpSocket: {port: 8333}}
-    volumeMounts: [{name: s3, mountPath: /s3}]
-  volumes: [{name: s3, secret: {secretName: s3-server}}]
-YAML
-kubectl wait --for=condition=Ready pod/s3 --timeout=180s
-for _ in $(seq 20); do
-  kubectl exec s3 -- sh -c 'echo "s3.bucket.create -name backups" | weed shell' >/dev/null 2>&1 && break
-  sleep 2
-done
+start_storage
 
 step "A new cluster archives WAL and takes a first full backup"
 cluster src 2 "backup: {repository: $(repository), schedules: [{cron: '*/5 * * * *', type: incremental}]}"
@@ -125,6 +55,13 @@ sql src "SELECT pg_switch_wal()" >/dev/null
 last_failed="$(sql src "SELECT coalesce(last_failed_time > last_archived_time, false) FROM pg_stat_archiver")"
 [[ "$last_failed" == f ]] || fail "archiving fails on the new primary"
 
+# Enough files to interrupt a restore while it replays them
+for _ in $(seq 60); do echo "SELECT pg_switch_wal(); INSERT INTO t (name) VALUES ('filler'); DELETE FROM t WHERE name = 'filler';"; done |
+  kubectl exec -i "$(primary src)" -- psql -U postgres -q >/dev/null
+sql src "INSERT INTO t (name) VALUES ('six')"
+last_wal="$(sql src "SELECT pg_walfile_name(pg_switch_wal())")"
+wait_for 120 t sql src "SELECT last_archived_wal >= '$last_wal' FROM pg_stat_archiver"
+
 step "Restore to a moment, a restore point and the latest state, after losing the source cluster"
 incr="$(field bgbackup src-incr '{.status.label}')"
 sleep 5
@@ -132,10 +69,16 @@ kubectl delete bgcluster src
 kubectl delete pvc -l bgcluster.bestgres.io/name=src --wait=false 2>/dev/null || true
 cluster to-time 2 "restore: {repository: $(repository "$src_path"), targetTime: '$moment'}, backup: {repository: $(repository /to-time)}"
 cluster to-name 1 "restore: {repository: $(repository "$src_path"), targetName: before-three, backupLabel: $incr}"
-cluster to-latest 1 "restore: {repository: $(repository "$src_path")}"
+cluster to-latest 1 "restore: {repository: $(repository "$src_path"), backupLabel: $incr}"
+replaying() { kubectl exec to-latest-0 -- sh -c 'test -f /home/postgres/pgdata/pgroot/data/postmaster.pid && echo yes'; }
+wait_for 120 yes replaying
+[[ -z "$(field cm to-latest-config '{.metadata.annotations.initialize}')" ]] || fail "too late to interrupt the restore"
+kubectl exec to-latest-0 -- sh -c 'kill -9 -1' || true
+restarted() { field pod to-latest-0 '{.status.containerStatuses[0].restartCount}'; }
+wait_for 60 1 restarted
 wait_for 240 one rows to-time
 wait_for 240 one,two rows to-name
-wait_for 240 one,two,three,four,five rows to-latest
+wait_for 240 one,two,three,four,five,six rows to-latest
 sql to-time "INSERT INTO t (name) VALUES ('new')"
 
 step "A new cluster with the name of a deleted one starts its own backups"
@@ -153,6 +96,9 @@ step "The restored cluster has a replica, its own backups, and survives failover
 wait_for 240 Completed field bgbackup to-time-initial '{.status.phase}'
 wait_for 240 2 field bgcluster to-time '{.status.readyInstances}'
 wait_for 60 1 sql to-time "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'"
+# Only a replica that commits already wait for may take over
+in_sync() { field configmap to-time-sync '{.metadata.annotations.sync_standby}' | grep -q to-time && echo yes; }
+wait_for 60 yes in_sync
 old="$(primary to-time)"
 kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary to-time)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }

@@ -6,8 +6,10 @@ import (
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,6 +27,7 @@ const (
 	shardedClusterReady       = "Ready"
 	shardedClusterProgressing = "Progressing"
 	shardedClusterUnsupported = "Unsupported"
+	shardedClusterError       = "Error"
 )
 
 // Values of the state field of a shard
@@ -40,22 +43,49 @@ type BGShardedClusterReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
+	Recorder  events.EventRecorder
+	// APIReader reads from the API server, for the few decisions that a stale cache must not make
+	APIReader client.Reader
+}
+
+func (r *BGShardedClusterReconciler) uncached() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgshardeddbops,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgrestorepoints,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgrestorepoints/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	bgShardedCluster := &bestgresv1.BGShardedCluster{}
 	err := r.Get(ctx, req.NamespacedName, bgShardedCluster)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
+	result, err := r.reconcileCluster(ctx, bgShardedCluster)
+	if err == nil || isTransient(err) || !bgShardedCluster.DeletionTimestamp.IsZero() {
+		return result, err
+	}
+	status := bgShardedCluster.Status.DeepCopy()
+	status.Status = shardedClusterError
+	status.Message = err.Error()
+	if statusErr := r.setStatus(ctx, bgShardedCluster, status); statusErr != nil {
+		log.FromContext(ctx).Error(statusErr, "Failed to report the problem in the status")
+	}
+	return result, err
+}
+
+func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
 
 	legacy, err := r.legacyMembers(ctx, bgShardedCluster)
 	if err != nil {
@@ -65,6 +95,13 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		status := bgShardedCluster.Status.DeepCopy()
 		status.Status = shardedClusterUnsupported
 		status.Message = "created by an older version of the operator. Create a new BGShardedCluster and move the data there"
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedCluster, status)
+	}
+
+	if problem := restoreProblem(bgShardedCluster); problem != "" {
+		status := bgShardedCluster.Status.DeepCopy()
+		status.Status = shardedClusterUnsupported
+		status.Message = problem
 		return ctrl.Result{}, r.setStatus(ctx, bgShardedCluster, status)
 	}
 
@@ -86,6 +123,11 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	if err := r.dropOldRebalanceRequest(ctx, bgShardedCluster); err != nil {
+		logger.Error(err, "Failed to remove an old rebalance request")
+		return ctrl.Result{}, err
+	}
+
 	// Reconcile worker BGClusters
 	workerClusters, retiring, err := r.reconcileWorkers(ctx, bgShardedCluster, report)
 	if err != nil {
@@ -93,21 +135,52 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	next, err := r.reconcileRestorePoints(ctx, bgShardedCluster)
+	problem := ""
+	if err != nil {
+		logger.Error(err, "Failed to schedule restore points")
+		problem = err.Error()
+	}
+
 	// Update status
-	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report); err != nil {
+	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report, problem); err != nil {
 		logger.Error(err, "Failed to update BGShardedCluster status")
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: next}, err
 }
 
-func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report) error {
+// dropOldRebalanceRequest removes the request of an operation that has finished or was deleted. The
+// coordinator pod only remembers in memory which request it has handled, so it would run the
+// rebalance again after a restart or failover.
+func (r *BGShardedClusterReconciler) dropOldRebalanceRequest(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
+	coordinator := &bestgresv1.BGCluster{}
+	key := types.NamespacedName{Name: topology.CoordinatorName(bgShardedCluster.Name), Namespace: bgShardedCluster.Namespace}
+	if err := r.Get(ctx, key, coordinator); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	request, exists := coordinator.Annotations[topology.RebalanceRequestAnnotation]
+	if !exists {
+		return nil
+	}
+	if pending, err := isRebalancePending(ctx, r.Client, bgShardedCluster.Namespace, request); err != nil || pending {
+		return err
+	}
+	delete(coordinator.Annotations, topology.RebalanceRequestAnnotation)
+	// Fails if the next operation has just replaced the request
+	return r.Update(ctx, coordinator)
+}
+
+func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report, problem string) error {
 	status := &bestgresv1.BGShardedClusterStatus{
 		Status:             shardedClusterReady,
 		CoordinatorCluster: topology.CoordinatorName(bgShardedCluster.Name),
 		WorkerClusters:     workerClusters,
+		Message:            problem,
+		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
 	}
+	available := true
 	progressing := func(message string) {
 		if status.Message == "" {
 			status.Message = message
@@ -122,8 +195,21 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 			return err
 		}
 		// A member that was just created may not be in the cache yet
-		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances {
-			progressing("waiting for " + name)
+		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances ||
+			member.Status.Phase == bestgresv1.ClusterUpdating {
+			message := "waiting for " + name
+			if member.Status.Message != "" {
+				message += ": " + member.Status.Message
+			}
+			progressing(message)
+		}
+		if !meta.IsStatusConditionTrue(member.Status.Conditions, bestgresv1.ConditionAvailable) {
+			available = false
+		}
+		for _, extension := range member.Status.Extensions {
+			if !extension.Ready && status.Message == "" {
+				status.Message = "extension " + extension.Name + ": " + extension.Message
+			}
 		}
 	}
 
@@ -162,6 +248,12 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 			State: rebalance.State, Done: int32(rebalance.Done), Total: int32(rebalance.Total), Message: rebalance.Message,
 		}
 	}
+	if available {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, true, "PrimariesReady", "the coordinator and all workers accept writes")
+	} else {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, false, "PrimaryMissing", "the coordinator or a worker does not accept writes")
+	}
+	status.Initialized = bgShardedCluster.Status.Initialized || status.Status == shardedClusterReady
 	return r.setStatus(ctx, bgShardedCluster, status)
 }
 
@@ -169,11 +261,21 @@ func (r *BGShardedClusterReconciler) setStatus(ctx context.Context, bgShardedClu
 	if status.WorkerClusters == nil {
 		status.WorkerClusters = []string{}
 	}
+	status.Message = shorten(status.Message)
+	status.ObservedGeneration = bgShardedCluster.Generation
+	setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionReady, status.Status == shardedClusterReady, status.Status, status.Message)
 	if reflect.DeepEqual(*status, bgShardedCluster.Status) {
 		return nil
 	}
+	before := bgShardedCluster.Status.Status
 	bgShardedCluster.Status = *status
-	return r.Status().Update(ctx, bgShardedCluster)
+	if err := r.Status().Update(ctx, bgShardedCluster); err != nil {
+		return err
+	}
+	if status.Status != before {
+		recordPhase(r.Recorder, bgShardedCluster, status.Status, status.Message, status.Status == shardedClusterReady || status.Status == shardedClusterProgressing)
+	}
+	return nil
 }
 
 // roleChanged lets through failovers. The report of the new primary counts from then on.
@@ -193,12 +295,20 @@ func coordinatorPodToShardedCluster(_ context.Context, pod client.Object) []reco
 	}}}
 }
 
+// operationToShardedCluster maps a BGShardedDbOps to its BGShardedCluster
+func operationToShardedCluster(_ context.Context, operation client.Object) []reconcile.Request {
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: operation.GetNamespace(), Name: operation.(*bestgresv1.BGShardedDbOps).Spec.BGShardedCluster,
+	}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGShardedClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bestgresv1.BGShardedCluster{}).
 		Owns(&bestgresv1.BGCluster{}).
 		Owns(&corev1.Secret{}).
+		Watches(&bestgresv1.BGShardedDbOps{}, handler.EnqueueRequestsFromMapFunc(operationToShardedCluster)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(coordinatorPodToShardedCluster),
 			builder.WithPredicates(predicate.Or(annotationChanged(topology.ReportAnnotation), roleChanged()))).
 		Complete(r)

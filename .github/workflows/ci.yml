@@ -40,7 +40,7 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - name: Build operator image
-        run: docker build --provenance=false -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+        run: docker build --provenance=false -t docker.io/bestgres/operator:e2e go
       - name: Build database image
         if: matrix.image == 'bestgres'
         run: docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
@@ -58,7 +58,7 @@ jobs:
           kind load docker-image docker.io/bestgres/operator:e2e $(printf '%s\n' "$POSTGRES_IMAGE" "$CITUS_IMAGE" | sort -u)
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/run.sh
       - name: Diagnostics
@@ -69,7 +69,147 @@ jobs:
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=120 || true; kubectl logs "$pod" --previous --tail=60 || true; done
 
-  e2e-backup:
+  e2e-features:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: backup}
+          - {test: backup-sharded, database: app}
+          - {test: backup-sharded, database: postgres}
+          - {test: operations}
+          - {test: rollout}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POSTGRES_IMAGE: bestgres/postgres:e2e
+      NEXT_IMAGE: bestgres/postgres:e2e-next
+      S3_IMAGE: bestgres/seaweedfs:e2e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e go
+          docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
+          docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
+          # kind cannot load a multi-platform image of which only one platform was pulled
+          echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
+      - name: Create cluster
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$S3_IMAGE"
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - run: test/e2e/${{ matrix.test }}.sh
+        env:
+          DATABASE: ${{ matrix.database }}
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,jobs,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgdbops,bgshardeddbops -o wide || true
+          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
+          kubectl logs deployment/bestgres-operator --tail=150 || true
+          for pod in $(kubectl get pods -l 'app.kubernetes.io/managed-by=bestgres-operator' -o name) $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+
+  e2e-failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/failure/go.mod
+          cache-dependency-path: test/failure/go.sum
+      - name: Test the history checker
+        run: cd test/failure && go vet . && go test .
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+          docker build --provenance=false -t bestgres/postgres:e2e images/postgres
+          docker build --provenance=false -t bestgres/failure:e2e test/failure
+      - name: Create cluster
+        run: |
+          kind create cluster --wait 120s --config test/failure/kind.yaml
+          kind load docker-image docker.io/bestgres/operator:e2e bestgres/postgres:e2e bestgres/failure:e2e
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - name: Break a synchronous and an asynchronous cluster
+        run: test/failure/ci.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,bgclusters -o wide --show-labels || true
+          kubectl logs deployment/bestgres-operator --tail=100 || true
+          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=200 | grep -v STATEMENT || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failure-histories
+          path: /tmp/failure-results
+
+  # The commands of the README, with the images and the chart of this commit
+  quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images under the names that the chart uses
+        run: |
+          chart=go/deploy/helm/bestgres-operator
+          helm lint --strict "$chart"
+          version=$(sed -n 's/^version: //p' "$chart/Chart.yaml")
+          [ "$version" = "$(sed -n 's/^appVersion: //p' "$chart/Chart.yaml")" ] || { echo "version and appVersion differ"; exit 1; }
+          operator=ghcr.io/haptr3c/bestgres/operator:$version
+          database=$(sed -n 's/^databaseImage: //p' "$chart/values.yaml")
+          docker build --provenance=false -t "$operator" go
+          docker build --provenance=false -t "$database" images/postgres
+          kind create cluster --wait 120s
+          kind load docker-image "$operator" "$database"
+      - run: CHART=go/deploy/helm/bestgres-operator test/e2e/quickstart.sh
+      - name: Diagnostics
+        if: failure()
+        run: test/e2e/diagnostics.sh bestgres
+
+  e2e-extensions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POSTGRES_IMAGE: bestgres/postgres:e2e
+      PGVECTOR_IMAGE: bestgres/pgvector:e2e
+      PGVECTOR_NEXT_IMAGE: bestgres/pgvector:next
+      POSTGIS_IMAGE: bestgres/postgis:e2e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e go
+          TAG=e2e docker buildx bake -f images/docker-bake.hcl --provenance=false --load postgres pgvector postgis
+          docker build --provenance=false -t "$PGVECTOR_NEXT_IMAGE" --build-arg PGVECTOR_IMAGE="$PGVECTOR_IMAGE" \
+            -f test/e2e/Dockerfile.pgvector-next test/e2e
+      - name: Create cluster
+        run: |
+          # The first version that mounts images by default
+          kind create cluster --image kindest/node:v1.35.0 --wait 120s
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE"
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - run: test/e2e/extensions.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,bgclusters,bgshardedclusters -o wide || true
+          kubectl get bgclusters,bgshardedclusters -o yaml || true
+          kubectl get events --sort-by=.lastTimestamp | tail -40 || true
+          kubectl logs deployment/bestgres-operator --tail=150 || true
+          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+
+  e2e-standby:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -83,19 +223,24 @@ jobs:
           docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
           # kind cannot load a multi-platform image of which only one platform was pulled
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
-      - name: Create cluster
+      - name: Create a cluster for each region
         run: |
-          kind create cluster --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$S3_IMAGE"
-      - name: Install operator
-        run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
-          kubectl rollout status deployment/bestgres-operator --timeout=120s
-      - run: test/e2e/backup.sh
+          for region in region-a region-b; do
+            kind create cluster --name "$region" --wait 120s
+            kind load docker-image --name "$region" docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$S3_IMAGE"
+            helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+            kubectl rollout status deployment/bestgres-operator --timeout=120s
+          done
+      - run: test/e2e/standby.sh
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods,bgclusters,bgbackups -o wide || true
-          kubectl get bgclusters,bgbackups -o yaml || true
-          kubectl logs deployment/bestgres-operator --tail=150 || true
-          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+          docker unpause region-a-control-plane 2>/dev/null || true
+          for region in kind-region-a kind-region-b; do
+            echo "=== $region"
+            kubectl config use-context "$region"
+            kubectl get pods,bgclusters,bgbackups -o wide || true
+            kubectl get bgclusters,bgbackups -o yaml || true
+            kubectl logs deployment/bestgres-operator --tail=150 || true
+            for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+          done

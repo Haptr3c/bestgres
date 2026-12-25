@@ -23,6 +23,9 @@ const (
 
 	dataPath  = "/home/postgres/pgdata/pgroot/data"
 	statePath = "/home/postgres/pgdata/pgbackrest"
+	// standbyStatePath keeps WAL fetched from the source apart from the cluster's own archive. After
+	// a promotion, both can have different segments with the same name.
+	standbyStatePath = statePath + "/standby"
 
 	defaultFullBackups = 2
 )
@@ -72,7 +75,7 @@ func BackupConfig(bgCluster *bestgresv1.BGCluster, creds Credentials) (string, e
 	c.set("compress-type", "zst")
 	c.set("start-fast", "y")
 	c.set("archive-async", "y")
-	c.common()
+	c.common(statePath)
 	return c.render()
 }
 
@@ -81,13 +84,56 @@ func RestoreConfig(spec *bestgresv1.RestoreSpec, creds Credentials) (string, err
 	c := &config{}
 	c.repository(spec.Repository, spec.Repository.Path, creds, RestoreCAKey)
 	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
-	c.common()
+	c.common(statePath)
 	return c.render()
 }
 
+// StandbyConfig renders the configuration with which a standby cluster reads its source's backups
+// and WAL. It takes the place of the restore configuration, because a cluster has at most one of them.
+func StandbyConfig(spec *bestgresv1.StandbySpec, creds Credentials) (string, error) {
+	c := &config{}
+	c.repository(spec.Repository, spec.Repository.Path, creds, RestoreCAKey)
+	c.set("process-max", fmt.Sprint(max(spec.ProcessMax, 1)))
+	// Fetches WAL ahead of time, so that a slow connection does not hold up replay
+	c.set("archive-async", "y")
+	c.common(standbyStatePath)
+	conf, err := c.render()
+	// Postgres asks for the next WAL segment every few seconds, and a missing one is normal
+	return conf + "\n[global:archive-get]\nlog-level-console=warn\n", err
+}
+
+// StandbyCreateCommand restores the source's newest backup. Patroni runs it for every member of a
+// standby cluster, and sets up recovery itself.
+func StandbyCreateCommand() string {
+	return sourceCommand("--type=none restore")
+}
+
+// StandbyArchiveGetCommand is the restore_command of a standby cluster.
+func StandbyArchiveGetCommand() string {
+	return sourceCommand(`archive-get %f "%p"`)
+}
+
+func sourceCommand(command string) string {
+	return "pgbackrest --config=" + RestoreConfigPath + " --stanza=" + Stanza + " " + command
+}
+
+// CitusFenceMarker is part of the connection settings of a member that is being restored
+const CitusFenceMarker = "sslrootcert=/bestgres-restoring"
+
 // RestoreCommand is the command Patroni runs in place of initdb.
-func RestoreCommand(spec *bestgresv1.RestoreSpec) string {
+//
+// A member of a sharded cluster comes back with the addresses and password of the source's
+// members, which may still be running. Citus would connect to them in the background, for example
+// to roll back transactions it does not know. So it starts with connections between members
+// blocked, by asking for a certificate that does not exist. It also does not pass on DDL, because
+// setting the new passwords would fail on that block. post_init.py in the database image removes
+// the old addresses, and the controller in the pod lifts the block when Patroni is done.
+func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
+	if sharded {
+		args = append(args, `"--recovery-option=citus.node_conninfo=sslmode=verify-ca `+CitusFenceMarker+`"`,
+			"--recovery-option=citus.enable_ddl_propagation=off")
+	}
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)
 	}
@@ -101,6 +147,9 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec) string {
 	}
 	if spec.TargetTime != nil || spec.TargetName != "" || spec.TargetLSN != "" {
 		args = append(args, "--target-action=promote")
+	}
+	if spec.TargetTimeline != 0 {
+		args = append(args, fmt.Sprintf("--target-timeline=%d", spec.TargetTimeline))
 	}
 	return strings.Join(append(args, "restore"), " ")
 }
@@ -162,7 +211,7 @@ func (c *config) repository(repo bestgresv1.BackupRepository, path string, creds
 	}
 }
 
-func (c *config) common() {
+func (c *config) common(statePath string) {
 	c.set("spool-path", statePath+"/spool")
 	c.set("lock-path", statePath+"/lock")
 	c.set("log-level-console", "info")

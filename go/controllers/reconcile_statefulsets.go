@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,14 +29,18 @@ const postgresUID int64 = 999
 
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
-	sts := r.createStatefulSetObject(bgCluster)
+	image, err := databaseImage(bgCluster)
+	if err != nil {
+		return err
+	}
+	sts := r.createStatefulSetObject(bgCluster, image)
 
 	if err := ctrl.SetControllerReference(bgCluster, sts, r.Scheme); err != nil {
 		return err
 	}
 
 	foundSts := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: sts.Name, Namespace: sts.Namespace}, foundSts)
+	err = r.Get(ctx, types.NamespacedName{Name: sts.Name, Namespace: sts.Namespace}, foundSts)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return r.createStatefulSet(ctx, sts)
@@ -97,12 +102,17 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 	return nil
 }
 
-func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster) *appsv1.StatefulSet {
+func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster, image string) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
 	replicas := bgCluster.Spec.Instances
+	template := r.createPodTemplateSpec(bgCluster, image)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated
 	annotations[topology.ClusterGenerationAnnotation] = strconv.FormatInt(bgCluster.Generation, 10)
+	if restartedAt := bgCluster.Annotations[restartedAtAnnotation]; restartedAt != "" {
+		annotations[restartedAtAnnotation] = restartedAt
+		template.Annotations[restartedAtAnnotation] = restartedAt
+	}
 
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -113,45 +123,47 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 		},
 		Spec: appsv1.StatefulSetSpec{
 			MinReadySeconds: 10,
+			// See reconcileRollout
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
 			Replicas:    &replicas,
 			ServiceName: bgCluster.Name,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
-			Template:             r.createPodTemplateSpec(bgCluster),
+			Template:             template,
 			VolumeClaimTemplates: r.createVolumeClaimTemplates(bgCluster),
 		},
 	}
 }
 
-func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGCluster) corev1.PodTemplateSpec {
-	labels := r.getLabelsAndAnnotations(bgCluster)
+func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGCluster, image string) corev1.PodTemplateSpec {
 
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
-			Labels:      labels,
-			Annotations: labels,
+			Labels:      r.getLabelsAndAnnotations(bgCluster),
+			Annotations: r.getLabelsAndAnnotations(bgCluster),
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            bgCluster.Name,
+			ImagePullSecrets:              imagePullSecrets(),
 			TerminationGracePeriodSeconds: ptr.To(terminationGracePeriodSeconds),
 			SecurityContext:               createPodSecurityContext(bgCluster),
-			Containers:                    []corev1.Container{r.createMainContainer(bgCluster)},
+			Containers:                    []corev1.Container{r.createMainContainer(bgCluster, image)},
 			InitContainers:                []corev1.Container{r.createInitContainer(bgCluster)},
-			Volumes:                       append(createScratchVolumes(bgCluster), backupVolumes(bgCluster)...),
+			Volumes:                       slices.Concat(createScratchVolumes(bgCluster), backupVolumes(bgCluster), extensionVolumes(bgCluster)),
 		},
 	}
 }
 
-func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluster) corev1.Container {
+func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluster, image string) corev1.Container {
 	return corev1.Container{
 		Name:            bgCluster.Name,
-		Image:           bgCluster.Spec.Image.Tag,
+		Image:           image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
-		VolumeMounts:    append(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster)...),
-		Env:             r.createEnvironmentVariables(bgCluster),
+		VolumeMounts:    slices.Concat(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster), extensionVolumeMounts(bgCluster)),
+		Env:             append(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster)...),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{
@@ -233,7 +245,7 @@ func (r *BGClusterReconciler) createContainerPorts() []corev1.ContainerPort {
 
 func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster) []corev1.VolumeMount {
 	mounts := []corev1.VolumeMount{
-		{Name: "pgdata", MountPath: "/home/postgres/pgdata"},
+		{Name: dataVolume, MountPath: "/home/postgres/pgdata"},
 		{Name: "controller", MountPath: "/app"},
 		{Name: "dshm", MountPath: "/dev/shm"},
 	}
@@ -277,9 +289,14 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 }
 
 func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.BGCluster) []corev1.PersistentVolumeClaim {
+	// An empty name would turn dynamic provisioning off, no name selects the default class
+	var storageClass *string
+	if name := bgCluster.Spec.VolumeSpec.StorageClass; name != "" {
+		storageClass = &name
+	}
 	return []corev1.PersistentVolumeClaim{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "pgdata"},
+			ObjectMeta: metav1.ObjectMeta{Name: dataVolume},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				Resources: corev1.VolumeResourceRequirements{
@@ -287,7 +304,7 @@ func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.B
 						corev1.ResourceStorage: resource.MustParse(bgCluster.Spec.VolumeSpec.PersistentVolumeSize),
 					},
 				},
-				StorageClassName: &bgCluster.Spec.VolumeSpec.StorageClass,
+				StorageClassName: storageClass,
 			},
 		},
 		{
@@ -299,7 +316,7 @@ func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.B
 						corev1.ResourceStorage: resource.MustParse("100Mi"),
 					},
 				},
-				StorageClassName: &bgCluster.Spec.VolumeSpec.StorageClass,
+				StorageClassName: storageClass,
 			},
 		},
 	}
@@ -340,5 +357,7 @@ func (r *BGClusterReconciler) updateStatefulSet(ctx context.Context, sts, foundS
 	sts.ResourceVersion = foundSts.ResourceVersion
 	// The selector is immutable, so StatefulSets created by older versions keep theirs
 	sts.Spec.Selector = foundSts.Spec.Selector
+	// Also immutable, see reconcileVolumes
+	sts.Spec.VolumeClaimTemplates = foundSts.Spec.VolumeClaimTemplates
 	return r.Update(ctx, sts)
 }

@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"log"
 	"os"
 	"time"
@@ -26,19 +27,34 @@ func init() {
 // RunController is the main entry point for the controller
 func RunController() {
 	if os.Getpid() == 1 {
+		if err := takeVolume(volumePath, socketDirectory); err != nil {
+			log.Printf("Error taking the volume: %v", err)
+			os.Exit(1)
+		}
 		superviseSelf()
 	}
 
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
-	// first we run the main container command
+	if err := configureExtensions(); err != nil {
+		log.Printf("Failed to configure the extensions: %v", err)
+		os.Exit(1)
+	}
+
+	// Must happen before Patroni starts
+	data := newDataDirectory(c, bgCluster)
+	retry("check the data directory", data.prepare)
+
+	// then we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {
 		code := <-exited
 		log.Printf("Main process exited with code %d, stopping", code)
 		os.Exit(code)
 	}()
+
+	go runFence()
 
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But
@@ -53,15 +69,42 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
+	if primary {
+		ensurePasswords(isPartOfShardedCluster(bgCluster))
+	}
+	retry("record that the database is complete", data.complete)
+	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
+		retry("connect the restored member to the others", func(ctx context.Context) error {
+			return liftCitusFence(ctx, queryPsql)
+		})
+	}
+
 	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
 	// can depend on the workers.
 	if isPartOfShardedCluster(bgCluster) && isCoordinatorNode(bgCluster) {
 		go newCitusManager(bgCluster, c).run()
+		go runRestorePointLoop(c, bgCluster)
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
+
+	if bgCluster.Spec.Standby != nil {
+		go runStandbyLoop(c, bgCluster.Name)
+	}
+	// The workers of a sharded cluster get their extensions from the coordinator, through Citus
+	if !isPartOfShardedCluster(bgCluster) || isCoordinatorNode(bgCluster) {
+		go newExtensionRunner(c, bgCluster).run()
+	}
 
 	go runBackupLoop(c, bgCluster.Name)
 
 	// The container lives as long as its main process
 	select {}
+}
+
+// retry repeats something that has to succeed before the start can go on
+func retry(description string, action func(ctx context.Context) error) {
+	for err := action(context.Background()); err != nil; err = action(context.Background()) {
+		log.Printf("Failed to %s, trying again: %v", description, err)
+		time.Sleep(5 * time.Second)
+	}
 }

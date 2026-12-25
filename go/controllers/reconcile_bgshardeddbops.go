@@ -5,6 +5,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
@@ -49,35 +50,60 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
 	}
 
-	if bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op == "rebalance" {
+	if bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op == bestgresv1.OpRebalance {
 		return r.reconcileRebalance(ctx, bgShardedDbOps)
 	}
 
-	// Create a BGDbOps for every member cluster and combine their results
-	members := append([]string{bgShardedCluster.Status.CoordinatorCluster}, bgShardedCluster.Status.WorkerClusters...)
+	// Create a BGDbOps for every member cluster and combine their results. The coordinator runs a
+	// benchmark, because it knows where the shards of the test tables are.
+	members := []string{bgShardedCluster.Status.CoordinatorCluster}
+	op := bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op
+	if op != bestgresv1.OpBenchmark {
+		members = append(members, bgShardedCluster.Status.WorkerClusters...)
+	} else if benchmark := bgShardedDbOps.Spec.BGDbOpsClusterSpec.Benchmark; benchmark != nil && benchmark.Target == "replicas" {
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, dbOpsFailed, "a sharded cluster can only be measured through its primaries")
+	}
 	completed := 0
-	failure := ""
+	failures := []string{}
+	last := &bestgresv1.BGDbOps{}
 	for _, member := range members {
 		child, err := r.ensureBGDbOps(ctx, bgShardedDbOps, member)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		last = child
 		switch child.Status.Status {
 		case dbOpsCompleted:
 			completed++
 		case dbOpsFailed:
-			failure = fmt.Sprintf("%s: %s", member, child.Status.Message)
+			failures = append(failures, fmt.Sprintf("%s: %s", member, child.Status.Message))
+		}
+		// Restarting all members at once would make the whole database unavailable
+		if op == bestgresv1.OpRestart && child.Status.Status != dbOpsCompleted {
+			break
 		}
 	}
 
 	status := dbOpsInProgress
 	message := fmt.Sprintf("%d of %d clusters completed", completed, len(members))
-	if failure != "" {
-		status, message = dbOpsFailed, failure
-	} else if completed == len(members) {
-		status = dbOpsCompleted
+	if len(members) == 1 && last.Status.Message != "" {
+		message = last.Status.Message
+		bgShardedDbOps.Status.Benchmark = last.Status.Benchmark
 	}
-	return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, status, message)
+	if completed == len(members) {
+		status = dbOpsCompleted
+	} else if len(failures) > 0 {
+		message = fmt.Sprintf("%s, %d failed: %s", message, len(failures), strings.Join(failures, "; "))
+		if completed+len(failures) == len(members) || op == bestgresv1.OpRestart {
+			status = dbOpsFailed
+		}
+	}
+	result := ctrl.Result{}
+	if status == dbOpsInProgress {
+		// Nothing tells us when a member is removed from the cluster in the meantime
+		result.RequeueAfter = dbOpsQueueInterval
+	}
+	return result, r.setStatus(ctx, bgShardedDbOps, status, message)
 }
 
 func (r *BGShardedDbOpsReconciler) setStatus(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, status, message string) error {
@@ -107,7 +133,7 @@ func (r *BGShardedDbOpsReconciler) reconcileRebalance(ctx context.Context, bgSha
 	id := string(bgShardedDbOps.UID)
 	current := coordinator.Annotations[topology.RebalanceRequestAnnotation]
 	if current != id {
-		if busy, err := r.isRebalancePending(ctx, bgShardedDbOps, current); err != nil {
+		if busy, err := isRebalancePending(ctx, r.Client, bgShardedDbOps.Namespace, current); err != nil {
 			return ctrl.Result{}, err
 		} else if busy {
 			return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, "waiting for another rebalance operation")
@@ -139,9 +165,9 @@ func (r *BGShardedDbOpsReconciler) reconcileRebalance(ctx context.Context, bgSha
 }
 
 // isRebalancePending tells whether the operation with the given UID exists and has not finished
-func (r *BGShardedDbOpsReconciler) isRebalancePending(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, uid string) (bool, error) {
+func isRebalancePending(ctx context.Context, c client.Client, namespace, uid string) (bool, error) {
 	all := &bestgresv1.BGShardedDbOpsList{}
-	if err := r.List(ctx, all, client.InNamespace(bgShardedDbOps.Namespace)); err != nil {
+	if err := c.List(ctx, all, client.InNamespace(namespace)); err != nil {
 		return false, err
 	}
 	for _, other := range all.Items {
@@ -165,13 +191,9 @@ func (r *BGShardedDbOpsReconciler) ensureBGDbOps(ctx context.Context, bgShardedD
 			Namespace: bgShardedDbOps.Namespace,
 		},
 		Spec: bestgresv1.BGDbOpsSpec{
-			BGCluster:  bgClusterName,
-			Op:         bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op,
-			MaxRetries: bgShardedDbOps.Spec.BGDbOpsClusterSpec.MaxRetries,
-			Benchmark:  bgShardedDbOps.Spec.BGDbOpsClusterSpec.Benchmark,
-			Repack:     bgShardedDbOps.Spec.BGDbOpsClusterSpec.Repack,
-			Restart:    bgShardedDbOps.Spec.BGDbOpsClusterSpec.Restart,
-			Vacuum:     bgShardedDbOps.Spec.BGDbOpsClusterSpec.Vacuum,
+			BGCluster:        bgClusterName,
+			Op:               bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op,
+			OperationOptions: *bgShardedDbOps.Spec.BGDbOpsClusterSpec.OperationOptions.DeepCopy(),
 		},
 	}
 

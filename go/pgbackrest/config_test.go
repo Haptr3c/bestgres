@@ -75,10 +75,11 @@ func TestRestoreCommand(t *testing.T) {
 	for want, spec := range map[string]bestgresv1.RestoreSpec{
 		"restore": {},
 		`--type=time "--target=2026-01-02 03:04:05+00" --target-action=promote restore`: {TargetTime: &at},
-		"--set=L --type=name --target=n --target-action=promote restore":                {TargetName: "n", BackupLabel: "L"},
-		"--type=lsn --target=0/1 --target-action=promote restore":                       {TargetLSN: "0/1"},
+		"--set=L --type=name --target=n --target-action=promote --target-timeline=2 restore": {
+			TargetName: "n", BackupLabel: "L", TargetTimeline: 2},
+		"--type=lsn --target=0/1 --target-action=promote restore": {TargetLSN: "0/1"},
 	} {
-		if got := RestoreCommand(&spec); got != prefix+want {
+		if got := RestoreCommand(&spec, false); got != prefix+want {
 			t.Errorf("got %q, want %q", got, prefix+want)
 		}
 	}

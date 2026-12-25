@@ -93,12 +93,64 @@ spec:
 | A point made with `pg_create_restore_point('name')` | `targetName`, and `backupLabel` if a backup was taken after it |
 | A WAL position | `targetLSN` |
 
+- A restore that is interrupted, for example because its node fails, starts over.
 - `restore` is only read when the cluster is created. Changing it later does nothing.
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
+- To have a copy that keeps following the source, use a [standby](disaster-recovery.md) instead.
 - To back up the new cluster, give it a `backup` section too. Bestgres refuses to reuse the source's path.
+
+## Sharded clusters
+
+Each member of a `BGShardedCluster` has its own backups, and a moment in time is not exactly the same moment on every
+member. So a sharded cluster is restored to a restore point, which Citus makes on all members while it holds back
+transactions that span several of them.
+
+```yaml
+apiVersion: bestgres.io/v1
+kind: BGShardedCluster
+metadata:
+  name: shop
+spec:
+  restorePointSchedule: "*/15 * * * *" # in UTC. Changes since the last restore point cannot be restored
+  coordinator:
+    backup: {...} # as above
+  workers:
+    backup: {...} # without repository.path, because every worker needs its own
+```
+
+You can also make a restore point yourself, for example before a migration:
+
+```yaml
+apiVersion: bestgres.io/v1
+kind: BGRestorePoint
+metadata:
+  name: before-migration
+spec:
+  bgShardedCluster: shop
+```
+
+It is `Completed` once it is in the backup repository of every member. It waits, and says why in `message`, while a
+member has no backup yet or while workers are added or removed.
+
+To restore, pick a restore point and copy its `status.restore` into `spec.restore` of a new cluster:
+
+```
+$ kubectl get bgrestorepoints
+NAME                CLUSTER   PHASE       TIME                   MESSAGE
+shop-202612250945   shop      Completed   2026-12-25T09:45:02Z
+$ kubectl get bgrestorepoint shop-202612250945 -o jsonpath='{.status.restore}'
+```
+
+- The source can keep running. The new cluster never logs in to it, but the source's log may show a few SSL connections
+  that were cut off while the new cluster starts.
+- `shards` must be at least the number of workers in `restore`. Extra workers start empty and get shards when the
+  cluster is ready. You can lower `shards` after that.
+- **Save `status.restore` outside the Kubernetes cluster** if you want to survive losing that. Without it you would have
+  to find the paths and restore point name in the bucket yourself.
+- Restore points stay when their cluster is deleted. While it exists, scheduled ones are deleted when their backups
+  expire. Ones you made yourself stay, but cannot be used after that.
+- This needs the Bestgres database image.
 
 ## Not supported yet
 
-- Restoring a sharded cluster to one consistent point. Each member backs up on its own if you add `backup` to the
-  coordinator and workers, without `path`, but their restore points are not coordinated.
 - Backing up from a replica, and storage other than S3.

@@ -2,29 +2,99 @@
 
 **The Best Postgres Operator for Kubernetes**
 
-## Getting Started
+Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus) clusters with [Patroni](https://github.com/patroni/patroni) failover, and adds as little as possible to your attack surface:
 
-- Install [go](https://code.visualstudio.com/docs/languages/go)
-- Install [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-macos/) and [helm](https://helm.sh/docs/intro/install/)
-- Install [docker desktop](https://docs.docker.com/desktop/install/mac-install/) and [enable kubernetes](https://docs.docker.com/desktop/kubernetes/)
-- Build the [database image](./images/postgres/README.md) with PostgreSQL, Citus, Patroni and pgBackRest
-  ```bash
-  make postgres-image
-  ```
-  Spilo images also work if you set `runAsRoot: true` next to the image tag, because they start as root.
-- use the makefile to build the operator image and CRDs
-  ```bash
-  make
-  ```
-- use helm to deploy the operator
-  ```bash
-  helm upgrade --install bestgres-operator go/deploy/helm/bestgres-operator/.
-  ```
-- deploy a test postgres cluster using one of the example manifests
-  ```bash
-  kubectl apply -f examples/bgcluster.yaml
-  ```
-- refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
+- **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
+- **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
+- **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+- **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
+
+Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
+
+| | Bestgres | StackGres 1.19.8 |
+|---|---|---|
+| Base of the database image | Ubuntu 26.04 LTS packages, no distribution base image | Red Hat Enterprise Linux 8.10 |
+| Critical / high findings in the database image | 0 / 0 | 0 / 204 |
+| Critical / high findings in the operator image | 0 / 0 | 0 / 20 |
+| Findings with a fix, database / operator image | 0 / 0 | 54 / 57 |
+| Permissions of the operator | Role in one namespace | ClusterRole, including `pods/exec` |
+| Admission webhooks | none | validating and mutating |
+
+<sub>Default installations on 2026-12-25, both scanned with Trivy 0.77.0. The database images are `ghcr.io/haptr3c/bestgres/postgres` and `quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60`. Scan results change daily, so scan the versions you compare.</sub>
+
+## Quickstart
+
+> Version 0.1.0 is not published yet, so the first command fails until it is. To try Bestgres today, see [Development](#development).
+
+You need [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer, and any Kubernetes cluster with a default storage class. To try it on your own machine, [kind](https://kind.sigs.k8s.io/) is enough: `kind create cluster`.
+
+Install the operator:
+
+```bash
+helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator \
+  --namespace bestgres --create-namespace --wait
+```
+
+Create a PostgreSQL cluster with a primary and a replica:
+
+```bash
+kubectl apply -n bestgres -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: demo
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: 1Gi
+YAML
+kubectl wait -n bestgres bgcluster/demo --for=jsonpath='{.status.readyInstances}'=2 --timeout=10m
+```
+
+Run a query on the primary:
+
+```bash
+kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT version()'
+```
+
+Applications in the cluster connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
+
+```bash
+kubectl get secret -n bestgres demo -o jsonpath='{.data.superuser-password}' | base64 -d
+```
+
+Next, spread a table over two Citus workers:
+
+```bash
+kubectl apply -n bestgres -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGShardedCluster
+metadata:
+  name: sharded
+spec:
+  shards: 2
+  coordinator:
+    instances: 1
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+  workers:
+    instances: 1
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+YAML
+kubectl wait -n bestgres bgshardedcluster/sharded --for=jsonpath='{.status.status}'=Ready --timeout=10m
+kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
+  -c 'CREATE TABLE events (id bigint PRIMARY KEY, body text)' \
+  -c "SELECT create_distributed_table('events', 'id')" \
+  -c "INSERT INTO events SELECT i, 'event ' || i FROM generate_series(1, 1000) i" \
+  -c 'SELECT nodename, count(*) AS shards FROM citus_shards GROUP BY nodename'
+```
+
+The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
+
+**Next steps:** [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -52,7 +122,21 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
-## Checked models
+## Data safety
+
+By default, a commit is confirmed once a replica has it too, so a failover loses no confirmed write. See [replication and data loss](docs/replication.md) for the modes and their cost. The claim is [tested](test/failure/README.md) by killing, freezing and cutting off instances while clients write.
+
+## Monitoring
+
+`kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).
+
+## Extensions
+
+Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
+
+## Testing
+
+`make test` runs the unit tests and a part of the [recovery tests](./docs/recovery-tests.md). Those run the operator against a simulated cluster where it crashes, reads old data and loses requests at random, and check that no data is lost and that everything recovers. `test/e2e` has the tests for a real cluster.
 
 The steps that can lose data, such as deleting a drained worker, are modelled in TLA+ and checked in every order of events, within limits. [formal](./formal/README.md) has the models, the results, and what they do not cover.
 
@@ -69,6 +153,19 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
   - use of endpoints
 - Airgapped-ready
 
+## Development
+
+You need Go, Docker, Helm and [controller-gen](https://book.kubebuilder.io/reference/controller-gen).
+
+```bash
+make                  # build the operator image and regenerate the CRDs
+make postgres-image   # build the database image
+make deploy           # install both on the cluster of the current kubectl context
+make test
+```
+
+[docs/releasing.md](docs/releasing.md) describes how to publish a version.
+
 ## TODO
 
 - [x] implement initContainer/controller pattern
@@ -83,23 +180,26 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
 - [x] fix replicas
 - [x] add db restart bgdbops
 - [x] add db restart bgshardeddbops
+- [x] add vacuum, repack and benchmark ([guide](./docs/operations.md))
 - [ ] add spindown safety
   - [ ] add finalizers
   - [x] add clean db shutdown handling
   - [x] handle main process better (stop controller when main crashes)
 - [ ] polish user experience
-  - [ ] add cr status
-  - [ ] better error messages
+  - [x] add cr status
+  - [x] better error messages
   - [ ] cleaner/better CRD structure
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
-- [ ] restore a sharded cluster to one consistent point
+- [x] restore a sharded cluster to one consistent point
+- [x] add standby clusters in another region ([guide](./docs/disaster-recovery.md))
+  - [ ] standbys of sharded clusters
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
-- [ ] (maybe) add support for arbitrary pg extensions via oci image
+- [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 
 Prompt:
 
@@ -123,3 +223,7 @@ Prompt:
 
 - [patroni env var settings](https://patroni.readthedocs.io/en/latest/ENVIRONMENT.html#kubernetes)
 - [spilo operator options](https://postgres-operator.readthedocs.io/en/latest/reference/operator_parameters/)
+
+## License
+
+[Apache 2.0](LICENSE). The database image also contains software under other licenses, such as Citus, which is under the AGPL 3.0.

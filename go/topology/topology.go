@@ -18,10 +18,16 @@ const (
 	RebalanceRequestAnnotation = "bgshardedcluster.bestgres.io/rebalance-request"
 	// DatabaseAnnotation on a member BGCluster names the database Citus runs in
 	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
+	// BootstrapErrorAnnotation on a pod holds the error of the bootstrap SQL it ran
+	BootstrapErrorAnnotation = "bgcluster.bestgres.io/bootstrap-error"
 	// ClusterGenerationAnnotation on a StatefulSet is the generation of the BGCluster it was made from
 	ClusterGenerationAnnotation = "bgcluster.bestgres.io/generation"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart
 	GroupLabel = "citus-group"
+
+	// RestoredHostPrefix starts the host name of members that were just restored from a backup and
+	// have not registered their new address yet. post_init.py in the database image sets it.
+	RestoredHostPrefix = "restored-"
 
 	// CoordinatorGroup is the Citus group of the coordinator
 	CoordinatorGroup = 0

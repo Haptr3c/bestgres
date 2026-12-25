@@ -3,12 +3,19 @@
 package v1
 
 import (
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=bgclusters,scope=Namespaced,shortName=bgclu
+// +kubebuilder:printcolumn:name="Instances",type=integer,JSONPath=`.spec.instances`
+// +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyInstances`
+// +kubebuilder:printcolumn:name="Primary",type=string,JSONPath=`.status.primary`
+// +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`
 // +groupName=bestgres.io
 
 // BGCluster is the Schema for the bgclusters API
@@ -21,16 +28,28 @@ type BGCluster struct {
 }
 
 // BGClusterSpec defines the desired state of BGCluster
+// +kubebuilder:validation:XValidation:rule="!has(self.replicationMode) || self.replicationMode != 'strict' || self.instances != 1",message="the strict replication mode needs at least 2 instances"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
 	// Multiple instances will configure themselves as a Patroni HA cluster
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	Instances int32 `json:"instances"`
+	// When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+	// failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+	// that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+	// asynchronous never waits, and a failover can lose the latest confirmed writes.
+	// +kubebuilder:validation:Enum=asynchronous;synchronous;strict
+	// +kubebuilder:default=synchronous
+	ReplicationMode string `json:"replicationMode,omitempty"`
 	// +kubebuilder:validation:Required
 	VolumeSpec VolumeSpec `json:"volumeSpec"`
-	// +kubebuilder:validation:Required
-	Image ImageSpec `json:"image"`
+	// The database image. Defaults to the one that this version of the operator was released with.
+	// +kubebuilder:default={}
+	Image ImageSpec `json:"image,omitempty"`
 	// +kubebuilder:default="INFO"
 	PatroniLogLevel string `json:"patroniLogLevel,omitempty"`
 	// +kubebuilder:default={}
@@ -41,12 +60,23 @@ type BGClusterSpec struct {
 	// Create the cluster from existing backups instead of an empty database
 	// +kubebuilder:validation:Optional
 	Restore *RestoreSpec `json:"restore,omitempty"`
+	// Create the cluster as a read-only copy that follows another cluster, usually in another region
+	// +kubebuilder:validation:Optional
+	Standby *StandbySpec `json:"standby,omitempty"`
+	// Extensions that are not in the database image. Each one is an image that is mounted next to it.
+	// Changing this restarts the instances one after the other.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:Optional
+	Extensions []ExtensionSpec `json:"extensions,omitempty"`
 }
 
 // ImageSpec defines the Image-specific configuration
 type ImageSpec struct {
-	// +kubebuilder:validation:Required
-	Tag string `json:"tag"`
+	// Full image reference, including the registry. Without it the cluster follows the default image
+	// of the operator, so an operator upgrade can also update the database image.
+	// +kubebuilder:validation:Optional
+	Tag string `json:"tag,omitempty"`
 	// +kubebuilder:default="/home/postgres"
 	WorkingDir string `json:"workingDir,omitempty"`
 	// The command to run when the container starts
@@ -60,22 +90,76 @@ type ImageSpec struct {
 
 // VolumeSpec defines the volume configuration
 type VolumeSpec struct {
-	// The size of the persistent volume
+	// The size of the persistent volume. It can be raised if the storage class allows volume expansion.
 	// +kubebuilder:validation:Required
 	PersistentVolumeSize string `json:"persistentVolumeSize"`
-	// The storage class to use for the persistent volume
-	// +kubebuilder:validation:Required
-	StorageClass string `json:"storageClass"`
+	// The storage class to use for the persistent volume. Defaults to the default class of the Kubernetes cluster.
+	// +kubebuilder:validation:Optional
+	StorageClass string `json:"storageClass,omitempty"`
 }
 
+// ClusterPhase sums up the state of a BGCluster in one word
+type ClusterPhase string
+
+const (
+	// ClusterCreating means that not all instances have been ready yet
+	ClusterCreating ClusterPhase = "Creating"
+	// ClusterReady means that all instances are ready
+	ClusterReady ClusterPhase = "Ready"
+	// ClusterUpdating means that the database works, and that pods are being replaced after a change
+	ClusterUpdating ClusterPhase = "Updating"
+	// ClusterDegraded means that the database works, but instances are missing
+	ClusterDegraded ClusterPhase = "Degraded"
+	// ClusterUnavailable means that there is no primary, so nothing can be written
+	ClusterUnavailable ClusterPhase = "Unavailable"
+	// ClusterStopped means that no instances are wanted
+	ClusterStopped ClusterPhase = "Stopped"
+	// ClusterError means that the operator cannot apply the specification
+	ClusterError ClusterPhase = "Error"
+)
+
+// Condition types of BGCluster and BGShardedCluster
+const (
+	// ConditionReady is true when everything in the specification is up and running
+	ConditionReady = "Ready"
+	// ConditionAvailable is true while the database accepts writes
+	ConditionAvailable = "Available"
+	// ConditionBootstrapped tells whether spec.bootstrapSQL succeeded. It runs only once, so this
+	// stays false after a failure. Only set for clusters that have bootstrap SQL.
+	ConditionBootstrapped = "Bootstrapped"
+)
+
 // BGClusterStatus defines the observed state of BGCluster
+// +kubebuilder:object:generate=true
 type BGClusterStatus struct {
+	// Creating, Ready, Updating, Degraded, Unavailable, Stopped or Error
+	// +kubebuilder:validation:Optional
+	Phase ClusterPhase `json:"phase,omitempty"`
+	// What is wrong or what the cluster is waiting for
+	// +kubebuilder:validation:Optional
+	Message string `json:"message,omitempty"`
+	// Pod that accepts writes
+	// +kubebuilder:validation:Optional
+	Primary string `json:"primary,omitempty"`
+	// Generation of the specification that this status describes
+	// +kubebuilder:validation:Optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// +kubebuilder:validation:Optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
 	Nodes []string `json:"nodes"`
 	// Number of instances that are ready to serve connections
 	// +kubebuilder:validation:Optional
 	ReadyInstances int32 `json:"readyInstances"`
 	// +kubebuilder:validation:Optional
 	Backup *ClusterBackupStatus `json:"backup,omitempty"`
+	// +kubebuilder:validation:Optional
+	Standby *StandbyStatus `json:"standby,omitempty"`
+	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
+	// +kubebuilder:validation:Optional
+	Extensions []ExtensionStatus `json:"extensions,omitempty"`
 }
 
 // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
@@ -84,6 +168,8 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Image = in.Image.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
+	out.Standby = in.Standby.DeepCopy()
+	out.Extensions = copyExtensions(in.Extensions)
 }
 
 // DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new BGClusterSpec.
@@ -103,27 +189,6 @@ func (in *ImageSpec) DeepCopy() ImageSpec {
 		out.Command = make([]string, len(in.Command))
 		copy(out.Command, in.Command)
 	}
-	return out
-}
-
-// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
-func (in *BGClusterStatus) DeepCopyInto(out *BGClusterStatus) {
-	*out = *in
-	if in.Nodes != nil {
-		in, out := &in.Nodes, &out.Nodes
-		*out = make([]string, len(*in))
-		copy(*out, *in)
-	}
-	out.Backup = in.Backup.DeepCopy()
-}
-
-// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new BGClusterStatus.
-func (in *BGClusterStatus) DeepCopy() *BGClusterStatus {
-	if in == nil {
-		return nil
-	}
-	out := new(BGClusterStatus)
-	in.DeepCopyInto(out)
 	return out
 }
 

@@ -67,6 +67,17 @@ func TestNextAction(t *testing.T) {
 		{name: "an empty retired worker is removed", state: citusState{desired: 1, nodes: []citusNode{worker(1, 8, true), worker(2, 0, false)}},
 			want: "remove group 2"},
 		{name: "but not while shards may still move there", state: citusState{desired: 1, job: running, nodes: []citusNode{worker(1, 8, true), worker(2, 0, false)}}},
+		{name: "an empty retired worker that is gone is removed without that change",
+			state: citusState{desired: 1, nodes: []citusNode{worker(1, 8, true), worker(2, 0, true)}},
+			prepare: func(m *citusManager) {
+				m.failedAt["set shouldhaveshards of group 2 to false\nSELECT citus_set_node_property('10.0.0.2', 5432, 'shouldhaveshards', false)"] = now
+			}, want: "remove group 2"},
+		{name: "no rebalance while a retired worker accepts shards",
+			state: citusState{desired: 1, requestID: "a", nodes: []citusNode{worker(1, 8, true), worker(2, 0, true)}},
+			prepare: func(m *citusManager) {
+				m.failedAt["set shouldhaveshards of group 2 to false\nSELECT citus_set_node_property('10.0.0.2', 5432, 'shouldhaveshards', false)"] = now
+				m.failedAt["remove group 2\nSELECT citus_remove_node('10.0.0.2', 5432);"] = now
+			}},
 		{name: "a worker that is wanted again takes shards", state: citusState{desired: 2, nodes: []citusNode{worker(1, 4, true), worker(2, 4, false)}},
 			want: "set shouldhaveshards of group 2 to true"},
 

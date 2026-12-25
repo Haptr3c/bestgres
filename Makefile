@@ -73,15 +73,8 @@ rbac: deepcopy
 		paths=./controllers/... \
 		output:rbac:artifacts:config=deploy/helm/bestgres-operator/templates
 
-# Generate helm charts
-helm: manifests
-	@echo "Updating Helm chart version..."
-	cd go && \
-	sed -i.bak 's/appVersion: .*/appVersion: $(TAG)/' ./deploy/helm/bestgres-operator/Chart.yaml && \
-	rm ./deploy/helm/bestgres-operator/Chart.yaml.bak
-
 # Generate all manifests (CRD, RBAC, etc.)
-generate: deepcopy manifests rbac helm
+generate: deepcopy manifests rbac
 
 # Run tests
 test: $(GO_FILES)
@@ -100,17 +93,26 @@ download:
 
 # Build the Docker image
 docker-build-linux: build
-	docker buildx build --platform linux/amd64 -t $(DOCKER_IMAGE):$(TAG) go/. \
-		--build-arg BUILDPLATFORM=linux/amd64
+	docker buildx build --platform linux/amd64 -t $(DOCKER_IMAGE):$(TAG) go/.
 
 # Build the Docker image
 docker-build: build
-	docker buildx build --platform $(BUILDPLATFORM) -t $(DOCKER_IMAGE):$(TAG) go/. \
-		--build-arg BUILDPLATFORM=$(BUILDPLATFORM) 
+	docker buildx build --platform $(BUILDPLATFORM) -t $(DOCKER_IMAGE):$(TAG) go/.
+
+# Install the operator from this checkout, with images that were built here. A local cluster
+# such as kind or k3d also needs them loaded, for example with "kind load docker-image".
+deploy:
+	kubectl apply --server-side --force-conflicts -f go/deploy/helm/bestgres-operator/crds
+	helm upgrade --install bestgres-operator go/deploy/helm/bestgres-operator \
+		--set image.repository=$(DOCKER_IMAGE) --set image.tag=$(TAG) --set databaseImage=bestgres/postgres:18
 
 # Build the database image
 postgres-image:
 	docker build -t bestgres/postgres:18 images/postgres
+
+# Build the images of pgvector and PostGIS
+extension-images:
+	docker buildx bake -f images/docker-bake.hcl --load
 
 # Help message
 help:
@@ -125,6 +127,8 @@ help:
 	@echo "  download           Download dependencies"
 	@echo "  docker-build       Build the Docker image"
 	@echo "  postgres-image     Build the database image"
+	@echo "  extension-images   Build the pgvector and PostGIS images"
+	@echo "  deploy             Install the operator from this checkout"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test vulncheck clean docker-build postgres-image help
+.PHONY: all build build-linux test vulncheck clean docker-build postgres-image extension-images deploy help

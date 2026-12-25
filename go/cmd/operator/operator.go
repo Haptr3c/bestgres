@@ -90,47 +90,8 @@ func RunOperator() {
 		os.Exit(1)
 	}
 
-	if err = (&controllers.BGClusterReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-        Namespace: namespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "BGCluster")
-		os.Exit(1)
-	}
-
-	if err = (&controllers.BGDbOpsReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Namespace: namespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "BGDbOps")
-		os.Exit(1)
-	}
-
-	if err = (&controllers.BGShardedClusterReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-        Namespace: namespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "BGShardedCluster")
-		os.Exit(1)
-	}
-
-	if err = (&controllers.BGShardedDbOpsReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-        Namespace: namespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "BGShardedDbOps")
-		os.Exit(1)
-	}
-
-	if err = (&controllers.BackupReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Backup")
+	if err := SetupControllers(mgr, namespace); err != nil {
+		setupLog.Error(err, "unable to create controllers")
 		os.Exit(1)
 	}
 
@@ -150,4 +111,22 @@ func RunOperator() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// SetupControllers adds all controllers of the operator to the manager. The recovery tests run the
+// same set against a simulated cluster.
+func SetupControllers(mgr ctrl.Manager, namespace string) error {
+	recorder := mgr.GetEventRecorder("bestgres-operator")
+	for _, controller := range []interface{ SetupWithManager(ctrl.Manager) error }{
+		&controllers.BGClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&controllers.BGDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader()},
+		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&controllers.BGShardedDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace},
+		&controllers.BackupReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()},
+	} {
+		if err := controller.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("%T: %w", controller, err)
+		}
+	}
+	return nil
 }
