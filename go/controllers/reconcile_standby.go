@@ -7,6 +7,7 @@ import (
 	bestgresv1 "bestgres/api/v1"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,14 +59,17 @@ func patchStandbyStatus(ctx context.Context, c client.Client, bgCluster *bestgre
 	return c.Status().Patch(ctx, bgCluster, client.MergeFrom(before))
 }
 
-// standbysUsingSecret finds the standbys that wait for their source's passwords
-func (r *BGClusterReconciler) standbysUsingSecret(ctx context.Context, secret client.Object) []ctrl.Request {
+// clustersOfSecret finds the owner of a Secret, and the standbys that wait for their source's passwords
+func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
+	requests := []ctrl.Request{}
+	if owner := metav1.GetControllerOf(secret); owner != nil && owner.Kind == "BGCluster" {
+		requests = append(requests, ctrl.Request{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: secret.GetNamespace()}})
+	}
 	clusters := &bestgresv1.BGClusterList{}
 	if err := r.List(ctx, clusters, client.InNamespace(secret.GetNamespace())); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "Unable to list clusters for a changed secret")
-		return nil
+		return requests
 	}
-	requests := []ctrl.Request{}
 	for i := range clusters.Items {
 		if standby := clusters.Items[i].Spec.Standby; standby != nil && standby.CredentialsSecret == secret.GetName() {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})

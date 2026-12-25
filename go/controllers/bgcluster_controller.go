@@ -151,11 +151,10 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&bestgresv1.BGCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
-		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.standbysUsingSecret)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfSecret)).
 		// Pods report that they are initialized through an annotation
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(initializedChanged)).
 		Complete(r)

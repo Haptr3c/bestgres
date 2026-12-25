@@ -76,6 +76,11 @@ func TestStandbySharesTheSourcesPasswords(t *testing.T) {
 		if string(secret.Data["superuser-password"]) != "a" || string(secret.Data["replication-password"]) != "b" || string(secret.Data["admin-password"]) != "c" {
 			t.Errorf("promote %v: got passwords %q", promote, secret.Data)
 		}
+		for _, changed := range []*corev1.Secret{secret, sourceSecret()} {
+			if requests := r.clustersOfSecret(context.Background(), changed); len(requests) != 1 || requests[0].Name != "main" {
+				t.Errorf("a change of Secret %s starts %v", changed.Name, requests)
+			}
+		}
 	}
 }
 
