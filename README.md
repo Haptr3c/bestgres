@@ -2,30 +2,98 @@
 
 **The Best Postgres Operator for Kubernetes**
 
-## Getting Started
+Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus) clusters with [Patroni](https://github.com/patroni/patroni) failover, and adds as little as possible to your attack surface:
 
-- Install [go](https://code.visualstudio.com/docs/languages/go)
-- Install [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-macos/) and [helm](https://helm.sh/docs/intro/install/)
-- Install [docker desktop](https://docs.docker.com/desktop/install/mac-install/) and [enable kubernetes](https://docs.docker.com/desktop/kubernetes/)
-- Build the [database image](./images/postgres/README.md) with PostgreSQL, Citus, Patroni and pgBackRest
-  ```bash
-  make postgres-image
-  ```
-  Spilo images also work if you set `runAsRoot: true` next to the image tag, because they start as root.
-- use the makefile to build the operator image and CRDs
-  ```bash
-  make
-  ```
-- use helm to deploy the operator
-  ```bash
-  helm upgrade --install bestgres-operator go/deploy/helm/bestgres-operator/.
-  ```
-- deploy a test postgres cluster using one of the example manifests
-  ```bash
-  kubectl apply -f examples/bgcluster.yaml
-  ```
-- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
-- refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
+- **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
+- **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
+- **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+
+Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
+
+| | Bestgres | StackGres 1.19.8 |
+|---|---|---|
+| Base of the database image | Ubuntu 26.04 LTS packages, no distribution base image | Red Hat Enterprise Linux 8.10 |
+| Critical / high findings in the database image | 0 / 0 | 0 / 204 |
+| Critical / high findings in the operator image | 0 / 0 | 0 / 20 |
+| Findings with a fix, database / operator image | 0 / 0 | 54 / 57 |
+| Permissions of the operator | Role in one namespace | ClusterRole, including `pods/exec` |
+| Admission webhooks | none | validating and mutating |
+
+<sub>Default installations on 2026-12-25, both scanned with Trivy 0.77.0. The database images are `ghcr.io/haptr3c/bestgres/postgres` and `quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60`. Scan results change daily, so scan the versions you compare.</sub>
+
+## Quickstart
+
+> Version 0.1.0 is not published yet, so the first command fails until it is. To try Bestgres today, see [Development](#development).
+
+You need [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer, and any Kubernetes cluster with a default storage class. To try it on your own machine, [kind](https://kind.sigs.k8s.io/) is enough: `kind create cluster`.
+
+Install the operator:
+
+```bash
+helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator \
+  --namespace bestgres --create-namespace --wait
+```
+
+Create a PostgreSQL cluster with a primary and a replica:
+
+```bash
+kubectl apply -n bestgres -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: demo
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: 1Gi
+YAML
+kubectl wait -n bestgres bgcluster/demo --for=jsonpath='{.status.readyInstances}'=2 --timeout=10m
+```
+
+Run a query on the primary:
+
+```bash
+kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT version()'
+```
+
+Applications in the cluster connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
+
+```bash
+kubectl get secret -n bestgres demo -o jsonpath='{.data.superuser-password}' | base64 -d
+```
+
+Next, spread a table over two Citus workers:
+
+```bash
+kubectl apply -n bestgres -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGShardedCluster
+metadata:
+  name: sharded
+spec:
+  shards: 2
+  coordinator:
+    instances: 1
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+  workers:
+    instances: 1
+    volumeSpec:
+      persistentVolumeSize: 1Gi
+YAML
+kubectl wait -n bestgres bgshardedcluster/sharded --for=jsonpath='{.status.status}'=Ready --timeout=10m
+kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
+  -c 'CREATE TABLE events (id bigint PRIMARY KEY, body text)' \
+  -c "SELECT create_distributed_table('events', 'id')" \
+  -c "INSERT INTO events SELECT i, 'event ' || i FROM generate_series(1, 1000) i" \
+  -c 'SELECT nodename, count(*) AS shards FROM citus_shards GROUP BY nodename'
+```
+
+The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
+
+**Next steps:** [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -79,6 +147,19 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
   - running as root
   - use of endpoints
 - Airgapped-ready
+
+## Development
+
+You need Go, Docker, Helm and [controller-gen](https://book.kubebuilder.io/reference/controller-gen).
+
+```bash
+make                  # build the operator image and regenerate the CRDs
+make postgres-image   # build the database image
+make deploy           # install both on the cluster of the current kubectl context
+make test
+```
+
+[docs/releasing.md](docs/releasing.md) describes how to publish a version.
 
 ## TODO
 
@@ -135,3 +216,7 @@ Prompt:
 
 - [patroni env var settings](https://patroni.readthedocs.io/en/latest/ENVIRONMENT.html#kubernetes)
 - [spilo operator options](https://postgres-operator.readthedocs.io/en/latest/reference/operator_parameters/)
+
+## License
+
+[Apache 2.0](LICENSE). The database image also contains software under other licenses, such as Citus, which is under the AGPL 3.0.
