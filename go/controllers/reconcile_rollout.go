@@ -164,6 +164,9 @@ func podStarted(pod *corev1.Pod) bool {
 	if pod.DeletionTimestamp != nil {
 		return true
 	}
+	if neverStarted(pod) {
+		return false
+	}
 	for _, status := range pod.Status.InitContainerStatuses {
 		if status.State.Waiting != nil && isStartFailure(status.State.Waiting.Reason) {
 			return false
@@ -176,6 +179,20 @@ func podStarted(pod *corev1.Pod) bool {
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodScheduled && condition.Reason == corev1.PodReasonUnschedulable {
+			return false
+		}
+	}
+	return true
+}
+
+// neverStarted tells whether the database container never ran. Missing images of extensions, which
+// are volumes, can keep it in ContainerCreating.
+func neverStarted(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodPending {
+		return false
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.State.Waiting == nil || status.LastTerminationState.Terminated != nil || status.RestartCount > 0 {
 			return false
 		}
 	}

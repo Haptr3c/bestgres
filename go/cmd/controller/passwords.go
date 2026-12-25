@@ -170,10 +170,6 @@ func passwordMatches(stored string, role roleCredentials) bool {
 	return hmac.Equal(mac.Sum(nil), expected)
 }
 
-func quoteIdentifier(name string) string {
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
 // quotePassword returns a literal in which a backslash has the same meaning with every setting
 func quotePassword(value string) string {
 	return " E'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(value) + "'"

@@ -68,10 +68,6 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 		return fmt.Errorf("failed to list pods: %w", err)
 	}
 
-	if err := r.replaceStuckPods(ctx, sts, podList.Items); err != nil {
-		return fmt.Errorf("failed to replace a pod that never started: %w", err)
-	}
-
 	desiredReplicas := int(*sts.Spec.Replicas)
 	initializedPods := 0
 

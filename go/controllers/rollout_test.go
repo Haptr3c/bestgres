@@ -34,6 +34,9 @@ func TestNextRolloutStep(t *testing.T) {
 	}
 	broken := pod("db-2", "", "old", false)
 	broken.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}
+	creating := pod("db-2", "", "old", false)
+	creating.Status.Phase = corev1.PodPending
+	creating.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}
 	brokenNew := *broken.DeepCopy()
 	brokenNew.Labels[appsv1.ControllerRevisionHashLabelKey] = "new"
 
@@ -51,6 +54,7 @@ func TestNextRolloutStep(t *testing.T) {
 		"primary hands over":          {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}, switchover: "db-0"},
 		"no primary":                  {pods: []corev1.Pod{pod("db-0", "replica", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}},
 		"broken old pod is replaced":  {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), broken}, replace: "db-2"},
+		"old pod that never ran":      {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), creating}, replace: "db-2"},
 		"broken new pod stops it":     {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), brokenNew}},
 		"copying pod is not replaced": {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), pod("db-2", "replica", "old", false)}},
 	} {
