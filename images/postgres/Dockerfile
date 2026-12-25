@@ -90,14 +90,16 @@ RUN make -s -C /src/pg_repack \
 # re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
 FROM postgres AS patroni
 COPY requirements.txt /src/requirements.txt
-COPY patches/patroni-failsafe-only-without-api.patch /src/patches/
+COPY patches/patroni-*.patch /src/patches/
 RUN --mount=type=secret,id=ca_bundle \
     if [ -f /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
  && python3 -m venv /src/pip \
  && /usr/bin/python3.14 -m venv --without-pip /opt/patroni \
  && LD_LIBRARY_PATH="${PG_PREFIX}/lib" /src/pip/bin/pip --python /opt/patroni/bin/python install \
       --no-cache-dir --no-compile --require-hashes --no-binary psycopg2 -r /src/requirements.txt \
- && patch -d /opt/patroni/lib/python3.14/site-packages -p1 --fuzz=0 < /src/patches/patroni-failsafe-only-without-api.patch
+ && for name in failsafe-only-without-api late-lease-update; do \
+      patch -d /opt/patroni/lib/python3.14/site-packages -p1 --fuzz=0 < "/src/patches/patroni-$name.patch"; \
+    done
 
 ########################################################################
 # Unpack the runtime packages into an empty root filesystem.

@@ -58,7 +58,9 @@ def build_config(env):
         "scope": env["SCOPE"],
         "name": name,
         "restapi": {
-            "listen": ":8008",
+            # Without an address, Patroni sees members with IPv4 as
+            # ::ffff:10.0.0.5, and takes them for strangers.
+            "listen": "[::]:8008" if ":" in ip else "0.0.0.0:8008",
             "connect_address": f"{host}:8008",
             # Reads stay open for probes. Calls that change the cluster need
             # the password, and to come from the address of a member. With an

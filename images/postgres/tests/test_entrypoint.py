@@ -44,7 +44,9 @@ class BuildConfig(unittest.TestCase):
         self.assertNotIn("su", password)
 
     def test_ipv6(self):
+        self.assertEqual(self.build()["restapi"]["listen"], "0.0.0.0:8008")
         config = self.build(POD_IP="fd00::5")
+        self.assertEqual(config["restapi"]["listen"], "[::]:8008")
         self.assertEqual(config["postgresql"]["connect_address"], "[fd00::5]:5432")
 
     def test_override_merges_and_keeps_unknown_sections(self):

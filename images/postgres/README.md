@@ -44,7 +44,7 @@ The variable names follow Spilo, but data directories do not carry over from a S
 ## Updating
 
 - PostgreSQL, Citus, pgBackRest, pg_repack: change the version and the commit in `Dockerfile`. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
-- Patroni: change `requirements.in` and compile it with the command written there. The build fails if [the patch for its failsafe mode](patches/patroni-failsafe-only-without-api.patch) no longer applies.
+- Patroni: change `requirements.in` and compile it with the command written there. The build fails if one of [its patches](patches) no longer applies.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.
 
