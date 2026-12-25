@@ -49,6 +49,12 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 		return err
 	}
 
+	if foundSts.DeletionTimestamp != nil {
+		// reconcileVolumes replaces it, or somebody deleted it. An update would remove the finalizer with
+		// which Kubernetes first detaches the pods, and Kubernetes would then delete them instead.
+		return nil
+	}
+
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
 		return err
 	}
