@@ -41,8 +41,6 @@ sql src "INSERT INTO t (name) VALUES ('three')"
 sql src "SELECT pg_switch_wal()" >/dev/null
 
 step "Failover: the new primary takes over archiving and backups"
-# Only a replica that commits already wait for may take over
-in_sync() { field configmap "$1-sync" '{.metadata.annotations.sync_standby}' | grep -q "$1" && echo yes; }
 wait_for 60 yes in_sync src
 old="$(primary src)"
 kubectl delete pod "$old" --wait=false
