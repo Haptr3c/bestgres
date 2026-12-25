@@ -57,9 +57,10 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Create a BGDbOps for every member cluster and combine their results. The coordinator runs a
 	// benchmark, because it knows where the shards of the test tables are.
 	members := []string{bgShardedCluster.Status.CoordinatorCluster}
-	if op := bgShardedDbOps.Spec.BGDbOpsClusterSpec; op.Op != bestgresv1.OpBenchmark {
+	op := bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op
+	if op != bestgresv1.OpBenchmark {
 		members = append(members, bgShardedCluster.Status.WorkerClusters...)
-	} else if op.Benchmark != nil && op.Benchmark.Target == "replicas" {
+	} else if benchmark := bgShardedDbOps.Spec.BGDbOpsClusterSpec.Benchmark; benchmark != nil && benchmark.Target == "replicas" {
 		return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, dbOpsFailed, "a sharded cluster can only be measured through its primaries")
 	}
 	completed := 0
@@ -77,6 +78,10 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		case dbOpsFailed:
 			failures = append(failures, fmt.Sprintf("%s: %s", member, child.Status.Message))
 		}
+		// Restarting all members at once would make the whole database unavailable
+		if op == bestgresv1.OpRestart && child.Status.Status != dbOpsCompleted {
+			break
+		}
 	}
 
 	status := dbOpsInProgress
@@ -89,11 +94,16 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		status = dbOpsCompleted
 	} else if len(failures) > 0 {
 		message = fmt.Sprintf("%s, %d failed: %s", message, len(failures), strings.Join(failures, "; "))
-		if completed+len(failures) == len(members) {
+		if completed+len(failures) == len(members) || op == bestgresv1.OpRestart {
 			status = dbOpsFailed
 		}
 	}
-	return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, status, message)
+	result := ctrl.Result{}
+	if status == dbOpsInProgress {
+		// Nothing tells us when a member is removed from the cluster in the meantime
+		result.RequeueAfter = dbOpsQueueInterval
+	}
+	return result, r.setStatus(ctx, bgShardedDbOps, status, message)
 }
 
 func (r *BGShardedDbOpsReconciler) setStatus(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, status, message string) error {

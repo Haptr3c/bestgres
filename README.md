@@ -24,7 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
-- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
+- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart, roll out new images with a planned handover of the primary, and grow volumes
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters

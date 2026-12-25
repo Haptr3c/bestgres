@@ -16,15 +16,13 @@ type BGDbOpsReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
-	// APIReader reads from the API server, for the few decisions that a stale cache must not make
-	APIReader client.Reader
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;update;patch,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
 
 // SetupWithManager sets up the controller with the Manager.

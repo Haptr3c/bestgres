@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"reflect"
+	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,17 @@ type BGClusterReconciler struct {
     client.Client
     Scheme *runtime.Scheme
 	Namespace string
+	// APIReader reads from the API server, for the few decisions that a stale cache must not make
+	APIReader client.Reader
+
+	revisionsSeen sync.Map // see changedJustNow
+}
+
+func (r *BGClusterReconciler) uncached() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
@@ -31,6 +43,7 @@ type BGClusterReconciler struct {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -58,6 +71,10 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     if err := r.reconcileHeadlessService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }
+	volumeProblem, err := r.reconcileVolumes(ctx, bgCluster)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
     if err := r.reconcileStatefulSet(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }
@@ -83,6 +100,15 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         return ctrl.Result{}, err
     }
 
+	rollout, err := r.reconcileRollout(ctx, bgCluster)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	message := rollout.message
+	if volumeProblem != "" {
+		message = volumeProblem
+	}
+
     // Update status
     podList := &corev1.PodList{}
     listOpts := []client.ListOption{
@@ -105,9 +131,10 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     }
     readyInstances := sts.Status.ReadyReplicas
 
-    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) || readyInstances != bgCluster.Status.ReadyInstances {
+    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) || readyInstances != bgCluster.Status.ReadyInstances || message != bgCluster.Status.Message {
         bgCluster.Status.Nodes = podNames
         bgCluster.Status.ReadyInstances = readyInstances
+        bgCluster.Status.Message = message
         err := r.Status().Update(ctx, bgCluster)
         if err != nil {
             log.Error(err, "Error in bgCluster.Status.Update")
@@ -115,6 +142,9 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         }
     }
 
+	if !rollout.done {
+		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
+	}
     return ctrl.Result{}, nil
 }
 

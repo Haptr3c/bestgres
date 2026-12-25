@@ -60,7 +60,7 @@ type ImageSpec struct {
 
 // VolumeSpec defines the volume configuration
 type VolumeSpec struct {
-	// The size of the persistent volume
+	// The size of the persistent volume. It can be raised if the storage class allows volume expansion.
 	// +kubebuilder:validation:Required
 	PersistentVolumeSize string `json:"persistentVolumeSize"`
 	// The storage class to use for the persistent volume
@@ -74,6 +74,9 @@ type BGClusterStatus struct {
 	// Number of instances that are ready to serve connections
 	// +kubebuilder:validation:Optional
 	ReadyInstances int32 `json:"readyInstances"`
+	// What the operator is waiting for, or a problem that needs attention
+	// +kubebuilder:validation:Optional
+	Message string `json:"message,omitempty"`
 	// +kubebuilder:validation:Optional
 	Backup *ClusterBackupStatus `json:"backup,omitempty"`
 }

@@ -94,6 +94,7 @@ func RunOperator() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
         Namespace: namespace,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BGCluster")
 		os.Exit(1)
@@ -103,7 +104,6 @@ func RunOperator() {
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Namespace: namespace,
-		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BGDbOps")
 		os.Exit(1)

@@ -100,9 +100,14 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCluster) *appsv1.StatefulSet {
 	labels := r.getLabelsAndAnnotations(bgCluster)
 	replicas := bgCluster.Spec.Instances
+	template := r.createPodTemplateSpec(bgCluster)
 	annotations := maps.Clone(labels)
 	// Tells a StatefulSet that already follows the current spec from one that is still to be updated
 	annotations[topology.ClusterGenerationAnnotation] = strconv.FormatInt(bgCluster.Generation, 10)
+	if restartedAt := bgCluster.Annotations[restartedAtAnnotation]; restartedAt != "" {
+		annotations[restartedAtAnnotation] = restartedAt
+		template.Annotations[restartedAtAnnotation] = restartedAt
+	}
 
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -113,24 +118,25 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 		},
 		Spec: appsv1.StatefulSetSpec{
 			MinReadySeconds: 10,
+			// See reconcileRollout
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
 			Replicas:    &replicas,
 			ServiceName: bgCluster.Name,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
-			Template:             r.createPodTemplateSpec(bgCluster),
+			Template:             template,
 			VolumeClaimTemplates: r.createVolumeClaimTemplates(bgCluster),
 		},
 	}
 }
 
 func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGCluster) corev1.PodTemplateSpec {
-	labels := r.getLabelsAndAnnotations(bgCluster)
 
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
-			Labels:      labels,
-			Annotations: labels,
+			Labels:      r.getLabelsAndAnnotations(bgCluster),
+			Annotations: r.getLabelsAndAnnotations(bgCluster),
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            bgCluster.Name,
@@ -233,7 +239,7 @@ func (r *BGClusterReconciler) createContainerPorts() []corev1.ContainerPort {
 
 func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster) []corev1.VolumeMount {
 	mounts := []corev1.VolumeMount{
-		{Name: "pgdata", MountPath: "/home/postgres/pgdata"},
+		{Name: dataVolume, MountPath: "/home/postgres/pgdata"},
 		{Name: "controller", MountPath: "/app"},
 		{Name: "dshm", MountPath: "/dev/shm"},
 	}
@@ -279,7 +285,7 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.BGCluster) []corev1.PersistentVolumeClaim {
 	return []corev1.PersistentVolumeClaim{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "pgdata"},
+			ObjectMeta: metav1.ObjectMeta{Name: dataVolume},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				Resources: corev1.VolumeResourceRequirements{
@@ -340,5 +346,7 @@ func (r *BGClusterReconciler) updateStatefulSet(ctx context.Context, sts, foundS
 	sts.ResourceVersion = foundSts.ResourceVersion
 	// The selector is immutable, so StatefulSets created by older versions keep theirs
 	sts.Spec.Selector = foundSts.Spec.Selector
+	// Also immutable, see reconcileVolumes
+	sts.Spec.VolumeClaimTemplates = foundSts.Spec.VolumeClaimTemplates
 	return r.Update(ctx, sts)
 }
