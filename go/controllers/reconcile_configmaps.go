@@ -29,6 +29,10 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 		return err
 	}
 
+	if err := r.reconcileReplicationMode(ctx, bgCluster); err != nil {
+		return err
+	}
+
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
 	// name would find the identity of the old one and refuse to start. But as long as there is a
 	// StatefulSet, it can start another instance, which would create a second, empty database without
@@ -242,6 +246,7 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		}
 	}
 
+	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
 
 	// TODO enable user-supplied configuration options

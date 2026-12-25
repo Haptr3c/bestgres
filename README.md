@@ -122,6 +122,10 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
+## Data safety
+
+By default, a commit is confirmed once a replica has it too, so a failover loses no confirmed write. See [replication and data loss](docs/replication.md) for the modes and their cost. The claim is [tested](test/failure/README.md) by killing, freezing and cutting off instances while clients write.
+
 ## Monitoring
 
 `kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).

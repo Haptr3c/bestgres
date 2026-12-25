@@ -277,6 +277,18 @@ spec:
                   patroniLogLevel:
                     default: INFO
                     type: string
+                  replicationMode:
+                    default: synchronous
+                    description: |-
+                      When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+                      failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+                      that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+                      asynchronous never waits, and a failover can lose the latest confirmed writes.
+                    enum:
+                    - asynchronous
+                    - synchronous
+                    - strict
+                    type: string
                   restore:
                     description: Create the cluster from existing backups instead
                       of an empty database
@@ -486,6 +498,9 @@ spec:
                 - volumeSpec
                 type: object
                 x-kubernetes-validations:
+                - message: the strict replication mode needs at least 2 instances
+                  rule: '!has(self.replicationMode) || self.replicationMode != ''strict''
+                    || self.instances != 1'
                 - message: set restore or standby, not both
                   rule: '!has(self.restore) || !has(self.standby)'
                 - message: standby can only be set when the cluster is created
@@ -1032,6 +1047,18 @@ spec:
                   patroniLogLevel:
                     default: INFO
                     type: string
+                  replicationMode:
+                    default: synchronous
+                    description: |-
+                      When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+                      failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+                      that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+                      asynchronous never waits, and a failover can lose the latest confirmed writes.
+                    enum:
+                    - asynchronous
+                    - synchronous
+                    - strict
+                    type: string
                   restore:
                     description: Create the cluster from existing backups instead
                       of an empty database
@@ -1241,6 +1268,9 @@ spec:
                 - volumeSpec
                 type: object
                 x-kubernetes-validations:
+                - message: the strict replication mode needs at least 2 instances
+                  rule: '!has(self.replicationMode) || self.replicationMode != ''strict''
+                    || self.instances != 1'
                 - message: set restore or standby, not both
                   rule: '!has(self.restore) || !has(self.standby)'
                 - message: standby can only be set when the cluster is created
