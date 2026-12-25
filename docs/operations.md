@@ -48,6 +48,25 @@ Repack needs:
 
 If other sessions keep a table locked for 5 minutes, repack gives up on it instead of ending those sessions.
 
+## Restarts and changes to the pods
+
+A changed image, or any other change to the pods, is rolled out by the operator, in the same way as the `restart` operation:
+
+1. The replicas are replaced one at a time. The next one follows when all instances are ready again.
+2. The primary hands over to a replica, and is replaced last. Writes pause for a few seconds during the handover.
+
+- With a single instance there is nothing to hand over to, so the database is unavailable while its pod restarts.
+- If a new pod does not become ready, for example because the image does not exist, the rollout stops there and the other
+  instances keep running. Correct the `BGCluster`, and the pod that failed is replaced first.
+- The members of a sharded cluster take turns, the coordinator first.
+- Meanwhile the [status](./monitoring.md#status) of the `BGCluster` is `Updating`, and `status.message` says what the operator is doing or waiting for.
+
+## Volume size
+
+Raise `volumeSpec.persistentVolumeSize` to grow the volumes of a running cluster. The pods keep running, but some storage
+drivers finish the change only after a `restart`. The storage class needs `allowVolumeExpansion: true`, and Kubernetes cannot
+shrink volumes. If either is a problem, `status.message` says so and nothing is changed.
+
 ## Benchmark
 
 ```yaml
@@ -84,3 +103,12 @@ spec:
   distributed table. `kubectl get bgdbops` shows every member.
 - A benchmark distributes its tables over the workers. With `simple-update` and `select-only`, every transaction uses one
   shard. With `tpcb-like`, most transactions span several workers and need a two-phase commit, which is slower.
+
+## Create a cluster again on its old volumes
+
+Deleting a cluster keeps its volumes. A new cluster of the same kind, with the same name and in the same namespace, continues with
+their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby` and `admin` to match.
+Delete the PersistentVolumeClaims `pgdata-<name>-*` and `controller-<name>-*` first if you want an empty database.
+
+The instance with the number 0 starts first and becomes the primary. If another one was the primary before, commits that instance 0
+had not received yet are lost. Restore a backup instead if you cannot accept that.

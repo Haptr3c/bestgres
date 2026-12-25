@@ -82,7 +82,7 @@ type ImageSpec struct {
 
 // VolumeSpec defines the volume configuration
 type VolumeSpec struct {
-	// The size of the persistent volume
+	// The size of the persistent volume. It can be raised if the storage class allows volume expansion.
 	// +kubebuilder:validation:Required
 	PersistentVolumeSize string `json:"persistentVolumeSize"`
 	// The storage class to use for the persistent volume. Defaults to the default class of the Kubernetes cluster.
@@ -98,6 +98,8 @@ const (
 	ClusterCreating ClusterPhase = "Creating"
 	// ClusterReady means that all instances are ready
 	ClusterReady ClusterPhase = "Ready"
+	// ClusterUpdating means that the database works, and that pods are being replaced after a change
+	ClusterUpdating ClusterPhase = "Updating"
 	// ClusterDegraded means that the database works, but instances are missing
 	ClusterDegraded ClusterPhase = "Degraded"
 	// ClusterUnavailable means that there is no primary, so nothing can be written
@@ -122,7 +124,7 @@ const (
 // BGClusterStatus defines the observed state of BGCluster
 // +kubebuilder:object:generate=true
 type BGClusterStatus struct {
-	// Creating, Ready, Degraded, Unavailable, Stopped or Error
+	// Creating, Ready, Updating, Degraded, Unavailable, Stopped or Error
 	// +kubebuilder:validation:Optional
 	Phase ClusterPhase `json:"phase,omitempty"`
 	// What is wrong or what the cluster is waiting for

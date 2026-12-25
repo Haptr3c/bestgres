@@ -9,6 +9,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
 - **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+- **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
 
 Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
 

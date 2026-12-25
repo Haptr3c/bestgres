@@ -471,7 +471,8 @@ spec:
                 description: VolumeSpec defines the volume configuration
                 properties:
                   persistentVolumeSize:
-                    description: The size of the persistent volume
+                    description: The size of the persistent volume. It can be raised
+                      if the storage class allows volume expansion.
                     type: string
                   storageClass:
                     description: The storage class to use for the persistent volume.
@@ -613,7 +614,8 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Creating, Ready, Degraded, Unavailable, Stopped or Error
+                description: Creating, Ready, Updating, Degraded, Unavailable, Stopped
+                  or Error
                 type: string
               primary:
                 description: Pod that accepts writes

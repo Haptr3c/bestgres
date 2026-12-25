@@ -471,7 +471,8 @@ spec:
                     description: VolumeSpec defines the volume configuration
                     properties:
                       persistentVolumeSize:
-                        description: The size of the persistent volume
+                        description: The size of the persistent volume. It can be
+                          raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
                         description: The storage class to use for the persistent volume.
@@ -1225,7 +1226,8 @@ spec:
                     description: VolumeSpec defines the volume configuration
                     properties:
                       persistentVolumeSize:
-                        description: The size of the persistent volume
+                        description: The size of the persistent volume. It can be
+                          raised if the storage class allows volume expansion.
                         type: string
                       storageClass:
                         description: The storage class to use for the persistent volume.
