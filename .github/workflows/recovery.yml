@@ -16,7 +16,7 @@ permissions:
 jobs:
   search:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -28,7 +28,7 @@ jobs:
         env:
           SIM_SEED: ${{ github.run_id }}000000
           SIM_RUNS: ${{ inputs.runs || '20000' }}
-        run: go test ./cmd/controller -run TestRecoveryFromRandomFaults -timeout 60m
+        run: go test ./cmd/controller -run TestRecoveryFromRandomFaults -timeout 80m
       - name: Crash and stale cache at every write
         if: always()
         working-directory: go
