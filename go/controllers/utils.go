@@ -11,7 +11,6 @@ import (
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func getOperatorImage() (string) {
@@ -142,11 +141,3 @@ func getPodNames(pods []corev1.Pod) []string {
 	return podNames
 }
 
-func isOwnedByBGCluster(obj metav1.Object, bgCluster *bestgresv1.BGCluster) bool {
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.APIVersion == bgCluster.APIVersion && ref.Kind == bgCluster.Kind && ref.Name == bgCluster.Name {
-			return true
-		}
-	}
-	return false
-}

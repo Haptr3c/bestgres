@@ -76,6 +76,7 @@ type simulation struct {
 	registered map[types.UID]map[int]string // what Patroni on a coordinator pod registered
 	addresses  int
 	systems    int
+	leftovers  map[string]bool // databases that were initialized after their BGCluster was deleted
 
 	faults    simFaults
 	chaos     bool
@@ -99,7 +100,7 @@ func newSimulation(seed uint64) *simulation {
 	return &simulation{
 		seed: seed, random: rand.New(rand.NewPCG(seed, 0)), server: newSimServer(simScheme()),
 		agents: map[types.UID]*simAgent{}, volumes: map[types.UID]*simVolume{}, citus: map[string]*simCitus{},
-		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, revisions: map[string]string{},
+		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, leftovers: map[string]bool{}, revisions: map[string]string{},
 	}
 }
 
@@ -367,7 +368,10 @@ func (s *simulation) step() {
 func (s *simulation) settle(limit time.Duration, done func() bool) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
-		for progress := true; progress && s.failure == nil; {
+		// With an old cache, the operator can create an object again as soon as the garbage collector
+		// deletes it. The limit lets time pass, so that the cache catches up.
+		progress := true
+		for round := 0; round < 100 && progress && s.failure == nil; round++ {
 			progress = false
 			s.wait()
 			for len(s.waitingCalls()) > 0 && s.failure == nil {
@@ -542,12 +546,19 @@ func (s *simulation) checkWrite(verb string, object client.Object) {
 		}
 		if object.Status.Status == "Completed" {
 			for _, pod := range all[*corev1.Pod](s.server) {
-				if pod.Labels[bgClusterNameLabel] == object.Spec.BGCluster && pod.CreationTimestamp.Time.Before(object.Status.StartedAt.Time) {
+				if pod.Labels[bgClusterNameLabel] == object.Spec.BGCluster && !s.isSurplus(pod) && pod.CreationTimestamp.Time.Before(object.Status.StartedAt.Time) {
 					s.fail("BGDbOps %s completes, but pod %s was not restarted", object.Name, pod.Name)
 				}
 			}
 		}
 	}
+}
+
+// isSurplus tells whether the StatefulSet is about to remove a pod, because fewer instances are wanted
+func (s *simulation) isSurplus(pod *corev1.Pod) bool {
+	set := find[*appsv1.StatefulSet](s.server, pod.Labels[bgClusterNameLabel])
+	ordinal, _ := strconv.Atoi(pod.Name[strings.LastIndex(pod.Name, "-")+1:])
+	return set != nil && ordinal >= int(*set.Spec.Replicas)
 }
 
 // checkVolumeDeletion makes sure that nothing on the volume is needed any more
@@ -691,7 +702,11 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 		pods = append(pods, pod.Name)
 		if !podIsReady(pod) {
 			volume := s.volume(pod)
-			problem("pod %s is not ready (database %+v, Patroni expects %q)", pod.Name, volume, s.patroniRead(pod, simSystem))
+			expected, note := s.patroniRead(pod, simSystem), ""
+			if s.leftovers[expected] || volume != nil && s.leftovers[volume.system] {
+				note = ", one of them was initialized after its BGCluster was deleted"
+			}
+			problem("pod %s is not ready (database %+v, Patroni expects %q%s)", pod.Name, volume, expected, note)
 		}
 		if pod.Labels[roleLabel] == "master" {
 			leaders++
@@ -769,12 +784,12 @@ func (s *simulation) finish() {
 		return
 	}
 	s.log("recovered")
-	// Work that is still in the queues may finish, but then the operator has to stop writing
+	// Work that is still in the queues may finish, and a failed rebalance is tried again, but then the operator has to stop writing
 	quiet := func(duration time.Duration) {
 		end := time.Now().Add(duration)
 		s.settle(duration+time.Minute, func() bool { return time.Now().After(end) })
 	}
-	quiet(time.Minute)
+	quiet(rebalanceRetryDelay + time.Minute)
 	wrote := s.wrote
 	quiet(4 * time.Minute)
 	if problems := s.unfinished(); s.failure == nil && len(problems) > 0 {
