@@ -30,6 +30,7 @@ type BGShardedCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.workers.backup) || !has(self.workers.backup.repository.path)",message="workers.backup.repository.path cannot be set, because every worker needs its own path"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || has(oldSelf.restore)",message="restore can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(self.restorePointSchedule) || (has(self.coordinator.backup) && has(self.workers.backup))",message="restorePointSchedule needs coordinator.backup and workers.backup"
+// +kubebuilder:validation:XValidation:rule="!has(self.coordinator.standby) && !has(self.workers.standby)",message="a sharded cluster cannot be a standby yet"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.extensions) && !has(self.workers.extensions)",message="use spec.extensions, because all members need the same extensions"
 type BGShardedClusterSpec struct {
 	// +kubebuilder:validation:Required

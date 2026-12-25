@@ -28,6 +28,8 @@ spec:
 - **Do not use `asynchronous` for a sharded cluster whose transactions touch several workers.** After a
   failover, one worker can have its part of a transaction while another lost its own.
 - With one instance, `synchronous` and `asynchronous` are the same.
+- **No mode covers a [standby in another region](disaster-recovery.md).** It follows through the backup
+  repository, so losing the source loses what was not archived yet. After a promotion, the mode applies there.
 
 ## What applications have to do
 

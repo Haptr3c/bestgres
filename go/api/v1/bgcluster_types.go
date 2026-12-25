@@ -29,6 +29,9 @@ type BGCluster struct {
 
 // BGClusterSpec defines the desired state of BGCluster
 // +kubebuilder:validation:XValidation:rule="!has(self.replicationMode) || self.replicationMode != 'strict' || self.instances != 1",message="the strict replication mode needs at least 2 instances"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
 	// Multiple instances will configure themselves as a Patroni HA cluster
@@ -57,6 +60,9 @@ type BGClusterSpec struct {
 	// Create the cluster from existing backups instead of an empty database
 	// +kubebuilder:validation:Optional
 	Restore *RestoreSpec `json:"restore,omitempty"`
+	// Create the cluster as a read-only copy that follows another cluster, usually in another region
+	// +kubebuilder:validation:Optional
+	Standby *StandbySpec `json:"standby,omitempty"`
 	// Extensions that are not in the database image. Each one is an image that is mounted next to it.
 	// Changing this restarts the instances one after the other.
 	// +listType=map
@@ -147,6 +153,8 @@ type BGClusterStatus struct {
 	ReadyInstances int32 `json:"readyInstances"`
 	// +kubebuilder:validation:Optional
 	Backup *ClusterBackupStatus `json:"backup,omitempty"`
+	// +kubebuilder:validation:Optional
+	Standby *StandbyStatus `json:"standby,omitempty"`
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionStatus `json:"extensions,omitempty"`
@@ -158,6 +166,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Image = in.Image.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
+	out.Standby = in.Standby.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)
 }
 

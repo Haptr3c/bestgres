@@ -132,7 +132,9 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 
 	setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionReady,
 		status.Phase == bestgresv1.ClusterReady, string(status.Phase), message)
-	if status.Primary != "" {
+	if bgCluster.Spec.Standby != nil && (status.Standby == nil || status.Standby.Phase != bestgresv1.StandbyPromoted) {
+		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, false, "Standby", "a standby is read-only until it is promoted")
+	} else if status.Primary != "" {
 		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, true, "PrimaryReady", status.Primary+" accepts writes")
 	} else {
 		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAvailable, false, "NoPrimary", "no instance accepts writes")

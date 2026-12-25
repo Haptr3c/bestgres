@@ -96,6 +96,7 @@ spec:
 - A restore that is interrupted, for example because its node fails, starts over.
 - `restore` is only read when the cluster is created. Changing it later does nothing.
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
+- To have a copy that keeps following the source, use a [standby](disaster-recovery.md) instead.
 - To back up the new cluster, give it a `backup` section too. Bestgres refuses to reuse the source's path.
 
 ## Sharded clusters

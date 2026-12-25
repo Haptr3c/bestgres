@@ -80,6 +80,9 @@ func RunController() {
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
 
+	if bgCluster.Spec.Standby != nil {
+		go runStandbyLoop(c, bgCluster.Name)
+	}
 	// The workers of a sharded cluster get their extensions from the coordinator, through Citus
 	if !isPartOfShardedCluster(bgCluster) || isCoordinatorNode(bgCluster) {
 		go newExtensionRunner(c, bgCluster).run()

@@ -49,7 +49,11 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.reconcileConfigSecret(ctx, bgCluster); err != nil {
 		return ctrl.Result{}, r.reportError(ctx, bgCluster, err)
 	}
-	if bgCluster.Spec.Backup == nil {
+	if err := r.reconcileStandbyStatus(ctx, bgCluster); err != nil {
+		return ctrl.Result{}, err
+	}
+	// A standby has nothing of its own to back up. The first backup starts when it is promoted.
+	if bgCluster.Spec.Backup == nil || followsSource(bgCluster) {
 		return ctrl.Result{}, nil
 	}
 	next, err := r.reconcileSchedules(ctx, bgCluster)
@@ -65,13 +69,20 @@ func (r *BackupReconciler) reportError(ctx context.Context, bgCluster *bestgresv
 		return cause
 	}
 	before := bgCluster.DeepCopy()
-	if bgCluster.Status.Backup == nil {
-		bgCluster.Status.Backup = &bestgresv1.ClusterBackupStatus{}
-	}
 	if bgCluster.Status.Nodes == nil {
 		bgCluster.Status.Nodes = []string{}
 	}
-	bgCluster.Status.Backup.Message = cause.Error()
+	if bgCluster.Spec.Standby != nil && (bgCluster.Status.Standby == nil || bgCluster.Status.Standby.Phase != bestgresv1.StandbyPromoted) {
+		if bgCluster.Status.Standby == nil {
+			bgCluster.Status.Standby = &bestgresv1.StandbyStatus{Phase: bestgresv1.StandbyCreating}
+		}
+		bgCluster.Status.Standby.Message = cause.Error()
+	} else {
+		if bgCluster.Status.Backup == nil {
+			bgCluster.Status.Backup = &bestgresv1.ClusterBackupStatus{}
+		}
+		bgCluster.Status.Backup.Message = cause.Error()
+	}
 	if err := r.Status().Patch(ctx, bgCluster, client.MergeFrom(before)); err != nil {
 		log.FromContext(ctx).Error(err, "Unable to report the backup problem")
 	}
@@ -80,10 +91,10 @@ func (r *BackupReconciler) reportError(ctx context.Context, bgCluster *bestgresv
 
 func (r *BackupReconciler) reconcileConfigSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	data := map[string][]byte{}
-	backup, restore := bgCluster.Spec.Backup, bgCluster.Spec.Restore
+	backup, restore, standby := bgCluster.Spec.Backup, bgCluster.Spec.Restore, bgCluster.Spec.Standby
 
-	if backup != nil && restore != nil && sameRepository(bgCluster) {
-		return fmt.Errorf("backup and restore use the same repository path %s; give the new cluster its own backup.repository.path so that it cannot damage the source backups", restore.Repository.Path)
+	if source := sourceRepository(bgCluster); backup != nil && source != nil && sameRepository(bgCluster, source) {
+		return fmt.Errorf("this cluster and its source use the same repository path %s; give this cluster its own backup.repository.path so that it cannot damage the source backups", source.Path)
 	}
 
 	if backup != nil {
@@ -108,6 +119,21 @@ func (r *BackupReconciler) reconcileConfigSecret(ctx context.Context, bgCluster 
 		conf, err := pgbackrest.RestoreConfig(restore, creds)
 		if err != nil {
 			return fmt.Errorf("invalid restore settings: %w", err)
+		}
+		data[pgbackrest.RestoreConfigKey] = []byte(conf)
+		if creds.CA != "" {
+			data[pgbackrest.RestoreCAKey] = []byte(creds.CA)
+		}
+	}
+
+	if standby != nil {
+		creds, err := r.readCredentials(ctx, bgCluster.Namespace, standby.Repository)
+		if err != nil {
+			return err
+		}
+		conf, err := pgbackrest.StandbyConfig(standby, creds)
+		if err != nil {
+			return fmt.Errorf("invalid standby settings: %w", err)
 		}
 		data[pgbackrest.RestoreConfigKey] = []byte(conf)
 		if creds.CA != "" {
@@ -145,8 +171,19 @@ func (r *BackupReconciler) reconcileConfigSecret(ctx context.Context, bgCluster 
 	return r.Update(ctx, secret)
 }
 
-func sameRepository(bgCluster *bestgresv1.BGCluster) bool {
-	to, from := bgCluster.Spec.Backup.Repository, bgCluster.Spec.Restore.Repository
+// sourceRepository returns the backups of the cluster that this one was made from, if there is one.
+func sourceRepository(bgCluster *bestgresv1.BGCluster) *bestgresv1.BackupRepository {
+	switch {
+	case bgCluster.Spec.Restore != nil:
+		return &bgCluster.Spec.Restore.Repository
+	case bgCluster.Spec.Standby != nil:
+		return &bgCluster.Spec.Standby.Repository
+	}
+	return nil
+}
+
+func sameRepository(bgCluster *bestgresv1.BGCluster, from *bestgresv1.BackupRepository) bool {
+	to := bgCluster.Spec.Backup.Repository
 	return to.S3.Endpoint == from.S3.Endpoint && to.S3.Bucket == from.S3.Bucket &&
 		pgbackrest.RepositoryPath(bgCluster) == from.Path
 }
@@ -256,8 +293,12 @@ func (r *BackupReconciler) clustersUsingSecret(ctx context.Context, secret clien
 		if c.Spec.Backup != nil {
 			repos = append(repos, c.Spec.Backup.Repository)
 		}
-		if c.Spec.Restore != nil {
-			repos = append(repos, c.Spec.Restore.Repository)
+		if source := sourceRepository(&c); source != nil {
+			repos = append(repos, *source)
+		}
+		if c.Spec.Standby != nil && c.Spec.Standby.CredentialsSecret == secret.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&c)})
+			continue
 		}
 		for _, repo := range repos {
 			switch secret.GetName() {

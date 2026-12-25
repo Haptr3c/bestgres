@@ -194,6 +194,8 @@ make test
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
 - [x] restore a sharded cluster to one consistent point
+- [x] add standby clusters in another region ([guide](./docs/disaster-recovery.md))
+  - [ ] standbys of sharded clusters
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
