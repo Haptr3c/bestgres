@@ -1,0 +1,12 @@
+# pgvector with a made-up newer version, to test updates
+ARG PGVECTOR_IMAGE
+FROM ${PGVECTOR_IMAGE} AS pgvector
+FROM ubuntu:26.04 AS next
+COPY --from=pgvector /share/extension/vector.control /
+RUN version=$(sed -n "s/^default_version = '\(.*\)'/\1/p" vector.control) \
+ && mkdir /out \
+ && sed "s/^default_version = .*/default_version = '$version-next'/" vector.control > /out/vector.control \
+ && echo 'SELECT 1;' > "/out/vector--$version--$version-next.sql"
+
+FROM pgvector
+COPY --from=next /out/ /share/extension/
