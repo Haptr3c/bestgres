@@ -153,26 +153,37 @@ bytes="$(table_bytes "$NAME-copy")"
 record restore gigabytes="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }')" seconds="$seconds" mb_per_second="$(mb_per_second "$bytes" "$seconds")" verified=yes
 
 # Last, because the results above should not depend on it. The copy is a cluster like any other.
-step "Crash a worker that has changes to replay"
 crashed="$NAME-copy-worker-$((SHARDS - 1))"
+pod="$(primary "$crashed")"
 changed=$((STREAM_ROWS * STREAMS / 20))
 changed_sum() { sql "$NAME-copy" "SELECT sum(amount) FROM events WHERE id <= $changed"; }
-before="$(changed_sum)"
-sql "$NAME-copy" "UPDATE events SET amount = amount + 1 WHERE id <= $changed"
-wal="$(client "$NAME-copy" psql -h "$crashed" -v ON_ERROR_STOP=1 -Atqc "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn) FROM pg_control_checkpoint()")"
-pod="$(primary "$crashed")"
-crash_progress() { kubectl get pod "$pod"; processes "$pod" "$crashed" no; kubectl logs "$pod" -c "$crashed" --tail=5; }
-start="$(now)"
-# Deleting the pod, even by force, would leave PostgreSQL two seconds for a clean shutdown
-processes "$pod" "$crashed" yes || true # the container ends too, and with it this command
 answers() { client "$NAME-copy" psql -h "$crashed" -Atqc "SELECT NOT pg_is_in_recovery()"; }
-sleep 1
-PROGRESS=crash_progress wait_for "$TIMEOUT" t answers
-seconds="$(since "$start")"
-kubectl logs "$pod" -c "$crashed" | grep -E 'crash recovery|Crash recovery|cluster state' || true
+crash_progress() { kubectl get pod "$pod"; processes "$pod" "$crashed" no; kubectl logs "$pod" -c "$crashed" --tail=5; }
+crash() { # <test> <command that makes it crash...>
+  local test="$1" before wal start seconds
+  shift
+  before="$(changed_sum)"
+  sql "$NAME-copy" "UPDATE events SET amount = amount + 1 WHERE id <= $changed"
+  wal="$(client "$NAME-copy" psql -h "$crashed" -v ON_ERROR_STOP=1 -Atqc "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn) FROM pg_control_checkpoint()")"
+  start="$(now)"
+  "$@"
+  sleep 1
+  PROGRESS=crash_progress wait_for "$TIMEOUT" t answers
+  seconds="$(since "$start")"
+  kubectl logs "$pod" -c "$crashed" | grep -E 'the volume|rash recovery|cluster state' || true
+  PROGRESS=crash_progress wait_for 600 "$((before + changed))" changed_sum
+  record "$test" seconds="$seconds" cluster_seconds="$(since "$start")" gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" worker_instances="$WORKER_INSTANCES" confirmed_changes_kept=yes
+  wait_ready 900 "$NAME-copy" "$SHARDS"
+}
+
+step "Kill all processes of a worker that has changes to replay"
+kill_all() { processes "$pod" "$crashed" yes || true; } # the container ends too, and with it this command
+crash crash kill_all
 [[ "$(field pod "$pod" '{.status.containerStatuses[0].restartCount}')" -ge 1 ]] || fail "the worker did not crash"
-PROGRESS=crash_progress wait_for 600 "$((before + changed))" changed_sum
-record crash seconds="$seconds" cluster_seconds="$(since "$start")" gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" worker_instances="$WORKER_INSTANCES" confirmed_changes_kept=yes
-wait_ready 900 "$NAME-copy" "$SHARDS"
+
+step "Delete the pod of the worker by force"
+# PostgreSQL has about two seconds to stop, and Kubernetes starts the next pod before it has
+delete_pod() { kubectl delete pod "$pod" --grace-period=0 --force 2>/dev/null; }
+crash force_delete delete_pod
 
 echo; echo "All steps passed. Results: $RESULTS/results.jsonl"
