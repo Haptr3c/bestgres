@@ -24,6 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
+- run [day-2 operations](./docs/operations.md) such as vacuum, repack and restart
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters
@@ -79,6 +80,7 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 - [x] fix replicas
 - [x] add db restart bgdbops
 - [x] add db restart bgshardeddbops
+- [x] add vacuum, repack and benchmark ([guide](./docs/operations.md))
 - [ ] add spindown safety
   - [ ] add finalizers
   - [x] add clean db shutdown handling

@@ -1,6 +1,6 @@
 # Bestgres database image
 
-PostgreSQL 18, Citus, Patroni and pgBackRest, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
+PostgreSQL 18, Citus, Patroni, pgBackRest and pg_repack, without a package manager, bash, coreutils, perl or pip. It runs as uid and gid 999 with a read-only root filesystem and no capabilities.
 
 ```bash
 make postgres-image                                # bestgres/postgres:18
@@ -11,7 +11,7 @@ images/postgres/scan.sh bestgres/postgres:18 scan  # SBOM, Trivy and Grype
 
 - **Compiled for what we use.** PostgreSQL has no LDAP, GSSAPI, PAM, XML or LLVM JIT support, and Citus has no libcurl. Contrib extensions are included, except those that need Perl, Python or XML.
 - **Assembled from scratch.** `packages.txt` lists every Ubuntu 26.04 LTS package in the image and what needs it. The build fails if a program needs a library that is missing.
-- **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus and pgBackRest, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
+- **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus, pgBackRest and pg_repack, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
 - **Rebuilt every week.** CI scans on each change and every Monday, and fails if any finding, whatever its severity, already has a fix. Findings without a fix are reported in the job summary and do not fail the build.
 
 ## Contract with the operator
@@ -32,7 +32,7 @@ The variable names follow Spilo, but data directories do not carry over from a S
 
 ## Updating
 
-- PostgreSQL, Citus, pgBackRest: change the version and the commit in `Dockerfile`.
+- PostgreSQL, Citus, pgBackRest, pg_repack: change the version and the commit in `Dockerfile`.
 - Patroni: change `requirements.in` and compile it with the command written there.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.

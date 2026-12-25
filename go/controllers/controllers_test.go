@@ -289,21 +289,6 @@ func TestRestartRunsOnePodAtATime(t *testing.T) {
 	}
 }
 
-func TestUnimplementedOperationFails(t *testing.T) {
-	ops := &bestgresv1.BGDbOps{
-		ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: testNamespace},
-		Spec:       bestgresv1.BGDbOpsSpec{BGCluster: "db", Op: "vacuum"},
-	}
-	c, scheme := newFakeClient(t, ops)
-	r := &BGDbOpsReconciler{Client: c, Scheme: scheme}
-	if _, err := r.Reconcile(context.Background(), request("op")); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(t, c, "op", &bestgresv1.BGDbOps{}).Status; got.Status != dbOpsFailed || got.Message == "" {
-		t.Errorf("status: %+v", got)
-	}
-}
-
 func TestShardedOperationCombinesChildren(t *testing.T) {
 	ctx := context.Background()
 	sharded := &bestgresv1.BGShardedCluster{

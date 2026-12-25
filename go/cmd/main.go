@@ -7,6 +7,7 @@ import (
 	"os"
 
 	controller "bestgres/cmd/controller"
+	"bestgres/cmd/job"
 	operator "bestgres/cmd/operator"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -25,6 +26,8 @@ func main() {
 		controller.RunController()
 	case "init":
 		controller.RunInitController()
+	case "job":
+		job.Run()
 	default:
 		setupLog.Error(fmt.Errorf("invalid MODE environment variable: %s", mode), "unable to determine operation mode")
 		os.Exit(1)
