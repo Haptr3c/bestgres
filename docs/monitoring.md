@@ -42,7 +42,7 @@ With the Prometheus operator, the chart sets up scraping and the alerts:
 
 ```bash
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres \
-  --version $version --reuse-values \
+  --version $version --reset-then-reuse-values \
   --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
 ```
 
