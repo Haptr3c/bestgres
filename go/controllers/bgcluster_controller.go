@@ -24,6 +24,15 @@ type BGClusterReconciler struct {
     Scheme *runtime.Scheme
 	Namespace string
 	Recorder  events.EventRecorder
+	// APIReader reads from the API server, for the few decisions that a stale cache must not make
+	APIReader client.Reader
+}
+
+func (r *BGClusterReconciler) uncached() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"

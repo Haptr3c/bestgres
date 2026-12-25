@@ -228,6 +228,9 @@ func podProblem(pod *corev1.Pod, claims []corev1.PersistentVolumeClaim) string {
 	if pod.Labels[roleLabel] == "" {
 		return pod.Name + " is starting"
 	}
+	if state := postgresState(pod); state != "" && state != "running" {
+		return fmt.Sprintf("%s (%s) is not ready: PostgreSQL is %s", pod.Name, pod.Labels[roleLabel], state)
+	}
 	return fmt.Sprintf("%s (%s) is not ready", pod.Name, pod.Labels[roleLabel])
 }
 
