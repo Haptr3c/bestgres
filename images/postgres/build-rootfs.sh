@@ -11,7 +11,7 @@ if [ "$1" = --check ]; then
   root=$2
   # Optional Python modules whose libraries are left out on purpose.
   skip='/lib-dynload/_(sqlite3|dbm|gdbm|curses|curses_panel|tkinter)\.'
-  loader=$(cd "$root" && find usr/lib usr/lib64 -name 'ld-linux-*.so.*' | head -1)
+  loader=$(cd "$root" && find usr -name 'ld-linux-*.so.*' -print -quit)
   failed=0
   while read -r f; do
     [ "$(head -c4 "$f" | tr -d '\0')" = $'\x7fELF' ] || continue
