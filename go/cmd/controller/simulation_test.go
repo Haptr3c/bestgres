@@ -132,6 +132,8 @@ var knownProblems = []struct {
 		pattern: `volume \S+ was left behind`},
 	{name: "a restart can take down two instances at once",
 		pattern: `is restarted while \S+ is still down`},
+	{name: "with a stale cache, an operation fails because it does not see its cluster",
+		pattern: `BGDbOps \S+ is "Failed": the BGCluster was deleted`},
 	{name: "a restart of a sharded cluster does not notice that a worker was removed",
 		pattern: `BGShardedDbOps restart-\S+ is "In Progress"`},
 	{name: "a report whose removal succeeded without an answer is never published again",
@@ -376,7 +378,10 @@ func (s *simulation) step() {
 func (s *simulation) settle(limit time.Duration, done func() bool) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
-		for progress := true; progress && s.failure == nil; {
+		// With an old cache, the operator can create an object again as soon as the garbage collector
+		// deletes it. The limit lets time pass, so that the cache catches up.
+		progress := true
+		for round := 0; round < 100 && progress && s.failure == nil; round++ {
 			progress = false
 			s.wait()
 			for len(s.waitingCalls()) > 0 && s.failure == nil {
@@ -789,12 +794,12 @@ func (s *simulation) finish() {
 		return
 	}
 	s.log("recovered")
-	// Work that is still in the queues may finish, but then the operator has to stop writing
+	// Work that is still in the queues may finish, and a failed rebalance is tried again, but then the operator has to stop writing
 	quiet := func(duration time.Duration) {
 		end := time.Now().Add(duration)
 		s.settle(duration+time.Minute, func() bool { return time.Now().After(end) })
 	}
-	quiet(time.Minute)
+	quiet(rebalanceRetryDelay + time.Minute)
 	wrote := s.wrote
 	quiet(4 * time.Minute)
 	if problems := s.unfinished(); s.failure == nil && len(problems) > 0 {

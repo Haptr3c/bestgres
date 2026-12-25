@@ -23,6 +23,10 @@ const (
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart
 	GroupLabel = "citus-group"
 
+	// RestoredHostPrefix starts the host name of members that were just restored from a backup and
+	// have not registered their new address yet. post_init.py in the database image sets it.
+	RestoredHostPrefix = "restored-"
+
 	// CoordinatorGroup is the Citus group of the coordinator
 	CoordinatorGroup = 0
 )

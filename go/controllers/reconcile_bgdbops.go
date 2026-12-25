@@ -8,6 +8,8 @@ import (
 	bestgresv1 "bestgres/api/v1"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -17,16 +19,17 @@ import (
 
 // Values of the status field of BGDbOps and BGShardedDbOps
 const (
+	dbOpsPending    = "Pending"
 	dbOpsInProgress = "In Progress"
 	dbOpsCompleted  = "Completed"
 	dbOpsFailed     = "Failed"
 )
 
-// bgDbOpsCompletedAnnotation marked finished operations before the status field was used
-const bgDbOpsCompletedAnnotation = "bgdbops.bestgres.io/completed"
-
 // restartPollInterval is how often a running restart checks on its pods
 const restartPollInterval = 5 * time.Second
+
+// dbOpsQueueInterval is how often a waiting operation checks whether it can start
+const dbOpsQueueInterval = 10 * time.Second
 
 func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	bgDbOps := &bestgresv1.BGDbOps{}
@@ -34,16 +37,55 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if isDbOpsFinished(bgDbOps.Status.Status) || bgDbOps.Annotations[bgDbOpsCompletedAnnotation] == "true" {
+	if isDbOpsFinished(bgDbOps.Status.Status) || bgDbOps.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
 
-	switch bgDbOps.Spec.Op {
-	case "restart":
-		return r.reconcileRestart(ctx, bgDbOps)
-	default:
-		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, fmt.Sprintf("operation %q is not implemented yet", bgDbOps.Spec.Op))
+	bgCluster := &bestgresv1.BGCluster{}
+	err := r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
+	if errors.IsNotFound(err) && bgDbOps.Status.StartedAt != nil {
+		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, "the BGCluster was deleted")
+	} else if errors.IsNotFound(err) {
+		return ctrl.Result{RequeueAfter: dbOpsQueueInterval}, r.setStatus(ctx, bgDbOps, dbOpsPending,
+			fmt.Sprintf("BGCluster %s does not exist", bgDbOps.Spec.BGCluster))
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
+
+	if bgDbOps.Status.StartedAt == nil {
+		if before, err := r.operationBefore(ctx, bgDbOps); err != nil {
+			return ctrl.Result{}, err
+		} else if before != "" {
+			return ctrl.Result{RequeueAfter: dbOpsQueueInterval}, r.setStatus(ctx, bgDbOps, dbOpsPending, "waiting for "+before)
+		}
+		now := metav1.Now()
+		bgDbOps.Status.StartedAt = &now
+		return ctrl.Result{RequeueAfter: time.Second}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, bgDbOps.Spec.Op+" started")
+	}
+
+	if bgDbOps.Spec.Op == bestgresv1.OpRestart {
+		return r.reconcileRestart(ctx, bgDbOps, bgCluster)
+	}
+	return r.reconcileDbJob(ctx, bgDbOps, bgCluster)
+}
+
+// operationBefore returns the name of an operation on the same cluster that has to finish first
+func (r *BGDbOpsReconciler) operationBefore(ctx context.Context, bgDbOps *bestgresv1.BGDbOps) (string, error) {
+	all := &bestgresv1.BGDbOpsList{}
+	if err := r.List(ctx, all, client.InNamespace(bgDbOps.Namespace)); err != nil {
+		return "", err
+	}
+	for i := range all.Items {
+		other := &all.Items[i]
+		if other.UID == bgDbOps.UID || other.Spec.BGCluster != bgDbOps.Spec.BGCluster || isDbOpsFinished(other.Status.Status) {
+			continue
+		}
+		created, otherCreated := bgDbOps.CreationTimestamp.Time, other.CreationTimestamp.Time
+		if other.Status.StartedAt != nil || otherCreated.Before(created) || (otherCreated.Equal(created) && other.Name < bgDbOps.Name) {
+			return other.Name, nil
+		}
+	}
+	return "", nil
 }
 
 func isDbOpsFinished(status string) bool {
@@ -51,31 +93,34 @@ func isDbOpsFinished(status string) bool {
 }
 
 func (r *BGDbOpsReconciler) setStatus(ctx context.Context, bgDbOps *bestgresv1.BGDbOps, status, message string) error {
-	if bgDbOps.Status.Status == status && bgDbOps.Status.Message == message {
+	bgDbOps.Status.Status = status
+	bgDbOps.Status.Message = message
+	if isDbOpsFinished(status) {
+		now := metav1.Now()
+		bgDbOps.Status.FinishedAt = &now
+	}
+	stored := &bestgresv1.BGDbOps{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(bgDbOps), stored); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if equality.Semantic.DeepEqual(stored.Status, bgDbOps.Status) {
 		return nil
 	}
 	log.FromContext(ctx).Info("BGDbOps status changed", "Status", status, "Message", message)
-	bgDbOps.Status.Status = status
-	bgDbOps.Status.Message = message
 	return r.Status().Update(ctx, bgDbOps)
 }
 
 // reconcileRestart restarts the pods of a BGCluster one at a time, replicas before the primary.
 // It only moves on when every pod it already restarted is ready again.
-func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestgresv1.BGDbOps) (ctrl.Result, error) {
-	bgCluster := &bestgresv1.BGCluster{}
-	if err := r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster); err != nil {
-		return ctrl.Result{}, err
+func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1.BGCluster) (ctrl.Result, error) {
+	// The cache can still show a pod as ready that was just deleted. Going by it could stop the primary
+	// while a replica is down, and that replica could then take over without the last commits.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
 	}
-
-	if bgDbOps.Status.StartedAt == nil {
-		now := metav1.Now()
-		bgDbOps.Status.StartedAt = &now
-		return ctrl.Result{RequeueAfter: time.Second}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, "restart started")
-	}
-
 	podList := &corev1.PodList{}
-	if err := r.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+	if err := reader.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -94,7 +139,7 @@ func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestg
 		return ctrl.Result{}, err
 	}
 	log.FromContext(ctx).Info("Restarting pod", "Pod.Name", next.Name)
-	// The precondition stops a stale cache from deleting the replacement pod
+	// The precondition keeps this from deleting the replacement pod
 	err := r.Delete(ctx, next, client.Preconditions{UID: &next.UID})
 	return ctrl.Result{RequeueAfter: restartPollInterval}, client.IgnoreNotFound(err)
 }
