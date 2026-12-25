@@ -46,6 +46,7 @@ rules:
 - apiGroups:
   - bestgres.io
   resources:
+  - bgbackups
   - bgclusters
   - bgdbops
   - bgshardedclusters
@@ -61,15 +62,7 @@ rules:
 - apiGroups:
   - bestgres.io
   resources:
-  - bgclusters/finalizers
-  - bgdbops/finalizers
-  - bgshardedclusters/finalizers
-  - bgshardeddbops/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - bestgres.io
-  resources:
+  - bgbackups/status
   - bgclusters/status
   - bgdbops/status
   - bgshardedclusters/status
@@ -77,6 +70,15 @@ rules:
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - bestgres.io
+  resources:
+  - bgclusters/finalizers
+  - bgdbops/finalizers
+  - bgshardedclusters/finalizers
+  - bgshardeddbops/finalizers
+  verbs:
   - update
 - apiGroups:
   - rbac.authorization.k8s.io

@@ -387,3 +387,46 @@ func TestNewClusterIgnoresStateOfItsPredecessor(t *testing.T) {
 		t.Error("deleted a ConfigMap that is not from Patroni")
 	}
 }
+
+func TestPodsRunUnprivilegedUnlessImageNeedsRoot(t *testing.T) {
+	r := &BGClusterReconciler{}
+	cluster := newCluster("db", 1)
+
+	pod := r.createPodTemplateSpec(cluster).Spec
+	if !*pod.SecurityContext.RunAsNonRoot || *pod.SecurityContext.RunAsUser != postgresUID {
+		t.Errorf("pod may run as root: %+v", pod.SecurityContext)
+	}
+	for _, container := range append(pod.InitContainers, pod.Containers...) {
+		if sc := container.SecurityContext; sc == nil || !*sc.ReadOnlyRootFilesystem || *sc.AllowPrivilegeEscalation {
+			t.Errorf("container %s is not restricted: %+v", container.Name, sc)
+		}
+	}
+	checkMountsHaveVolumes(t, r, cluster)
+
+	cluster.Spec.Image.RunAsRoot = true
+	pod = r.createPodTemplateSpec(cluster).Spec
+	if pod.SecurityContext != nil || pod.Containers[0].SecurityContext != nil {
+		t.Error("runAsRoot must leave the user to the image")
+	}
+	if *pod.InitContainers[0].SecurityContext.RunAsUser != 0 {
+		t.Error("the init container cannot write to a volume that belongs to root")
+	}
+	checkMountsHaveVolumes(t, r, cluster)
+}
+
+func checkMountsHaveVolumes(t *testing.T, r *BGClusterReconciler, cluster *bestgresv1.BGCluster) {
+	t.Helper()
+	pod := r.createPodTemplateSpec(cluster).Spec
+	volumes := map[string]bool{}
+	for _, volume := range pod.Volumes {
+		volumes[volume.Name] = true
+	}
+	for _, claim := range r.createVolumeClaimTemplates(cluster) {
+		volumes[claim.Name] = true
+	}
+	for _, mount := range pod.Containers[0].VolumeMounts {
+		if !volumes[mount.Name] {
+			t.Errorf("mount %s has no volume", mount.Name)
+		}
+	}
+}

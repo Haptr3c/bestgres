@@ -1,0 +1,119 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: bgbackups.bestgres.io
+spec:
+  group: bestgres.io
+  names:
+    kind: BGBackup
+    listKind: BGBackupList
+    plural: bgbackups
+    shortNames:
+    - bgbak
+    singular: bgbackup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bgCluster
+      name: Cluster
+      type: string
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.label
+      name: Label
+      type: string
+    - jsonPath: .status.completionTime
+      name: Completed
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          BGBackup is one backup of a BGCluster. Creating it takes the backup. Deleting it does not
+          delete the backup from the repository, which only the retention settings do.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BGBackupSpec defines the backup to take
+            properties:
+              bgCluster:
+                description: Name of the BGCluster to back up
+                minLength: 1
+                type: string
+              type:
+                default: full
+                description: BackupType is how much of the database a backup copies.
+                enum:
+                - full
+                - differential
+                - incremental
+                type: string
+            required:
+            - bgCluster
+            type: object
+            x-kubernetes-validations:
+            - message: a backup cannot be changed after it is created
+              rule: self == oldSelf
+          status:
+            description: BGBackupStatus defines the observed state of BGBackup
+            properties:
+              attempts:
+                description: Number of attempts started
+                format: int32
+                type: integer
+              completionTime:
+                format: date-time
+                type: string
+              databaseBytes:
+                description: Size of the database
+                format: int64
+                type: integer
+              error:
+                description: Why the latest attempt failed
+                type: string
+              label:
+                description: pgBackRest's name for the backup, for use in restore.backupLabel
+                type: string
+              phase:
+                description: BackupPhase is the state of a BGBackup. An empty phase
+                  means it is waiting to start.
+                type: string
+              pod:
+                description: Pod that ran the latest attempt
+                type: string
+              repositoryBytes:
+                description: Bytes this backup added to the repository
+                format: int64
+                type: integer
+              startTime:
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

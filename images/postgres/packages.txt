@@ -1,0 +1,33 @@
+# Ubuntu packages in the final image. Every line is attack surface and a
+# source of scanner findings, so say what needs it.
+
+base-files              # /etc/os-release (scanners need it), merged-/usr links
+ca-certificates         # object storage and the Kubernetes API
+dash                    # initdb, pg_ctl and archive_command call /bin/sh
+libc-bin                # C.UTF-8 locale
+libc6
+tzdata
+
+# PostgreSQL, Citus and pgBackRest
+libbz2-1.0
+libgcc-s1
+libicu78
+liblz4-1
+libreadline8t64         # psql
+libssl3t64
+libstdc++6              # libicu
+libtinfo6               # libreadline
+libuuid1                # uuid-ossp
+libxxhash0              # liblz4
+libxml2-16              # pgBackRest
+libzstd1
+openssl                 # self-signed server certificate
+zlib1g
+
+# Patroni
+libexpat1
+libffi8                 # ctypes
+liblzma5
+libpython3.14-minimal
+libpython3.14-stdlib
+python3.14-minimal

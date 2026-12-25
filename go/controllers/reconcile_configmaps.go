@@ -218,6 +218,8 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		}
 	}
 
+	addBackupConfiguration(baseConfig, bgCluster)
+
 	// TODO enable user-supplied configuration options
 	// // Merge user-supplied configuration
 	// if bgCluster.Spec.PostgresConf != nil {

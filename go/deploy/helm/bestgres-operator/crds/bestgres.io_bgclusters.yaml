@@ -41,6 +41,116 @@ spec:
           spec:
             description: BGClusterSpec defines the desired state of BGCluster
             properties:
+              backup:
+                description: Continuous backup to object storage
+                properties:
+                  processMax:
+                    default: 2
+                    description: Number of processes used to compress and transfer
+                      files
+                    format: int32
+                    maximum: 999
+                    minimum: 1
+                    type: integer
+                  repository:
+                    description: Where backups and archived WAL are stored
+                    properties:
+                      encryptionSecret:
+                        description: |-
+                          Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                          changed later, and backups cannot be read if it is lost.
+                        type: string
+                      path:
+                        description: |-
+                          Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                          Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                      s3:
+                        description: S3Repository describes a bucket on S3 or a compatible
+                          service.
+                        properties:
+                          bucket:
+                            pattern: ^[A-Za-z0-9.-]+$
+                            type: string
+                          caSecret:
+                            description: Secret whose "ca.crt" key is trusted for
+                              the endpoint's certificate
+                            type: string
+                          credentialsSecret:
+                            description: |-
+                              Secret with the keys "access-key-id" and "secret-access-key".
+                              Leave out to use the credentials of the node's instance role.
+                            type: string
+                          endpoint:
+                            description: Host name, with an optional port. The service
+                              must use TLS.
+                            pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                            type: string
+                          pathStyle:
+                            description: Put the bucket in the path instead of the
+                              host name, as most self-hosted services need
+                            type: boolean
+                          region:
+                            pattern: ^[A-Za-z0-9-]+$
+                            type: string
+                        required:
+                        - bucket
+                        - endpoint
+                        - region
+                        type: object
+                    required:
+                    - s3
+                    type: object
+                  retention:
+                    default: {}
+                    description: How long to keep backups, and the WAL needed to restore
+                      them
+                    properties:
+                      days:
+                        description: Keep enough backups to restore to any moment
+                          in this many days
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      fullBackups:
+                        description: Number of full backups to keep. Defaults to 2
+                          when days is not set.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set fullBackups or days, not both
+                      rule: '!(has(self.fullBackups) && has(self.days))'
+                  schedules:
+                    description: |-
+                      When to take backups. A first full backup is always taken as soon as the
+                      cluster is up, because archived WAL cannot be restored without one.
+                    items:
+                      description: BackupSchedule takes one type of backup on a cron
+                        schedule.
+                      properties:
+                        cron:
+                          description: Five-field cron expression, in UTC
+                          minLength: 1
+                          type: string
+                        type:
+                          default: full
+                          description: BackupType is how much of the database a backup
+                            copies.
+                          enum:
+                          - full
+                          - differential
+                          - incremental
+                          type: string
+                      required:
+                      - cron
+                      type: object
+                    type: array
+                required:
+                - repository
+                type: object
               bootstrapSQL:
                 default: []
                 items:
@@ -56,10 +166,15 @@ spec:
                     - init
                     description: |-
                       The command to run when the container starts
-                      Make sure to set this if the image does not use the default spilo command
+                      Make sure to set this if the image does not start with the default command
                     items:
                       type: string
                     type: array
+                  runAsRoot:
+                    description: |-
+                      Start the image as root. Only for images that need it, such as Spilo.
+                      The Bestgres image runs as an unprivileged user with a read-only root filesystem.
+                    type: boolean
                   tag:
                     type: string
                   workingDir:
@@ -79,6 +194,96 @@ spec:
               patroniLogLevel:
                 default: INFO
                 type: string
+              restore:
+                description: Create the cluster from existing backups instead of an
+                  empty database
+                properties:
+                  backupLabel:
+                    description: Start from this backup instead of letting pgBackRest
+                      choose
+                    pattern: ^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$
+                    type: string
+                  processMax:
+                    default: 4
+                    description: Number of processes used to fetch files
+                    format: int32
+                    maximum: 999
+                    minimum: 1
+                    type: integer
+                  repository:
+                    description: The source cluster's backups
+                    properties:
+                      encryptionSecret:
+                        description: |-
+                          Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                          changed later, and backups cannot be read if it is lost.
+                        type: string
+                      path:
+                        description: |-
+                          Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                          Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                      s3:
+                        description: S3Repository describes a bucket on S3 or a compatible
+                          service.
+                        properties:
+                          bucket:
+                            pattern: ^[A-Za-z0-9.-]+$
+                            type: string
+                          caSecret:
+                            description: Secret whose "ca.crt" key is trusted for
+                              the endpoint's certificate
+                            type: string
+                          credentialsSecret:
+                            description: |-
+                              Secret with the keys "access-key-id" and "secret-access-key".
+                              Leave out to use the credentials of the node's instance role.
+                            type: string
+                          endpoint:
+                            description: Host name, with an optional port. The service
+                              must use TLS.
+                            pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                            type: string
+                          pathStyle:
+                            description: Put the bucket in the path instead of the
+                              host name, as most self-hosted services need
+                            type: boolean
+                          region:
+                            pattern: ^[A-Za-z0-9-]+$
+                            type: string
+                        required:
+                        - bucket
+                        - endpoint
+                        - region
+                        type: object
+                    required:
+                    - s3
+                    type: object
+                  targetLSN:
+                    description: Restore to a WAL position
+                    pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
+                    type: string
+                  targetName:
+                    description: Restore to a named restore point. Set backupLabel
+                      too if a backup was taken after it.
+                    maxLength: 63
+                    pattern: ^[A-Za-z0-9._:-]+$
+                    type: string
+                  targetTime:
+                    description: Restore to this moment
+                    format: date-time
+                    type: string
+                required:
+                - repository
+                type: object
+                x-kubernetes-validations:
+                - message: repository.path is required, and is the path of the source
+                    cluster's backups
+                  rule: has(self.repository.path)
+                - message: set at most one of targetTime, targetName and targetLSN
+                  rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
+                    x).size() <= 1'
               volumeSpec:
                 description: VolumeSpec defines the volume configuration
                 properties:
@@ -100,6 +305,33 @@ spec:
           status:
             description: BGClusterStatus defines the observed state of BGCluster
             properties:
+              backup:
+                description: ClusterBackupStatus reports whether a cluster can be
+                  restored, and to when.
+                properties:
+                  archiving:
+                    description: Whether WAL is reaching the repository
+                    type: boolean
+                  earliestRestoreTime:
+                    description: Earliest moment the cluster can be restored to
+                    format: date-time
+                    type: string
+                  lastArchivedTime:
+                    description: When WAL last reached the repository
+                    format: date-time
+                    type: string
+                  lastBackup:
+                    description: Label of the newest backup
+                    type: string
+                  message:
+                    description: Why archiving or backups are not working
+                    type: string
+                  path:
+                    description: Path of the backups in the bucket, for use in restore.repository.path
+                    type: string
+                required:
+                - archiving
+                type: object
               nodes:
                 items:
                   type: string

@@ -40,12 +40,17 @@ func RunController() {
 		os.Exit(code)
 	}()
 
-	// wait for the database to be ready
-	// otherwise we can't run any SQL commands
+	// Wait for the database, because the SQL commands below need it. This can take hours when it is
+	// restored or copied from the primary, and stopping the container would start that over. But
+	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
 	primary, err := waitForDatabase(5 * time.Minute)
-	if err != nil {
-		log.Printf("Error waiting for database: %v", err)
-		os.Exit(1)
+	for err != nil {
+		if !patroniAnswersOK("/patroni") {
+			log.Println("Patroni is not running, stopping")
+			os.Exit(1)
+		}
+		log.Println("The database is still not ready")
+		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
 	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
@@ -54,6 +59,8 @@ func RunController() {
 		go newCitusManager(bgCluster, c).run()
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
+
+	go runBackupLoop(c, bgCluster.Name)
 
 	// The container lives as long as its main process
 	select {}

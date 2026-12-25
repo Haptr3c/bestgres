@@ -1,0 +1,133 @@
+# syntax=docker/dockerfile:1
+#
+# Bestgres database image: PostgreSQL, Citus, Patroni and pgBackRest.
+#
+# PostgreSQL, Citus and pgBackRest are compiled with only the features we use.
+# The final image starts from scratch and holds a short list of Ubuntu LTS
+# packages, unpacked with their dpkg metadata so vulnerability scanners still
+# see them. There is no package manager, bash, coreutils, perl or pip.
+# See README.md for how it is configured.
+
+ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+# Each version is a git tag. The --checksum on its ADD line is the commit that
+# the tag must point to, so change the two together.
+ARG POSTGRES_TAG=REL_18_7
+ARG CITUS_VERSION=14.4.1
+ARG PGBACKREST_VERSION=2.60.2
+
+########################################################################
+FROM ${UBUNTU} AS base
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+
+RUN apt-get update \
+ && apt-get dist-upgrade -y \
+ && apt-get install -y --no-install-recommends \
+      bison ca-certificates flex gcc libbz2-dev libc6-dev libicu-dev liblz4-dev \
+      libreadline-dev libssl-dev libxml2-dev libzstd-dev make meson perl \
+      pkgconf python3-dev python3-venv python3-yaml uuid-dev zlib1g-dev
+
+ENV PG_MAJOR=18
+ENV PG_PREFIX=/usr/lib/postgresql/${PG_MAJOR}
+ENV PATH=${PG_PREFIX}/bin:${PATH} \
+    CFLAGS="-O2 -g0 -fstack-protector-strong -D_FORTIFY_SOURCE=3" \
+    LDFLAGS="-Wl,-z,relro,-z,now"
+
+########################################################################
+# PostgreSQL
+FROM base AS postgres
+ARG POSTGRES_TAG
+ADD --checksum=f5c41f6681c910b3f69951bf6fb97c6d74605d25 https://github.com/postgres/postgres.git#${POSTGRES_TAG} /src/postgres
+RUN cd /src/postgres \
+ && sed -i 's|^#define DEFAULT_PGSOCKET_DIR .*|#define DEFAULT_PGSOCKET_DIR "/run/postgresql"|' src/include/pg_config_manual.h \
+ && grep -q '"/run/postgresql"' src/include/pg_config_manual.h \
+ && ./configure --prefix="${PG_PREFIX}" \
+      --with-icu --with-lz4 --with-openssl --with-uuid=e2fs --with-zstd \
+      --with-system-tzdata=/usr/share/zoneinfo \
+ && make -s -j"$(nproc)" MAKELEVEL=0 \
+ && make -s install \
+ && make -s -j"$(nproc)" -C contrib \
+ && make -s -C contrib install
+
+########################################################################
+# Citus. libcurl is only used for anonymous usage statistics.
+FROM postgres AS citus
+ARG CITUS_VERSION
+ADD --checksum=94c54d66c241023b4233bf4572cac6f2ed88c229 https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
+# A git checkout sets file times in no particular order. If configure ends up
+# older than configure.ac, make tries to regenerate it with autoconf.
+RUN cd /src/citus \
+ && touch configure \
+ && ./configure --without-libcurl \
+ && make -s -j"$(nproc)" extension \
+ && make -s install-extension DESTDIR=/out
+
+########################################################################
+# pgBackRest
+FROM postgres AS pgbackrest
+ARG PGBACKREST_VERSION
+ADD --checksum=82d723fd00c246b7339e1d51285785d907a404cc https://github.com/pgbackrest/pgbackrest.git#release/${PGBACKREST_VERSION} /src/pgbackrest
+RUN PKG_CONFIG_PATH="${PG_PREFIX}/lib/pkgconfig" \
+      meson setup /src/pgbackrest-build /src/pgbackrest \
+        -Dlibssh2=disabled -Dlibsystemd=disabled -Dlibzstd=enabled \
+ && ninja -C /src/pgbackrest-build src/pgbackrest \
+ && install -D -m 0755 /src/pgbackrest-build/src/pgbackrest /out/usr/bin/pgbackrest
+
+########################################################################
+# Patroni, with every dependency pinned by hash. To build behind a proxy that
+# re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
+FROM postgres AS patroni
+COPY requirements.txt /src/requirements.txt
+RUN --mount=type=secret,id=ca_bundle \
+    if [ -f /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
+ && python3 -m venv /src/pip \
+ && /usr/bin/python3.14 -m venv --without-pip /opt/patroni \
+ && LD_LIBRARY_PATH="${PG_PREFIX}/lib" /src/pip/bin/pip --python /opt/patroni/bin/python install \
+      --no-cache-dir --no-compile --require-hashes --no-binary psycopg2 -r /src/requirements.txt
+
+########################################################################
+# Unpack the runtime packages into an empty root filesystem.
+FROM postgres AS rootfs
+COPY packages.txt build-rootfs.sh /src/
+RUN bash /src/build-rootfs.sh /src/packages.txt /rootfs
+
+COPY --from=citus /out/ /out/
+COPY --from=pgbackrest /out/ /out/
+COPY --from=patroni /opt/patroni/ /out/opt/patroni/
+RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
+ && cd "/out${PG_PREFIX}" \
+ && rm -rf include lib/pgxs lib/pkgconfig share/doc share/man bin/{ecpg,pg_config,pgbench} \
+ && find lib -name '*.a' -delete \
+ && find /out -type f \( -name '*.so*' -o -path '*/bin/*' \) \
+      -exec sh -c 'if head -c4 "$1" | grep -q ELF; then strip --strip-unneeded "$1"; fi' _ {} \; \
+ && find /out -name __pycache__ -prune -exec rm -rf {} + \
+ && cp -a /out/. /rootfs/
+COPY rootfs/ /rootfs/
+# Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
+ARG CITUS_VERSION PGBACKREST_VERSION
+COPY sbom.cdx.json /src/
+RUN mkdir -p /rootfs/usr/share/sbom \
+ && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
+      /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
+
+RUN chmod 0755 /rootfs/launch.sh \
+ && echo "${PG_PREFIX}/lib" > /rootfs/etc/ld.so.conf.d/postgresql.conf \
+ && ldconfig -r /rootfs \
+ && bash /src/build-rootfs.sh --check /rootfs
+
+########################################################################
+FROM scratch
+COPY --from=rootfs /rootfs/ /
+ENV PATH=/usr/lib/postgresql/18/bin:/opt/patroni/bin:/usr/bin \
+    LANG=C.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATRONICTL_CONFIG_FILE=/run/postgresql/patroni.yaml
+USER 999:999
+WORKDIR /home/postgres
+EXPOSE 5432 8008
+VOLUME /home/postgres/pgdata
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/launch.sh"]
+CMD ["init"]

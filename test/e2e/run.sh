@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # End-to-end test against the cluster of the current kubectl context.
-# Needs the operator to be installed, and SPILO_IMAGE and SPILO_CITUS_IMAGE to be available to the nodes.
+# Needs the operator to be installed, and POSTGRES_IMAGE to be available to the nodes.
+# For images like Spilo, set RUN_AS_ROOT=true, and CITUS_IMAGE if Citus needs another image.
 set -euo pipefail
 
 STORAGE_CLASS="${STORAGE_CLASS:-standard}"
-: "${SPILO_IMAGE:?}" "${SPILO_CITUS_IMAGE:?}"
+CLIENT_IMAGE="${CLIENT_IMAGE:-docker.io/library/postgres:18}"  # psql, sleep and env
+: "${POSTGRES_IMAGE:?}"
+CITUS_IMAGE="${CITUS_IMAGE:-$POSTGRES_IMAGE}"
+RUN_AS_ROOT="${RUN_AS_ROOT:-false}"
 
 step() { echo; echo "=== $*"; }
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -27,7 +31,7 @@ sql() { kubectl exec client -- env PGPASSWORD="$2" PGCONNECT_TIMEOUT=5 psql -h "
 pod_uids() { kubectl get pods -l "bgcluster.bestgres.io/name=$1" -o 'jsonpath={range .items[*]}{.metadata.uid}{"\n"}{end}' | sort; }
 
 step "Start a client pod"
-kubectl run client --image="$SPILO_IMAGE" --restart=Never --command -- sleep infinity
+kubectl run client --image="$CLIENT_IMAGE" --restart=Never --command -- sleep infinity
 kubectl wait --for=condition=Ready pod/client --timeout=300s
 
 step "Create a cluster with a replica"
@@ -38,7 +42,7 @@ metadata: {name: ha}
 spec:
   instances: 2
   volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
-  image: {tag: "$SPILO_IMAGE"}
+  image: {tag: "$POSTGRES_IMAGE", runAsRoot: $RUN_AS_ROOT}
 YAML
 wait_for 420 2 field bgcluster ha '{.status.readyInstances}'
 HA_PASSWORD="$(password ha)"
@@ -93,11 +97,11 @@ spec:
   coordinator:
     instances: 1
     volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
-    image: {tag: "$SPILO_CITUS_IMAGE"}
+    image: {tag: "$CITUS_IMAGE", runAsRoot: $RUN_AS_ROOT}
   workers:
     instances: 1
     volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
-    image: {tag: "$SPILO_CITUS_IMAGE"}
+    image: {tag: "$CITUS_IMAGE", runAsRoot: $RUN_AS_ROOT}
 YAML
 wait_for 600 Ready field bgshardedcluster sh '{.status.status}'
 SH_PASSWORD="$(password sh-credentials)"

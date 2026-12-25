@@ -11,11 +11,11 @@ spec:
       persistentVolumeSize: 1Gi
       storageClass: hostpath
     image:
-      tag: spilo:16-citus
+      tag: bestgres/postgres:18
   workers:
     instances: 2
     volumeSpec:
       persistentVolumeSize: 1Gi
       storageClass: hostpath
     image:
-      tag: spilo:16-citus
+      tag: bestgres/postgres:18

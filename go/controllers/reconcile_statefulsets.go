@@ -22,6 +22,9 @@ import (
 // terminationGracePeriodSeconds gives Postgres time for a clean shutdown and handover
 const terminationGracePeriodSeconds int64 = 300
 
+// postgresUID is the user and group of the postgres account in the Bestgres image
+const postgresUID int64 = 999
+
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
 	sts := r.createStatefulSetObject(bgCluster)
@@ -128,8 +131,10 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            bgCluster.Name,
 			TerminationGracePeriodSeconds: ptr.To(terminationGracePeriodSeconds),
-			Containers:         []corev1.Container{r.createMainContainer(bgCluster)},
-			InitContainers:     []corev1.Container{r.createInitContainer(bgCluster)},
+			SecurityContext:               createPodSecurityContext(bgCluster),
+			Containers:                    []corev1.Container{r.createMainContainer(bgCluster)},
+			InitContainers:                []corev1.Container{r.createInitContainer(bgCluster)},
+			Volumes:                       append(createScratchVolumes(bgCluster), backupVolumes(bgCluster)...),
 		},
 	}
 }
@@ -141,7 +146,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
-		VolumeMounts:    r.createVolumeMounts(),
+		VolumeMounts:    append(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster)...),
 		Env:             r.createEnvironmentVariables(bgCluster),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
@@ -152,10 +157,58 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 			TimeoutSeconds:   3,
 			FailureThreshold: 3,
 		},
+		SecurityContext: createContainerSecurityContext(bgCluster),
 	}
 }
 
+// createPodSecurityContext runs the pod as the postgres user of the Bestgres image, unless the
+// image has to start as root. Such an image keeps its own user: with runAsUser on the pod, Kubernetes
+// would make the service account token unreadable for processes that drop root later, like Patroni in Spilo.
+func createPodSecurityContext(bgCluster *bestgresv1.BGCluster) *corev1.PodSecurityContext {
+	if bgCluster.Spec.Image.RunAsRoot {
+		return nil
+	}
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:        ptr.To(true),
+		RunAsUser:           ptr.To(postgresUID),
+		RunAsGroup:          ptr.To(postgresUID),
+		FSGroup:             ptr.To(postgresUID),
+		FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
+		SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+func createContainerSecurityContext(bgCluster *bestgresv1.BGCluster) *corev1.SecurityContext {
+	if bgCluster.Spec.Image.RunAsRoot {
+		return nil
+	}
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		ReadOnlyRootFilesystem:   ptr.To(true),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+}
+
+// createScratchVolumes returns the writable directories that Postgres needs next to its data.
+func createScratchVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
+	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	// Parallel queries need more shared memory than the 64 MiB a container gets by default.
+	volumes := []corev1.Volume{{Name: "dshm", VolumeSource: memory}}
+	if !bgCluster.Spec.Image.RunAsRoot {
+		volumes = append(volumes,
+			corev1.Volume{Name: "run", VolumeSource: memory},
+			corev1.Volume{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		)
+	}
+	return volumes
+}
+
 func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluster) corev1.Container {
+	securityContext := createContainerSecurityContext(bgCluster)
+	if bgCluster.Spec.Image.RunAsRoot {
+		// The operator image is unprivileged, but has to write to a volume that belongs to root
+		securityContext = &corev1.SecurityContext{RunAsUser: ptr.To[int64](0)}
+	}
 	return corev1.Container{
 		Name:            bgCluster.Name + "-init",
 		Image:           getOperatorImage(),
@@ -163,6 +216,7 @@ func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluste
 		// Ports:           []corev1.ContainerPort{{ContainerPort: 8008, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "controller", MountPath: "/app"}},
 		Env:             []corev1.EnvVar{{Name: "MODE", Value: "init"}},
+		SecurityContext: securityContext,
 	}
 }
 
@@ -173,11 +227,19 @@ func (r *BGClusterReconciler) createContainerPorts() []corev1.ContainerPort {
 	}
 }
 
-func (r *BGClusterReconciler) createVolumeMounts() []corev1.VolumeMount {
-	return []corev1.VolumeMount{
+func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster) []corev1.VolumeMount {
+	mounts := []corev1.VolumeMount{
 		{Name: "pgdata", MountPath: "/home/postgres/pgdata"},
 		{Name: "controller", MountPath: "/app"},
+		{Name: "dshm", MountPath: "/dev/shm"},
 	}
+	if !bgCluster.Spec.Image.RunAsRoot {
+		mounts = append(mounts,
+			corev1.VolumeMount{Name: "run", MountPath: "/run/postgresql"},
+			corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"},
+		)
+	}
+	return mounts
 }
 
 func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.BGCluster) []corev1.EnvVar {

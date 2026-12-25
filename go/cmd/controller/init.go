@@ -53,12 +53,6 @@ func RunInitController() {
 		os.Exit(1)
 	}
 
-	// Set the owner to user 999
-	if err := os.Chown(destinationPath, 999, 999); err != nil {
-		fmt.Printf("Failed to set file owner: %v\n", err)
-		os.Exit(1)
-	}
-
 	fmt.Println("Binary copied successfully to", destinationPath)
 	os.Exit(0)
 }

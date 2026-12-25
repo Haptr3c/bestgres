@@ -1,0 +1,21 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "application",
+      "name": "citus",
+      "version": "@CITUS_VERSION@",
+      "cpe": "cpe:2.3:a:citusdata:citus:@CITUS_VERSION@:*:*:*:*:postgresql:*:*",
+      "purl": "pkg:github/citusdata/citus@v@CITUS_VERSION@"
+    },
+    {
+      "type": "application",
+      "name": "pgbackrest",
+      "version": "@PGBACKREST_VERSION@",
+      "cpe": "cpe:2.3:a:pgbackrest:pgbackrest:@PGBACKREST_VERSION@:*:*:*:*:*:*:*",
+      "purl": "pkg:github/pgbackrest/pgbackrest@release/@PGBACKREST_VERSION@"
+    }
+  ]
+}

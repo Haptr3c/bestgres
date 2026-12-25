@@ -21,3 +21,4 @@ patroni.yaml
 *spilo*.yaml
 *zalando*.yaml
 example*.yaml
+__pycache__/
