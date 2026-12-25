@@ -1,0 +1,97 @@
+Stop within seconds when another Citus node is gone and its address drops
+packets. Without this patch the maintenance daemon keeps Postgres in "the
+database system is shutting down" for minutes:
+
+- it does not look at SIGTERM while it waits for the answer of another node;
+- it then cancels its query with PQcancel(), which connects without a timeout.
+
+Citus 14.4.1 and its main branch on 2026-12-25 both have this problem.
+
+diff --git a/src/backend/distributed/connection/remote_commands.c b/src/backend/distributed/connection/remote_commands.c
+index cd0c195..7a34ddc 100644
+--- a/src/backend/distributed/connection/remote_commands.c
++++ b/src/backend/distributed/connection/remote_commands.c
+@@ -1174,27 +1174,50 @@ BuildWaitEventSet(MultiConnection **allConnections, int totalConnectionCount,
+ /*
+  * SendCancelationRequest sends a cancelation request on the given connection.
+  * Return value indicates whether the cancelation request was sent successfully.
++ *
++ * PQcancel() connects without a timeout. If the node is gone and its address
++ * drops packets, that blocks a backend that is shutting down for minutes, so
++ * give up after CANCEL_TIMEOUT_USEC.
+  */
++#define CANCEL_TIMEOUT_USEC (5 * INT64CONST(1000000))
+ bool
+ SendCancelationRequest(MultiConnection *connection)
+ {
+-	char errorBuffer[ERROR_BUFFER_SIZE] = { 0 };
++	PGcancelConn *cancelConn = PQcancelCreate(connection->pgConn);
++	pg_usec_time_t deadline = PQgetCurrentTimeUSec() + CANCEL_TIMEOUT_USEC;
++	PostgresPollingStatusType status =
++		PQcancelStart(cancelConn) ? PGRES_POLLING_WRITING : PGRES_POLLING_FAILED;
++	bool timedOut = false;
+ 
+-	PGcancel *cancelObject = PQgetCancel(connection->pgConn);
+-	if (cancelObject == NULL)
++	while (status == PGRES_POLLING_READING || status == PGRES_POLLING_WRITING)
+ 	{
+-		/* this can happen if connection is invalid */
+-		return false;
++		bool forRead = (status == PGRES_POLLING_READING);
++		int ready = PQsocketPoll(PQcancelSocket(cancelConn), forRead, !forRead, deadline);
++
++		if (ready < 0 && errno == EINTR)
++		{
++			continue;
++		}
++
++		if (ready <= 0)
++		{
++			timedOut = (ready == 0);
++			break;
++		}
++
++		status = PQcancelPoll(cancelConn);
+ 	}
+ 
+-	bool cancelSent = PQcancel(cancelObject, errorBuffer, sizeof(errorBuffer));
++	bool cancelSent = (status == PGRES_POLLING_OK);
+ 	if (!cancelSent)
+ 	{
+ 		ereport(WARNING, (errmsg("could not issue cancel request"),
+-						  errdetail("Client error: %s", errorBuffer)));
++						  errdetail("Client error: %s",
++									timedOut ? "timeout expired" :
++									PQcancelErrorMessage(cancelConn))));
+ 	}
+ 
+-	PQfreeCancel(cancelObject);
++	PQcancelFinish(cancelConn);
+ 
+ 	return cancelSent;
+ }
+diff --git a/src/backend/distributed/utils/maintenanced.c b/src/backend/distributed/utils/maintenanced.c
+index 030d346..fd25299 100644
+--- a/src/backend/distributed/utils/maintenanced.c
++++ b/src/backend/distributed/utils/maintenanced.c
+@@ -1084,13 +1084,19 @@ MaintenanceDaemonShmemExit(int code, Datum arg)
+ }
+ 
+ 
+-/* MaintenanceDaemonSigTermHandler sets the got_SIGTERM flag.*/
++/*
++ * MaintenanceDaemonSigTermHandler sets the got_SIGTERM flag. It also raises an
++ * interrupt, like die(), because the daemon may be waiting for the answer of a
++ * node that is gone, and would otherwise not look at the flag for minutes.
++ */
+ static void
+ MaintenanceDaemonSigTermHandler(SIGNAL_ARGS)
+ {
+ 	int save_errno = errno;
+ 
+ 	got_SIGTERM = true;
++	InterruptPending = true;
++	ProcDiePending = true;
+ 	if (MyProc != NULL)
+ 	{
+ 		SetLatch(&MyProc->procLatch);
