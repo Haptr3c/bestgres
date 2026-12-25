@@ -59,6 +59,31 @@ confirmed() { kubectl logs shard-writer | awk '/confirmed/ {n = $2} END {print n
 writes_continue() { local n; n="$(confirmed)"; sleep 5; (($(confirmed) > n)) && echo yes; }
 wait_for 60 yes writes_continue
 
+step "Clients can work while a replica is not ready, and the upgrade can be taken back"
+other="shard-worker-1-$([[ "$(primary shard-worker-1)" == *-0 ]] && echo 1 || echo 0)"
+# signal_patroni <pod> <signal>: a stopped one no longer answers the readiness probe
+signal_patroni() {
+  kubectl exec "$1" -- python3 -c "
+import glob, os, signal
+for path in glob.glob('/proc/[0-9]*/cmdline'):
+    try: command = open(path).read().split('\0')
+    except OSError: continue
+    if any(part.endswith('bin/patroni') for part in command[:2]):
+        os.kill(int(path.split('/')[2]), signal.$2); print('$2')"
+}
+[[ "$(signal_patroni "$other" SIGSTOP)" == *SIGSTOP* ]] || fail "no Patroni to stop"
+wait_for 60 1 field bgcluster shard-worker-1 '{.status.readyInstances}'
+set_image "$UPGRADE_IMAGE"
+wait_for 300 "Prepared Prepared Preparing " phases
+sleep 20
+wait_for 30 yes writes_continue
+[[ "$(phases)" == "Prepared Prepared Preparing " ]] || fail "phases: $(phases)"
+set_image "$POSTGRES_IMAGE"
+wait_for 120 "   " phases
+wait_for 30 yes writes_continue
+signal_patroni "$other" SIGCONT
+wait_for 300 Ready status
+
 step "If one worker cannot be converted, no member changes"
 # pg_upgrade refuses columns that hold identifiers of functions, because those change
 app shard-worker-1 "SET citus.enable_ddl_propagation = off; CREATE TABLE functions (f regprocedure)"

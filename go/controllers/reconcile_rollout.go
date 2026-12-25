@@ -69,7 +69,7 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 			return rolloutStep{message: "waiting for " + behind + " to be in sync", updating: step.updating}, nil
 		}
 		logger.Info("Requesting a switchover", "Leader", step.switchover.Name)
-		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name, "")
+		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name)
 	}
 	logger.Info("Replacing outdated pod", "Pod.Name", step.replace.Name)
 	// The precondition keeps this from deleting the replacement pod
@@ -219,13 +219,12 @@ func isStartFailure(reason string) bool {
 	return reason != "" && reason != "ContainerCreating" && reason != "PodInitializing"
 }
 
-// requestSwitchover asks Patroni to hand over, in the way that patronictl does. Without a candidate it
-// is to the replica that is furthest ahead. Patroni removes the request when it is done, or when no replica is good enough.
-func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader, candidate string) error {
+// requestSwitchover asks Patroni to hand over, in the way that patronictl does. Patroni elects a replica
+// that has all confirmed writes, and removes the request when it is done, or when no replica is good
+// enough. The request must not name a candidate: with quorum replication Patroni promotes a named one
+// without that check, even if it lacks confirmed writes that only other replicas have.
+func (r *BGClusterReconciler) requestSwitchover(ctx context.Context, bgCluster *bestgresv1.BGCluster, leader string) error {
 	request := map[string]string{"leader": leader}
-	if candidate != "" {
-		request["member"] = candidate
-	}
 	cm := &corev1.ConfigMap{}
 	key := types.NamespacedName{Name: patroniObjectPrefix(bgCluster) + "-failover", Namespace: bgCluster.Namespace}
 	err := r.Get(ctx, key, cm)

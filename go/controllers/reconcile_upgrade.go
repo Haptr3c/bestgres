@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
-	"os"
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
@@ -32,10 +31,6 @@ const (
 	upgradeJobRetries = 3
 	// upgradeJobsKept is how long the logs of an upgrade stay
 	upgradeJobsKept = 24 * time.Hour
-
-	// majorUpgradesVariable turns on upgrades to a new major version. They are off, because a failure of the
-	// primary during an upgrade can lose writes or keep the cluster down. Only the tests turn them on.
-	majorUpgradesVariable = "UNSAFE_MAJOR_UPGRADES"
 
 	// notRequested is the reason why a new default image with another major version is not used
 	notRequested = "spec.image.tag is not set"
@@ -80,7 +75,8 @@ func majorUpgradeRunning(bgCluster *bestgresv1.BGCluster) bool {
 //
 //	Checking     a Job compares the versions in both images
 //	Preparing    the first instance becomes the primary, because its volume is the one that is converted
-//	Stopping     all pods stop, the primary last
+//	Stopping     all pods stop, one after the other, the primary last. Until here, the image can be set back,
+//	             and the upgrade ends if another instance becomes the primary
 //	Converting   a Job makes a converted copy that shares the table files. Until here, RollingBack is possible
 //	Switching    a Job replaces the old database with the converted one
 //	Starting     the first instance starts with the new image
@@ -140,6 +136,9 @@ func (r *BGClusterReconciler) nextUpgradeStep(ctx context.Context, bgCluster *be
 		return message, err
 	}
 	upgrade := status.Upgrade
+	if beforeConversion(bgCluster) && wanted != upgrade.Image {
+		return endUpgrade(bgCluster, "the image was changed"), nil
+	}
 	if !upgradeRunning(bgCluster) || upgrade.Phase == bestgresv1.UpgradeChecking || upgrade.Phase == bestgresv1.UpgradeChecked {
 		failed := upgrade != nil && upgrade.Phase == bestgresv1.UpgradeFailed
 		switch {
@@ -173,10 +172,22 @@ func (r *BGClusterReconciler) nextUpgradeStep(ctx context.Context, bgCluster *be
 	case bestgresv1.UpgradeQuiescing:
 		return r.quiesce(ctx, bgCluster)
 	case bestgresv1.UpgradeStopping:
-		pods, err := r.podsOf(ctx, bgCluster)
-		if err != nil || len(pods) > 0 {
-			return fmt.Sprintf("waiting for %d instances to stop", len(pods)), err
+		// The order matters: once all have stopped, the primary cannot change anymore
+		waiting, err := r.waitForStop(ctx, bgCluster)
+		if err != nil {
+			return "", err
 		}
+		problem, position, err := r.leaderChanged(ctx, bgCluster)
+		if err != nil {
+			return "", err
+		}
+		if problem != "" {
+			return endUpgrade(bgCluster, problem), nil
+		}
+		if waiting != "" {
+			return waiting, nil
+		}
+		upgrade.LastPosition = position
 		upgrade.Phase = bestgresv1.UpgradeConverting
 		return "converting the database", nil
 	case bestgresv1.UpgradeConverting:
@@ -281,11 +292,6 @@ func (r *BGClusterReconciler) checkImage(ctx context.Context, bgCluster *bestgre
 		upgrade.Phase = bestgresv1.UpgradeFailed
 		return fmt.Sprintf("PostgreSQL cannot go back from version %s to %s. Restore a backup into a new cluster instead", from.Version, to.Version), nil
 	}
-	if os.Getenv(majorUpgradesVariable) != "true" {
-		upgrade.Phase = bestgresv1.UpgradeFailed
-		return fmt.Sprintf("PostgreSQL %s keeps running, because this version of Bestgres does not upgrade databases to a new major version yet. Set spec.image.tag to %s",
-			from.Version, status.Image), nil
-	}
 	if followsSource(bgCluster) {
 		upgrade.Phase = bestgresv1.UpgradeFailed
 		return fmt.Sprintf("PostgreSQL %s keeps running, because a standby needs the version of its source. Upgrade the source and create a new standby. After a promotion, set the image to %s and back to upgrade",
@@ -305,8 +311,74 @@ func (r *BGClusterReconciler) checkImage(ctx context.Context, bgCluster *bestgre
 	return "preparing the upgrade to PostgreSQL " + to.Version, nil
 }
 
+// beforeConversion tells whether an upgrade to another major version has begun, but not changed a volume yet
+func beforeConversion(bgCluster *bestgresv1.BGCluster) bool {
+	if !majorUpgradeRunning(bgCluster) {
+		return false
+	}
+	switch bgCluster.Status.Upgrade.Phase {
+	case bestgresv1.UpgradePreparing, bestgresv1.UpgradePrepared, bestgresv1.UpgradeQuiescing, bestgresv1.UpgradeStopping:
+		return true
+	}
+	return false
+}
+
+// endUpgrade starts all instances again with the old image. It is only for the phases before the
+// conversion. After that, a Job has to roll back first.
+func endUpgrade(bgCluster *bestgresv1.BGCluster, problem string) string {
+	upgrade := bgCluster.Status.Upgrade
+	upgrade.Phase, upgrade.Failure = bestgresv1.UpgradeFailed, problem
+	return fmt.Sprintf("PostgreSQL %s keeps running, because the upgrade to %s was ended: %s. To try again, set the image to %s and back",
+		upgrade.FromVersion, upgrade.ToVersion, problem, bgCluster.Status.Image)
+}
+
+// leaderTerm changes whenever another instance becomes the primary: Patroni counts that in the
+// annotation, and starts again only with a new object
+func leaderTerm(leader *corev1.ConfigMap) string {
+	return string(leader.UID) + "/" + leader.Annotations["transitions"]
+}
+
+// leaderChanged tells whether any instance but the first one has been the primary since the upgrade was
+// prepared. The volume of the first one can lack confirmed writes then, and the volumes of the others are
+// deleted later. Otherwise it returns the last position in the write-ahead log that the primary recorded.
+func (r *BGClusterReconciler) leaderChanged(ctx context.Context, bgCluster *bestgresv1.BGCluster) (problem, position string, err error) {
+	leader, err := r.patroniObject(ctx, bgCluster, "-leader")
+	if err != nil {
+		return "", "", err
+	}
+	// Patroni removes the name when the primary stops
+	name := leader.Annotations["leader"]
+	if leaderTerm(leader) != bgCluster.Status.Upgrade.LeaderTerm || name != "" && name != bgCluster.Name+"-0" {
+		return "the primary changed meanwhile", "", nil
+	}
+	return "", leader.Annotations["optime"], nil
+}
+
+// waitForStop returns what still runs, or nothing if there are no pods and none can come back. It must
+// not trust the cache: a pod that the cache does not have yet could become the primary.
+func (r *BGClusterReconciler) waitForStop(ctx context.Context, bgCluster *bestgresv1.BGCluster) (string, error) {
+	sts := &appsv1.StatefulSet{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(bgCluster), sts); client.IgnoreNotFound(err) != nil {
+		return "", err
+	} else if err != nil || ptr.Deref(sts.Spec.Replicas, 1) != 0 || sts.Status.ObservedGeneration < sts.Generation {
+		return "waiting for the instances to stop", nil
+	}
+	pods := &corev1.PodList{}
+	if err := r.uncached().List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+		return "", err
+	}
+	if len(pods.Items) > 0 {
+		return fmt.Sprintf("waiting for %d instances to stop", len(pods.Items)), nil
+	}
+	return "", nil
+}
+
 // prepareUpgrade makes the first instance the primary
 func (r *BGClusterReconciler) prepareUpgrade(ctx context.Context, bgCluster *bestgresv1.BGCluster) (string, error) {
+	if bgCluster.Spec.Instances == 0 {
+		// Nobody can tell which volume has the latest writes
+		return "waiting for spec.instances to be at least 1", nil
+	}
 	pods, err := r.podsOf(ctx, bgCluster)
 	if err != nil {
 		return "", err
@@ -325,8 +397,16 @@ func (r *BGClusterReconciler) prepareUpgrade(ctx context.Context, bgCluster *bes
 		}
 	}
 	switch {
-	case len(pods) == 0 || primary == first:
-		bgCluster.Status.Upgrade.Phase = nextPhase(bgCluster, bestgresv1.UpgradeQuiescing, bestgresv1.UpgradeStopping)
+	case primary == first:
+		leader, err := r.patroniObject(ctx, bgCluster, "-leader")
+		if err != nil {
+			return "", err
+		}
+		if leader.Annotations["leader"] != first {
+			return "waiting for " + first + " to be the primary", nil
+		}
+		bgCluster.Status.Upgrade.LeaderTerm = leaderTerm(leader)
+		bgCluster.Status.Upgrade.Phase = nextPhase(bgCluster, bestgresv1.UpgradePrepared, bestgresv1.UpgradeStopping)
 		return "ready to stop", nil
 	case primary == "":
 		return "waiting for a primary", nil
@@ -336,7 +416,8 @@ func (r *BGClusterReconciler) prepareUpgrade(ctx context.Context, bgCluster *bes
 	} else if behind != "" {
 		return "waiting for " + behind + " to be in sync", nil
 	}
-	return "switching over to " + first, r.requestSwitchover(ctx, bgCluster, primary, first)
+	// Patroni elects any replica that has all confirmed writes. This repeats until it is the first one.
+	return "switching over until " + first + " is the primary", r.requestSwitchover(ctx, bgCluster, primary)
 }
 
 func patroniConfigKey(bgCluster *bestgresv1.BGCluster) types.NamespacedName {
@@ -559,7 +640,7 @@ func createUpgradeJob(name string, bgCluster *bestgresv1.BGCluster, op string) (
 	}
 	group, sharded := citusGroup(bgCluster)
 	env, err := environment(dbjob.Spec{Op: op, MajorChanged: upgrade.MajorVersion != 0,
-		Sharded: sharded, Coordinator: sharded && group == topology.CoordinatorGroup})
+		Sharded: sharded, Coordinator: sharded && group == topology.CoordinatorGroup, LastPosition: upgrade.LastPosition})
 	if err != nil {
 		return nil, err
 	}
