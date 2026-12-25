@@ -97,6 +97,9 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
     err := r.Get(ctx, types.NamespacedName{Name: role.Name, Namespace: role.Namespace}, foundRole)
     if err != nil {
         if errors.IsNotFound(err) {
+			if err := r.checkExists(ctx, bgCluster); err != nil {
+				return err
+			}
             log.Info("Creating a new Role", "Role.Namespace", role.Namespace, "Role.Name", role.Name)
             err = r.Create(ctx, role)
             if err != nil {

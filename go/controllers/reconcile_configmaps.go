@@ -41,7 +41,11 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	// three owners are gone.
 	owners := []client.Object{}
 	for _, owner := range []client.Object{&appsv1.StatefulSet{}, &rbacv1.Role{}} {
-		if err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), owner); err == nil {
+		err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), owner)
+		if errors.IsNotFound(err) {
+			err = r.uncached().Get(ctx, client.ObjectKeyFromObject(bgCluster), owner) // it may be new
+		}
+		if err == nil {
 			owners = append(owners, owner)
 		} else if !errors.IsNotFound(err) {
 			return err
@@ -110,6 +114,19 @@ func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
 	return names
 }
 
+// checkExists returns an error if the BGCluster was deleted and the cache does not show it yet. A new
+// StatefulSet or Role would let an instance start while the garbage collector deletes the rest.
+func (r *BGClusterReconciler) checkExists(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	current := &bestgresv1.BGCluster{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(bgCluster), current); err != nil {
+		return err
+	}
+	if current.UID != bgCluster.UID {
+		return fmt.Errorf("the BGCluster %s was deleted and created again", bgCluster.Name)
+	}
+	return nil
+}
+
 // cleanUpPredecessor removes what a deleted BGCluster of the same name left behind, before the
 // first pod starts. Patroni keeps running for a moment after its ConfigMaps are deleted and then
 // creates them again without an owner. A new Patroni that finds itself listed as the leader there,
@@ -131,6 +148,9 @@ func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster 
 		if !errors.IsNotFound(err) {
 			return false, err
 		}
+	}
+	if err := r.checkExists(ctx, bgCluster); err != nil {
+		return false, err
 	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
@@ -229,6 +249,13 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 	})
 }
 
+// spiloRoleChange is the script that Spilo runs on every change of the role, with one more setting.
+// After each start of a primary, the script analyzes all tables, and Citus repeats that on the other
+// members. The new pod still knows them, and itself, by their old addresses then, so this hangs for
+// minutes and blocks every move of a shard. The members analyze their own tables anyway. Only this part
+// of the script uses the setting.
+const spiloRoleChange = `env "PGOPTIONS=-c citus.enable_ddl_propagation=off" /scripts/on_role_change.sh zalandos true`
+
 func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster) (string, error) {
 	bootstrap := map[string]interface{}{
 		"initdb": []map[string]string{
@@ -255,6 +282,9 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 
 	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
+	if _, sharded := citusGroup(bgCluster); sharded && bgCluster.Spec.Image.RunAsRoot {
+		section(section(baseConfig, "postgresql"), "callbacks")["on_role_change"] = spiloRoleChange
+	}
 
 	// TODO enable user-supplied configuration options
 	// // Merge user-supplied configuration

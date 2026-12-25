@@ -115,6 +115,7 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
 		{"ConfigMaps", r.reconcileConfigMaps}, // after the Role, which becomes an owner of some of them
+		{"end of a stuck switchover", r.clearStuckSwitchover},
 		{"changes to the pods", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
 			return err
