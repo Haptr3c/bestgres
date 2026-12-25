@@ -19,10 +19,14 @@ spec:
 - **`synchronous` never promotes a replica that may miss a confirmed write.** If the primary went on alone
   and is then lost, the cluster waits for it to come back. If its volume is gone too, so are the writes it
   confirmed alone.
+- **A new replica cannot take over in its first seconds**, until commits wait for it. If the primary fails
+  just then, the cluster waits for it to come back.
 - **`strict` closes that gap**, at the price of blocked writes when no replica is left. It needs at least 2
   instances. Use 3, so that losing or restarting one replica blocks nothing.
 - **Waiting costs a network round trip per commit.** Transactions run in parallel, so throughput suffers
   less than latency. A single transaction can opt out with `SET LOCAL synchronous_commit = local`.
+- **Do not use `asynchronous` for a sharded cluster whose transactions touch several workers.** After a
+  failover, one worker can have its part of a transaction while another lost its own.
 - With one instance, `synchronous` and `asynchronous` are the same.
 
 ## What applications have to do
@@ -42,5 +46,10 @@ PostgreSQL when it cannot. If Patroni itself hangs, the Bestgres controller in t
 stopped answering and ends the container after about 15 seconds, before a replica can take over. Only a
 pod that is frozen as a whole escapes both. When it wakes up, it can confirm writes for a moment in
 `asynchronous` mode, and those are lost.
+
+## When the Kubernetes API is down
+
+The primary cannot renew its lease then, so it stops accepting writes after 10 to 20 seconds, until the
+API is back. Nothing is lost, and replicas keep answering reads.
 
 All of this is tested by breaking real clusters, see [test/failure](../test/failure/README.md).

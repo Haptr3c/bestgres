@@ -53,6 +53,23 @@ go run . -cluster my-async-bgcluster -expect report                     # do not
 
 `-out` keeps every history, so a finding can be examined later.
 
+## Results
+
+On a kind cluster on one machine, 2026-12-25. Every fault ran for about a minute with 16 clients.
+
+| Cluster | Mode | Faults | Confirmed writes lost | Half transactions |
+|---|---|---|---|---|
+| 3 instances | `synchronous` | 13 | 0 | |
+| 3 instances | `strict` | 12 | 0 | |
+| 3 instances | `asynchronous` | 13 | in 3 faults, up to 13,204 | |
+| 2 workers and a coordinator, 2 instances each | `synchronous` | 9 | 0 | 0 |
+| the same | `asynchronous` | 3 | in 2 faults, up to 1,259 | up to 593 |
+
+Without the guard for a hanging Patroni, `freeze-patroni` led to two primaries for 19 seconds in
+`asynchronous` mode, and to 4,118 lost writes.
+
+In a sharded cluster every transaction counts as two writes.
+
 ## What this does not prove
 
 - Tests show violations, they cannot show that there are none. More rounds make the evidence stronger.
