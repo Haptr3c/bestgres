@@ -70,7 +70,7 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     podList := &corev1.PodList{}
     listOpts := []client.ListOption{
         client.InNamespace(req.Namespace),
-        client.MatchingLabels(labelsForBGCluster(bgCluster.Name)),
+        client.MatchingLabels(labelsForBGCluster(bgCluster)),
     }
     if err = r.List(ctx, podList, listOpts...); err != nil {
         log.Error(err, "Failed to list pods", "BGCluster.Namespace", bgCluster.Namespace, "BGCluster.Name", bgCluster.Name)
@@ -81,8 +81,16 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     // TODO test this, might break stuff
     bgCluster = refreshContext(bgCluster, r.Client)
 
-    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) {
+    // Changes to the StatefulSet status trigger this reconciler, so the count stays current
+    sts := &appsv1.StatefulSet{}
+    if err := r.Get(ctx, req.NamespacedName, sts); client.IgnoreNotFound(err) != nil {
+        return ctrl.Result{}, err
+    }
+    readyInstances := sts.Status.ReadyReplicas
+
+    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) || readyInstances != bgCluster.Status.ReadyInstances {
         bgCluster.Status.Nodes = podNames
+        bgCluster.Status.ReadyInstances = readyInstances
         err := r.Status().Update(ctx, bgCluster)
         if err != nil {
             log.Error(err, "Error in bgCluster.Status.Update")

@@ -70,6 +70,9 @@ type BGDbOpsClusterSpec struct {
 type BGShardedDbOpsStatus struct {
 	// Status represents the overall status of the operation
 	Status string `json:"status"`
+	// Message explains the current status
+	// +kubebuilder:validation:Optional
+	Message string `json:"message,omitempty"`
 }
 
 // BGShardedDbOpsList contains a list of BGShardedDbOps

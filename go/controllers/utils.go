@@ -37,15 +37,59 @@ func generateRandomPassword(length int) (string, error) {
     return string(password), nil
 }
 
-func labelsForBGCluster(name string) map[string]string {
+const (
+	// bgClusterNameLabel identifies the pods of one BGCluster. It is separate from
+	// Patroni's scope label ("cluster-name"), which members of a sharded cluster may share.
+	bgClusterNameLabel = "bgcluster.bestgres.io/name"
+
+	// roleLabel is maintained by Patroni on every pod. The leader value is pinned through
+	// KUBERNETES_LEADER_LABEL_VALUE because its default differs between Patroni versions.
+	roleLabel   = "role"
+	primaryRole = "master"
+	replicaRole = "replica"
+)
+
+// labelsForBGCluster returns the labels that select every pod of a BGCluster
+func labelsForBGCluster(bgCluster *bestgresv1.BGCluster) map[string]string {
 	return map[string]string{
-		"application":  "spilo",
-		"cluster-name": name,
+		bgClusterNameLabel: bgCluster.Name,
 	}
 }
 
+// roleSelectorForBGCluster selects the pods of a BGCluster that currently have the given Patroni role
+func roleSelectorForBGCluster(bgCluster *bestgresv1.BGCluster, role string) map[string]string {
+	selector := labelsForBGCluster(bgCluster)
+	selector[roleLabel] = role
+	return selector
+}
+
+// credentialsSecretName returns the Secret holding the database passwords of a BGCluster.
+// All members of a sharded cluster read the same Secret, because Citus nodes log in to each other.
+func credentialsSecretName(bgCluster *bestgresv1.BGCluster) string {
+	if shardedCluster := bgCluster.Labels[bgClusterPartOfLabel]; shardedCluster != "" {
+		return shardedCredentialsSecretName(shardedCluster)
+	}
+	return bgCluster.Name
+}
+
+func shardedCredentialsSecretName(shardedClusterName string) string {
+	return shardedClusterName + "-credentials"
+}
+
+func isPodReady(pod *corev1.Pod) bool {
+	if pod.DeletionTimestamp != nil {
+		return false
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
 func getPodNames(pods []corev1.Pod) []string {
-	var podNames []string
+	podNames := []string{}
 	for _, pod := range pods {
 		podNames = append(podNames, pod.Name)
 	}

@@ -1,89 +1,78 @@
 package controllers
 
 import (
-	bestgresv1 "bestgres/api/v1"
 	"context"
-	"fmt"
+
+	bestgresv1 "bestgres/api/v1"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+var credentialKeys = []string{"superuser-password", "replication-password", "admin-password"}
 
 func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
-    log := ctrl.LoggerFrom(ctx)
-    secret := &corev1.Secret{
-        ObjectMeta: metav1.ObjectMeta{
-            Name:      bgCluster.Name,
-            Namespace: bgCluster.Namespace,
-            Labels:    labelsForBGCluster(bgCluster.Name),
-        },
-        Type: corev1.SecretTypeOpaque,
-        Data: map[string][]byte{},
-    }
+	// Members of a sharded cluster use the Secret owned by the BGShardedCluster
+	if bgCluster.Labels[bgClusterPartOfLabel] != "" {
+		return nil
+	}
+	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgCluster, credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster))
+}
 
-    // Retrieve the existing secret if it exists
-    existingSecret := &corev1.Secret{}
-    err := r.Get(ctx, client.ObjectKey{Name: bgCluster.Name, Namespace: bgCluster.Namespace}, existingSecret)
-    if err == nil {
-        secret.Data = existingSecret.Data
-    }
+func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
+	labels := map[string]string{bgClusterPartOfLabel: bgShardedCluster.Name}
+	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels)
+}
 
-    // Generate passwords if they don't exist
-    if _, exists := secret.Data["superuser-password"]; !exists {
-        password, err := generateRandomPassword(16)
-        if err != nil {
-            return err
-        }
-        secret.Data["superuser-password"] = []byte(password)
-    }
-    if _, exists := secret.Data["replication-password"]; !exists {
-        password, err := generateRandomPassword(16)
-        if err != nil {
-            return err
-        }
-        secret.Data["replication-password"] = []byte(password)
-    }
-    if _, exists := secret.Data["admin-password"]; !exists {
-        password, err := generateRandomPassword(16)
-        if err != nil {
-            return err
-        }
-        secret.Data["admin-password"] = []byte(password)
-    }
+// ensureCredentialsSecret creates the Secret if needed and fills in missing passwords.
+// Existing passwords are never changed.
+func ensureCredentialsSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, name string, labels map[string]string) error {
+	secret := &corev1.Secret{}
+	err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: owner.GetNamespace()}, secret)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	exists := !errors.IsNotFound(err)
 
-    // Create or update the secret
-    if err := r.Update(ctx, secret); err != nil {
-        if client.IgnoreNotFound(err) == nil {
-            log.Info("Creating new secret")
-            if err := r.Create(ctx, secret); err != nil {
-                return err
-            }
-        } else {
-            return err
-        }
-    } else {
-        // log.Info("Updating existing secret")
-    }
+	if !exists {
+		secret = &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: owner.GetNamespace(), Labels: labels},
+			Type:       corev1.SecretTypeOpaque,
+		}
+	}
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
 
-    // Check if the BGCluster is already the owner
-    if isOwnedByBGCluster(secret, bgCluster) {
-        log.Info(fmt.Sprintf("Secret %s is already owned by BGCluster, skipping", secret.Name))
-    }
+	changed := false
+	for _, key := range credentialKeys {
+		if _, found := secret.Data[key]; found {
+			continue
+		}
+		password, err := generateRandomPassword(16)
+		if err != nil {
+			return err
+		}
+		secret.Data[key] = []byte(password)
+		changed = true
+	}
+	if !metav1.IsControlledBy(secret, owner) {
+		if err := ctrl.SetControllerReference(owner, secret, scheme); err != nil {
+			return err
+		}
+		changed = true
+	}
 
-    // Update the owner reference
-    if err := ctrl.SetControllerReference(bgCluster, secret, r.Scheme); err != nil {
-        log.Error(err, fmt.Sprintf("Failed to set controller reference for Secret %s", secret.Name))
-        return err
-    }
-
-    // Update the ConfigMap
-    if err := r.Update(ctx, secret); err != nil {
-        log.Error(err, fmt.Sprintf("Failed to update Secret %s", secret.Name))
-        return err
-    }
-
-    return nil
+	if !exists {
+		ctrl.LoggerFrom(ctx).Info("Creating credentials Secret", "Secret.Name", name)
+		return c.Create(ctx, secret)
+	}
+	if changed {
+		return c.Update(ctx, secret)
+	}
+	return nil
 }

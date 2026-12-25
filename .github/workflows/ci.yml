@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: make build
+      - run: cd go && go vet ./...
+      - run: make test
+      - run: make vulncheck
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SPILO_IMAGE: ghcr.io/zalando/spilo-17:4.0-p3
+      SPILO_CITUS_IMAGE: bestgres/spilo-citus:e2e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Build images
+        run: |
+          docker build -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+          docker pull -q "$SPILO_IMAGE"
+          docker build -t "$SPILO_CITUS_IMAGE" --build-arg SPILO_IMAGE -f test/e2e/Dockerfile.spilo-citus test/e2e
+      - name: Create cluster
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image docker.io/bestgres/operator:e2e "$SPILO_IMAGE" "$SPILO_CITUS_IMAGE"
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - run: test/e2e/run.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,svc,endpointslices,bgclusters,bgshardedclusters,bgdbops,bgshardeddbops -o wide --show-labels || true
+          kubectl get bgclusters,bgshardedclusters,bgdbops,bgshardeddbops -o yaml | grep -v password || true
+          kubectl logs deployment/bestgres-operator --tail=150 || true
+          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=120 || true; kubectl logs "$pod" --previous --tail=60 || true; done

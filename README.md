@@ -19,7 +19,7 @@
   ```
 - use helm to deploy the operator
   ```bash
-  helm upgrade --install bestgres-operator deploy/helm/bestgres-operator/.
+  helm upgrade --install bestgres-operator go/deploy/helm/bestgres-operator/.
   ```
 - deploy a test postgres cluster using one of the example manifests
   ```bash
@@ -60,8 +60,8 @@
 - [x] add db restart bgshardeddbops
 - [ ] add spindown safety
   - [ ] add finalizers
-  - [ ] add clean db shutdown handling
-  - [ ] handle main process better (stop controller when main crashes)
+  - [x] add clean db shutdown handling
+  - [x] handle main process better (stop controller when main crashes)
 - [ ] polish user experience
   - [ ] add cr status
   - [ ] better error messages

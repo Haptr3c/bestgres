@@ -21,7 +21,7 @@ type BGDbOpsReconciler struct {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgdbops/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;update;patch,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGDbOpsReconciler) SetupWithManager(mgr ctrl.Manager) error {

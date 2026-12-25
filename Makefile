@@ -3,7 +3,7 @@
 # Variables
 # Binary
 BINARY_NAME=operator
-GO_FILES=$(shell find go/. -name '*.go')
+GO_FILES=$(shell find go -name '*.go')
 OUTPUT_DIR=go/bin
 
 # Docker
@@ -37,14 +37,14 @@ all: docker-build-linux generate
 # Build the binary
 build: $(GO_FILES)
 	mkdir -p $(OUTPUT_DIR)
-	cd go/cmd && \
-	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -o ../$(OUTPUT_DIR)/$(BINARY_NAME) main.go
+	cd go && \
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -o bin/$(BINARY_NAME) ./cmd
 
 # Build for Linux
 build-linux: $(GO_FILES)
 	mkdir -p $(OUTPUT_DIR)
-	cd go/cmd && \
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../$(OUTPUT_DIR)/$(BINARY_NAME)-linux-amd64 main.go
+	cd go && \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/$(BINARY_NAME)-linux-amd64 ./cmd
 
 # Generate code
 deepcopy:
@@ -77,24 +77,26 @@ rbac: deepcopy
 helm: manifests
 	@echo "Updating Helm chart version..."
 	cd go && \
-	sed -i '' 's/appVersion: .*/appVersion: $(TAG)/' ./deploy/helm/bestgres-operator/Chart.yaml
+	sed -i.bak 's/appVersion: .*/appVersion: $(TAG)/' ./deploy/helm/bestgres-operator/Chart.yaml && \
+	rm ./deploy/helm/bestgres-operator/Chart.yaml.bak
 
 # Generate all manifests (CRD, RBAC, etc.)
 generate: deepcopy manifests rbac helm
 
 # Run tests
 test: $(GO_FILES)
-	cd go &&
-	go test ./... -cover
+	cd go && go test ./... -cover
+
+# Check for known vulnerabilities in code that is actually called
+vulncheck:
+	cd go && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 # Clean up build artifacts
 clean:
-	cd go &&
-	rm -rf go/$(OUTPUT_DIR)
+	rm -rf $(OUTPUT_DIR)
 
 download:
-	cd go &&
-	go mod download
+	cd go && go mod download
 
 # Build the Docker image
 docker-build-linux: build
@@ -120,4 +122,4 @@ help:
 	@echo "  docker-build       Build the Docker image"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test clean docker-build help
+.PHONY: all build build-linux test vulncheck clean docker-build help

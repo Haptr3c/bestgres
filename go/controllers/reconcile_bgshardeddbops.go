@@ -30,10 +30,7 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Check if the BGShardedDbOps is already completed
-	// If it is, we don't need to do anything further
-	if bgShardedDbOps.Status.Status == "Completed" {
-		logger.Info("BGShardedDbOps already completed", "BGShardedDbOps", bgShardedDbOps.Name)
+	if isDbOpsFinished(bgShardedDbOps.Status.Status) {
 		return ctrl.Result{}, nil
 	}
 
@@ -46,33 +43,47 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// Create BGDbOps for the coordinator cluster
-	if err := r.createBGDbOps(ctx, bgShardedDbOps, bgShardedCluster.Status.CoordinatorCluster); err != nil {
-		return ctrl.Result{}, err
+	if bgShardedCluster.Status.CoordinatorCluster == "" {
+		logger.Info("BGShardedCluster is not set up yet", "BGShardedCluster", bgShardedCluster.Name)
+		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
 	}
 
-	// Create BGDbOps for all worker clusters
-	for _, workerCluster := range bgShardedCluster.Status.WorkerClusters {
-		if err := r.createBGDbOps(ctx, bgShardedDbOps, workerCluster); err != nil {
+	// Create a BGDbOps for every member cluster and combine their results
+	members := append([]string{bgShardedCluster.Status.CoordinatorCluster}, bgShardedCluster.Status.WorkerClusters...)
+	completed := 0
+	failure := ""
+	for _, member := range members {
+		child, err := r.ensureBGDbOps(ctx, bgShardedDbOps, member)
+		if err != nil {
 			return ctrl.Result{}, err
+		}
+		switch child.Status.Status {
+		case dbOpsCompleted:
+			completed++
+		case dbOpsFailed:
+			failure = fmt.Sprintf("%s: %s", member, child.Status.Message)
 		}
 	}
 
-	// Update the status of the BGShardedDbOps to "In Progress"
-	// This indicates that we've successfully created BGDbOps for all clusters
-	bgShardedDbOps.Status.Status = "In Progress"
-	if err := r.Status().Update(ctx, bgShardedDbOps); err != nil {
-		logger.Error(err, "Unable to update BGShardedDbOps status", "BGShardedDbOps", bgShardedDbOps.Name)
-		return ctrl.Result{}, err
+	status := dbOpsInProgress
+	message := fmt.Sprintf("%d of %d clusters completed", completed, len(members))
+	if failure != "" {
+		status, message = dbOpsFailed, failure
+	} else if completed == len(members) {
+		status = dbOpsCompleted
 	}
-
-	logger.Info("BGShardedDbOps reconciliation completed successfully", "BGShardedDbOps", bgShardedDbOps.Name)
-	return ctrl.Result{}, nil
+	if bgShardedDbOps.Status.Status == status && bgShardedDbOps.Status.Message == message {
+		return ctrl.Result{}, nil
+	}
+	bgShardedDbOps.Status.Status = status
+	bgShardedDbOps.Status.Message = message
+	logger.Info("BGShardedDbOps status changed", "Status", status, "Message", message)
+	return ctrl.Result{}, r.Status().Update(ctx, bgShardedDbOps)
 }
 
-// createBGDbOps creates a BGDbOps resource for a specific BGCluster within the sharded setup
+// ensureBGDbOps gets or creates the BGDbOps resource for a specific BGCluster within the sharded setup
 // It copies the relevant fields from the BGShardedDbOps to create a new BGDbOps
-func (r *BGShardedDbOpsReconciler) createBGDbOps(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, bgClusterName string) error {
+func (r *BGShardedDbOpsReconciler) ensureBGDbOps(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, bgClusterName string) (*bestgresv1.BGDbOps, error) {
 	logger := log.FromContext(ctx)
 
 	// Create a new BGDbOps resource
@@ -93,20 +104,23 @@ func (r *BGShardedDbOpsReconciler) createBGDbOps(ctx context.Context, bgShardedD
 		},
 	}
 
-	// Try to create the BGDbOps resource
-	err := r.Create(ctx, bgDbOps)
-	if err != nil {
-		// If the error is because the resource already exists, we can ignore it
-		// This could happen if the reconciliation is triggered multiple times
-		if client.IgnoreAlreadyExists(err) == nil {
-			logger.Info("BGDbOps already exists", "BGDbOps", bgDbOps.Name)
-			return nil
-		}
-		// For any other error, log it and return
-		logger.Error(err, "Unable to create BGDbOps", "BGDbOps", bgDbOps.Name)
-		return err
+	if err := ctrl.SetControllerReference(bgShardedDbOps, bgDbOps, r.Scheme); err != nil {
+		return nil, err
 	}
 
-	logger.Info("Successfully created BGDbOps", "BGDbOps", bgDbOps.Name)
-	return nil
+	existing := &bestgresv1.BGDbOps{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(bgDbOps), existing)
+	if err == nil {
+		return existing, nil
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+
+	// The cache may not show a child that was just created, so an existing one is fine
+	if err := r.Create(ctx, bgDbOps); client.IgnoreAlreadyExists(err) != nil {
+		return nil, err
+	}
+	logger.Info("Created BGDbOps", "BGDbOps", bgDbOps.Name)
+	return bgDbOps, nil
 }

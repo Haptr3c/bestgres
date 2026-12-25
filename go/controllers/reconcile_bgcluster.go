@@ -18,6 +18,7 @@ import (
 const (
 	workerListAnnotation = "bgshardedcluster.bestgres.io/workers"
 	initializedAnnotation = "bgcluster.bestgres.io/initialized"
+	bgClusterPartOfLabel  = "bgcluster.bestgres.io/part-of"
 )
 
 func (r *BGShardedClusterReconciler) reconcileCoordinatorBGCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
