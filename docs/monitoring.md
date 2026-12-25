@@ -33,3 +33,30 @@ kubectl wait --for=condition=Ready bgcluster/db --timeout=10m
 ```
 
 A `BGShardedCluster` has `Ready` and `Available` too, and its message names the member it is waiting for. `kubectl describe` shows when the status or the primary changed.
+
+## Metrics and alerts
+
+Every database pod serves Prometheus metrics on port 9187. They come from the controller that already runs there, so there is no exporter image to scan or mirror. Patroni's own metrics are on port 8008, and the operator's on port 8080, all under `/metrics`.
+
+With the Prometheus operator, the chart sets up scraping and the alerts:
+
+```bash
+helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres \
+  --version $version --reuse-values \
+  --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
+```
+
+If your Prometheus selects these resources by label, set `metrics.labels`, for example to `{release: kube-prometheus-stack}`.
+
+Without the Prometheus operator, scrape the ports above and use [alerts.yaml](../go/deploy/helm/bestgres-operator/files/alerts.yaml) as a rule file. The alerts expect the labels `namespace` and `pod`.
+
+| Metrics | What they show |
+|---|---|
+| `bestgres_cluster_*` | Phase, instances, and whether archiving, backups and following a source work, for every `BGCluster` |
+| `bestgres_sharded_cluster_*` | Whether all members are ready, shards per worker, failed rebalances, and how far a standby is |
+| `bestgres_pg_*` | Connections, replication lag and slots, WAL, database sizes, rows, locks and transaction age, for every instance |
+| `bestgres_volume_*` | Size and free space of the data volume |
+
+The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
+
+The metrics contain the names of databases, but no data or queries. They have no password, so use a NetworkPolicy if other workloads must not read them.

@@ -8,6 +8,7 @@ OUTPUT_DIR=go/bin
 
 # Docker
 DOCKER_IMAGE=bestgres/operator
+PROMETHEUS_IMAGE=prom/prometheus:v3.17.0
 # Generate a tag based on the current git sha
 GIT_SHA := $(shell git rev-parse --short HEAD)
 TAG := dev-$(GIT_SHA)
@@ -80,6 +81,13 @@ generate: deepcopy manifests rbac
 test: $(GO_FILES)
 	cd go && go test ./... -cover
 
+# Test the Prometheus alerting rules
+test-alerts:
+	docker run --rm -v "$(CURDIR)":/bestgres:ro --entrypoint promtool $(PROMETHEUS_IMAGE) \
+		check rules --lint=all /bestgres/go/deploy/helm/bestgres-operator/files/alerts.yaml
+	docker run --rm -v "$(CURDIR)":/bestgres:ro --entrypoint promtool $(PROMETHEUS_IMAGE) \
+		test rules /bestgres/test/alerts/alerts_test.yaml
+
 # Check for known vulnerabilities in code that is actually called
 vulncheck:
 	cd go && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
@@ -123,6 +131,7 @@ help:
 	@echo "  build              Build the binary for the current OS/arch"
 	@echo "  build-linux        Build the binary for Linux/amd64"
 	@echo "  test               Run tests"
+	@echo "  test-alerts        Test the Prometheus alerting rules"
 	@echo "  clean              Clean up build artifacts"
 	@echo "  download           Download dependencies"
 	@echo "  docker-build       Build the Docker image"
@@ -131,4 +140,4 @@ help:
 	@echo "  deploy             Install the operator from this checkout"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test vulncheck clean docker-build postgres-image extension-images deploy help
+.PHONY: all build build-linux test test-alerts vulncheck clean docker-build postgres-image extension-images deploy help

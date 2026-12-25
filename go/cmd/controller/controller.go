@@ -58,6 +58,7 @@ func RunController() {
 	if bgCluster.Spec.Standby != nil && isPartOfShardedCluster(bgCluster) {
 		go runStandbyGateLoop(c, bgCluster)
 	}
+	go serveMetrics(newPgCollector(bgCluster.Name))
 	go runFence()
 
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is

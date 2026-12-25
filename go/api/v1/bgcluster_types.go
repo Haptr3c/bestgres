@@ -134,6 +134,11 @@ const (
 	ClusterError ClusterPhase = "Error"
 )
 
+// ClusterPhases are all phases. The metrics report each of them, so new ones belong here too.
+var ClusterPhases = []ClusterPhase{
+	ClusterCreating, ClusterReady, ClusterUpdating, ClusterUpgrading, ClusterDegraded, ClusterUnavailable, ClusterStopped, ClusterError,
+}
+
 // Condition types of BGCluster and BGShardedCluster
 const (
 	// ConditionReady is true when everything in the specification is up and running

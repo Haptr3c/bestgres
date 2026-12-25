@@ -1,0 +1,136 @@
+# promtool test rules test/alerts/alerts_test.yaml
+rule_files: [../../go/deploy/helm/bestgres-operator/files/alerts.yaml]
+evaluation_interval: 1m
+
+tests:
+- name: a healthy cluster is quiet
+  interval: 1m
+  input_series: &healthy
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Ready"}', values: '1x3000'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Unavailable"}', values: '0x3000'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Degraded"}', values: '0x3000'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Error"}', values: '0x3000'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="db"}', values: '2x3000'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="db"}', values: '2x3000'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="db"}', values: '1x3000'}
+  - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="db"}', values: '1x3000'}
+  - {series: 'bestgres_cluster_last_backup_failed{namespace="n", bgcluster="db"}', values: '0x3000'}
+  - {series: 'bestgres_cluster_last_backup_time_seconds{namespace="n", bgcluster="db"}', values: '0x3000'}
+  - {series: 'bestgres_pg_up{namespace="n", bgcluster="db", pod="db-0"}', values: '1x3000'}
+  - {series: 'bestgres_volume_size_bytes{namespace="n", bgcluster="db", pod="db-0"}', values: '100x3000'}
+  - {series: 'bestgres_volume_available_bytes{namespace="n", bgcluster="db", pod="db-0"}', values: '60x3000'}
+  - {series: 'bestgres_pg_max_connections{namespace="n", bgcluster="db", pod="db-0"}', values: '100x3000'}
+  - {series: 'bestgres_pg_connections{namespace="n", bgcluster="db", pod="db-0", database="a", state="idle"}', values: '40x3000'}
+  - {series: 'bestgres_pg_connections{namespace="n", bgcluster="db", pod="db-0", database="b", state="active"}', values: '40x3000'}
+  - {series: 'bestgres_pg_database_transaction_age{namespace="n", bgcluster="db", pod="db-0", database="a"}', values: '200000000x3000'}
+  promql_expr_test:
+  - {expr: 'count(ALERTS) or vector(0)', eval_time: 40h, exp_samples: [{value: 0}]}
+
+- name: no primary
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="db", phase="Unavailable"}', values: '1x10'}
+  alert_rule_test:
+  - alertname: BestgresClusterUnavailable
+    eval_time: 5m
+    exp_alerts:
+    - exp_labels: {severity: critical, namespace: n, bgcluster: db, phase: Unavailable}
+      exp_annotations:
+        summary: db has no primary
+        description: Nothing can be written. The reason is in the MESSAGE column of "kubectl get bgcluster db".
+
+- name: a change that breaks a pod, and one that restarts pods in turn
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="stuck", phase="Updating"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="stuck"}', values: '3x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="stuck"}', values: '2x60'}
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="busy", phase="Updating"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="busy"}', values: '3x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="busy"}', values: '2x9 3 2x9 3 2x9 3 2x9 3 2x9'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresClusterDegraded", alertstate="firing"})', eval_time: 45m, exp_samples: [{labels: '{bgcluster="stuck"}', value: 1}]}
+
+- name: standbys that follow, are stuck, are down, and whose source makes no restore points
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="fine", phase="Unavailable"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby{namespace="n", bgcluster="fine"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby_problem{namespace="n", bgcluster="fine"}', values: '0x240'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="fine"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby_problem{namespace="n", bgcluster="stuck"}', values: '1x240'}
+  - {series: 'bestgres_cluster_standby{namespace="n", bgcluster="down"}', values: '1x240'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="down"}', values: '0x240'}
+  - {series: 'bestgres_sharded_cluster_standby_restore_point_time_seconds{namespace="n", bgshardedcluster="recent"}', values: '0+60x240'}
+  - {series: 'bestgres_sharded_cluster_standby_restore_point_time_seconds{namespace="n", bgshardedcluster="old"}', values: '0x240'}
+  promql_expr_test:
+  - expr: 'count by (alertname, bgcluster, bgshardedcluster) (ALERTS{alertstate="firing"})'
+    eval_time: 3h
+    exp_samples:
+    - {labels: '{alertname="BestgresStandbyNotFollowing", bgcluster="stuck"}', value: 1}
+    - {labels: '{alertname="BestgresStandbyNotFollowing", bgcluster="down"}', value: 1}
+    - {labels: '{alertname="BestgresShardedStandbyBehind", bgshardedcluster="old"}', value: 1}
+
+- name: the operator is gone
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_pg_up{namespace="n", bgcluster="db", pod="db-0"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="db"}', values: '2x5 stale'}
+  promql_expr_test:
+  - {expr: 'ALERTS{alertstate="firing"}', eval_time: 40m, exp_samples: [{labels: 'ALERTS{alertname="BestgresOperatorMissing", alertstate="firing", namespace="n", severity="warning"}', value: 1}]}
+
+- name: backups that never happened, and backups that stopped
+  interval: 5m
+  input_series:
+  - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="never"}', values: '1x3000'}
+  - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="old"}', values: '1x3000'}
+  - {series: 'bestgres_cluster_last_backup_time_seconds{namespace="n", bgcluster="old"}', values: '0x3000'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupTooOld", alertstate="firing"})', eval_time: 2d, exp_samples: [{labels: '{bgcluster="never"}', value: 1}]}
+  - {expr: 'count(ALERTS{alertname="BestgresBackupTooOld", alertstate="firing"})', eval_time: 9d, exp_samples: [{value: 2}]}
+
+- name: archiving fails, but only matters while the database runs
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="db"}', values: '0x60'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="db"}', values: '1x60'}
+  - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="stopped"}', values: '0x60'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="stopped"}', values: '0x60'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresArchivingFailing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
+
+- name: a volume that will be full in a day, and one that almost is
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_volume_size_bytes{namespace="n", pod="soon-0"}', values: '10000x600'}
+  - {series: 'bestgres_volume_available_bytes{namespace="n", pod="soon-0"}', values: '4000-2x600'}
+  - {series: 'bestgres_volume_size_bytes{namespace="n", pod="full-0"}', values: '100x600'}
+  - {series: 'bestgres_volume_available_bytes{namespace="n", pod="full-0"}', values: '3x600'}
+  promql_expr_test:
+  - expr: 'count by (alertname, pod) (ALERTS{alertstate="firing"})'
+    eval_time: 8h
+    exp_samples:
+    - {labels: '{alertname="BestgresVolumeFillingUp", pod="soon-0"}', value: 1}
+    - {labels: '{alertname="BestgresVolumeFillingUp", pod="full-0"}', value: 1}
+    - {labels: '{alertname="BestgresVolumeAlmostFull", pod="full-0"}', value: 1}
+
+- name: instances in trouble
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_pg_max_connections{namespace="n", bgcluster="db", pod="db-0"}', values: '100x60'}
+  - {series: 'bestgres_pg_connections{namespace="n", bgcluster="db", pod="db-0", database="a", state="idle"}', values: '45x60'}
+  - {series: 'bestgres_pg_connections{namespace="n", bgcluster="db", pod="db-0", database="b", state="active"}', values: '45x60'}
+  - {series: 'bestgres_pg_slot_retained_bytes{namespace="n", bgcluster="db", pod="db-0", slot="unused"}', values: '20000000000x60'}
+  - {series: 'bestgres_pg_slot_active{namespace="n", bgcluster="db", pod="db-0", slot="unused"}', values: '0x60'}
+  - {series: 'bestgres_pg_slot_retained_bytes{namespace="n", bgcluster="db", pod="db-0", slot="used"}', values: '20000000000x60'}
+  - {series: 'bestgres_pg_slot_active{namespace="n", bgcluster="db", pod="db-0", slot="used"}', values: '1x60'}
+  - {series: 'bestgres_pg_database_transaction_age{namespace="n", bgcluster="db", pod="db-0", database="a"}', values: '1200000000x60'}
+  - {series: 'bestgres_pg_replay_lag_seconds{namespace="n", bgcluster="db", pod="db-1"}', values: '600x60'}
+  promql_expr_test:
+  - expr: 'count by (alertname, pod, slot) (ALERTS{alertstate="firing"})'
+    eval_time: 40m
+    exp_samples:
+    - {labels: '{alertname="BestgresTooManyConnections", pod="db-0"}', value: 1}
+    - {labels: '{alertname="BestgresUnusedReplicationSlot", pod="db-0", slot="unused"}', value: 1}
+    - {labels: '{alertname="BestgresTransactionWraparound"}', value: 1}
+    - {labels: '{alertname="BestgresReplicaLagging", pod="db-1"}', value: 1}

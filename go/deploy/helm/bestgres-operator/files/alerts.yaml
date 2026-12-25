@@ -1,0 +1,160 @@
+# Prometheus alerting rules for Bestgres. The chart installs them as a PrometheusRule. Without the
+# Prometheus operator, use this file as a rule file.
+groups:
+- name: bestgres-clusters
+  rules:
+  - alert: BestgresClusterUnavailable
+    # Members of a sharded standby have no primary until the promotion
+    expr: bestgres_cluster_phase{phase="Unavailable"} == 1 unless on (namespace, bgcluster) bestgres_cluster_standby == 1
+    for: 1m
+    labels: {severity: critical}
+    annotations:
+      summary: '{{ $labels.bgcluster }} has no primary'
+      description: Nothing can be written. The reason is in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
+  - alert: BestgresClusterDegraded
+    # A change that breaks new pods leaves the cluster in Updating. A working rollout has all
+    # instances ready between two restarts, which resets the 15 minutes.
+    expr: |
+      bestgres_cluster_ready_instances < bestgres_cluster_instances
+        and on (namespace, bgcluster) bestgres_cluster_phase{phase=~"Degraded|Updating"} == 1
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.bgcluster }} is missing instances'
+      description: The database works, but may not survive another failure. The reason is in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
+  - alert: BestgresClusterError
+    expr: bestgres_cluster_phase{phase="Error"} == 1
+    for: 10m
+    labels: {severity: warning}
+    annotations:
+      summary: The operator cannot apply the specification of {{ $labels.bgcluster }}
+      description: The reason is in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
+  - alert: BestgresOperatorMissing
+    # Without the operator there are no metrics about clusters, so the alerts above are silent
+    expr: count by (namespace) (bestgres_pg_up) unless count by (namespace) (bestgres_cluster_instances)
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: The Bestgres operator in {{ $labels.namespace }} does not run
+      description: Databases keep working and still fail over, but changes, backup schedules and most alerts do not.
+  - alert: BestgresRebalanceFailed
+    expr: bestgres_sharded_cluster_rebalance_failed == 1
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: Moving shards in {{ $labels.bgshardedcluster }} failed
+      description: The reason is in status.rebalance.message of the BGShardedCluster.
+
+- name: bestgres-standbys
+  rules:
+  - alert: BestgresStandbyNotFollowing
+    expr: |
+      bestgres_cluster_standby_problem == 1
+      or
+      bestgres_cluster_ready_instances == 0 and on (namespace, bgcluster) bestgres_cluster_standby == 1
+    for: 15m
+    labels: {severity: critical}
+    annotations:
+      summary: The standby {{ $labels.bgcluster }} does not follow its source
+      description: Changes since then are lost if the source is lost. The reason is in status.standby.message or status.message of the BGCluster.
+  - alert: BestgresShardedStandbyBehind
+    # Raise this if the source makes restore points less often than every hour
+    expr: time() - bestgres_sharded_cluster_standby_restore_point_time_seconds > 2 * 3600
+    for: 5m
+    labels: {severity: critical}
+    annotations:
+      summary: The standby {{ $labels.bgshardedcluster }} is {{ $value | humanizeDuration }} behind its source
+      description: Changes since then are lost if the source is lost. The reason is in status.standby.message of the BGShardedCluster, or the source cannot make restore points.
+
+- name: bestgres-backups
+  rules:
+  - alert: BestgresArchivingFailing
+    expr: bestgres_cluster_wal_archiving == 0 and on (namespace, bgcluster) bestgres_cluster_available == 1
+    for: 15m
+    labels: {severity: critical}
+    annotations:
+      summary: WAL of {{ $labels.bgcluster }} does not reach the backup repository
+      description: New data cannot be restored, and the data volume fills up. The reason is in status.backup.message of the BGCluster.
+  - alert: BestgresBackupFailed
+    expr: bestgres_cluster_last_backup_failed == 1
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: The latest backup of {{ $labels.bgcluster }} failed
+      description: The reason is in status.error of the BGBackup.
+  - alert: BestgresBackupTooOld
+    # Matches a weekly schedule. Also fires a day after creation if there was never a backup.
+    expr: |
+      time() - bestgres_cluster_last_backup_time_seconds > 8 * 86400
+      or
+      (bestgres_cluster_wal_archiving offset 1d unless on (namespace, bgcluster) bestgres_cluster_last_backup_time_seconds)
+        and on (namespace, bgcluster) bestgres_cluster_wal_archiving
+    for: 1h
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.bgcluster }} has no recent backup'
+      description: No backup completed in the last 8 days.
+
+- name: bestgres-instances
+  rules:
+  - alert: BestgresInstanceDown
+    # Hours can be normal while an instance is restored or copied, so the primary has its own alert
+    expr: bestgres_pg_up == 0
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: The database in {{ $labels.pod }} does not answer
+      description: See "kubectl logs {{ $labels.pod }}".
+  - alert: BestgresVolumeFillingUp
+    expr: |
+      bestgres_volume_available_bytes / bestgres_volume_size_bytes < 0.15
+      or
+      (bestgres_volume_available_bytes / bestgres_volume_size_bytes < 0.4
+        and predict_linear(bestgres_volume_available_bytes[6h], 3 * 86400) < 0)
+    for: 30m
+    labels: {severity: warning}
+    annotations:
+      summary: The volume of {{ $labels.pod }} is filling up
+      description: '{{ $value | humanizePercentage }} is free. Postgres stops when nothing is left.'
+  - alert: BestgresVolumeAlmostFull
+    expr: bestgres_volume_available_bytes / bestgres_volume_size_bytes < 0.05
+    for: 1m
+    labels: {severity: critical}
+    annotations:
+      summary: The volume of {{ $labels.pod }} is almost full
+      description: '{{ $value | humanizePercentage }} is free. Postgres stops when nothing is left.'
+  - alert: BestgresTooManyConnections
+    expr: sum without (database, state) (bestgres_pg_connections) / bestgres_pg_max_connections > 0.85
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.pod }} is running out of connections'
+      description: '{{ $value | humanizePercentage }} of max_connections are in use.'
+  - alert: BestgresReplicaLagging
+    expr: bestgres_pg_replay_lag_seconds > 300
+    for: 10m
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.pod }} is behind the primary'
+      description: Its data is {{ $value | humanizeDuration }} old, and a failover to it takes longer.
+  - alert: BestgresUnusedReplicationSlot
+    expr: bestgres_pg_slot_retained_bytes > 10 * 2^30 and on (namespace, pod, slot) bestgres_pg_slot_active == 0
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: The unused replication slot {{ $labels.slot }} keeps WAL on {{ $labels.pod }}
+      description: It holds {{ $value | humanize1024 }}B, which grows until the volume is full. Drop the slot if nothing will use it again.
+  - alert: BestgresLongTransaction
+    expr: bestgres_pg_oldest_transaction_seconds > 4 * 3600
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: A transaction on {{ $labels.pod }} is open for {{ $value | humanizeDuration }}
+      description: Vacuum cannot remove rows that were deleted since then. Find it in pg_stat_activity by xact_start.
+  - alert: BestgresTransactionWraparound
+    expr: max without (pod, instance, endpoint) (bestgres_pg_database_transaction_age) > 1e9
+    for: 10m
+    labels: {severity: critical}
+    annotations:
+      summary: Vacuum does not keep up in database {{ $labels.database }} of {{ $labels.bgcluster }}
+      description: The oldest transaction ID is {{ $value | humanize }} transactions old. Writes stop at 2.1 billion. Look for long transactions and unused replication slots, then run VACUUM FREEZE.
