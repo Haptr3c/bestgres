@@ -55,7 +55,10 @@ RUN cd /src/postgres \
 FROM postgres AS citus
 ARG CITUS_VERSION
 ADD --checksum=94c54d66c241023b4233bf4572cac6f2ed88c229 https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
+# A git checkout sets file times in no particular order. If configure ends up
+# older than configure.ac, make tries to regenerate it with autoconf.
 RUN cd /src/citus \
+ && touch configure \
  && ./configure --without-libcurl \
  && make -s -j"$(nproc)" extension \
  && make -s install-extension DESTDIR=/out
