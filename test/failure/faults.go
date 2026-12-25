@@ -14,9 +14,11 @@ type fault struct {
 	shared bool
 	// replica faults hit the first replica instead of the primary
 	replica bool
-	hold    time.Duration
-	inject  func(p pod) error
-	heal    func(p pod) error
+	// moves faults first move shards to the member, so they need a sharded cluster
+	moves  bool
+	hold   time.Duration
+	inject func(p pod) error
+	heal   func(p pod) error
 }
 
 var faults = []fault{
@@ -49,6 +51,9 @@ var faults = []fault{
 	}, heal: mend},
 	{name: "kill-replica", replica: true, inject: killContainer},
 	{name: "freeze-replica", replica: true, hold: 40 * time.Second, inject: signalAll("STOP", ""), heal: signalAll("CONT", "")},
+	// The rows of a moved shard reach the replicas of its new worker only just before the move ends
+	{name: "move-shards-then-kill", moves: true, inject: moveShardsThen(killContainer)},
+	{name: "move-shards-then-cut-off", moves: true, hold: 60 * time.Second, inject: moveShardsThen(cut("peers", "api")), heal: mend},
 	{name: "api-server-down", shared: true, hold: 60 * time.Second,
 		inject: func(pod) error { return run("docker", "pause", controlPlane()) },
 		heal:   func(pod) error { return run("docker", "unpause", controlPlane()) }},
@@ -81,6 +86,32 @@ func inPod(p pod, script string) error {
 		set +e # processes come and go while this looks at them
 		%s
 		true`, p.uid, p.container, script))
+}
+
+// moveShardsThen moves two shards to the worker, while clients write to them, and breaks its primary
+// right after that
+func moveShardsThen(next func(pod) error) func(pod) error {
+	return func(p pod) error {
+		coordinator, err := output("kubectl", "get", "pods", "-o", "jsonpath={.items[0].metadata.name}",
+			"-l", "bgcluster.bestgres.io/name="+*sharded+"-coordinator,role=master")
+		if err != nil {
+			return err
+		}
+		for range 2 {
+			moved, err := output("kubectl", "exec", coordinator, "-c", *sharded+"-coordinator", "--", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-Atc",
+				`SELECT s.shardid, citus_move_shard_placement(s.shardid, s.nodename, s.nodeport, n.nodename, n.nodeport, 'force_logical')
+				FROM (SELECT s.* FROM citus_shards s JOIN pg_dist_node o USING (nodename, nodeport)
+					WHERE table_name = 'failure_lists'::regclass AND o.groupid <> `+p.group+` LIMIT 1) s, pg_dist_node n
+				WHERE n.groupid = `+p.group+` AND n.noderole = 'primary'`)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(moved) == "" {
+				return fmt.Errorf("there was no shard to move")
+			}
+		}
+		return next(p)
+	}
 }
 
 func killContainer(p pod) error { return inPod(p, `kill -9 $init || exit 1`) }

@@ -217,7 +217,7 @@ func test() error {
 	var chosen []fault
 	if *only == "" {
 		for _, f := range faults {
-			if !f.shared {
+			if !f.shared && (!f.moves || (*sharded != "" && strings.HasPrefix(*cluster, *sharded+"-worker-"))) {
 				chosen = append(chosen, f)
 			}
 		}
@@ -228,6 +228,11 @@ func test() error {
 				return err
 			}
 			chosen = append(chosen, f)
+		}
+	}
+	for _, f := range chosen {
+		if f.moves && (*sharded == "" || !strings.HasPrefix(*cluster, *sharded+"-worker-")) {
+			return fmt.Errorf("%s needs -sharded, and one of its workers as -cluster", f.name)
 		}
 	}
 	if err := eventually(*recovery, "a healthy cluster", healthy); err != nil {
