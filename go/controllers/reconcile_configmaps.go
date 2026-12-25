@@ -96,14 +96,22 @@ func patroniConfigMapNames(bgCluster *bestgresv1.BGCluster) []string {
 // first pod starts. Patroni keeps running for a moment after its ConfigMaps are deleted and then
 // creates them again without an owner. A new Patroni that finds itself listed as the leader there,
 // but has no data, waits forever. It returns false while pods of the old BGCluster are stopping.
+//
+// Without the ConfigMaps of a cluster that runs, its next instance would start a second, empty
+// database. So this asks the API server, because the cache may not show a new StatefulSet yet.
 func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster *bestgresv1.BGCluster) (bool, error) {
 	err := r.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
 	if !errors.IsNotFound(err) {
 		return err == nil, err
 	}
 
+	reader := r.uncached()
+	err = reader.Get(ctx, client.ObjectKeyFromObject(bgCluster), &appsv1.StatefulSet{})
+	if !errors.IsNotFound(err) {
+		return err == nil, err
+	}
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return false, err
 	}
 	for i := range pods.Items {

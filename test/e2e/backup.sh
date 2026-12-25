@@ -55,6 +55,13 @@ sql src "SELECT pg_switch_wal()" >/dev/null
 last_failed="$(sql src "SELECT coalesce(last_failed_time > last_archived_time, false) FROM pg_stat_archiver")"
 [[ "$last_failed" == f ]] || fail "archiving fails on the new primary"
 
+# Enough files to interrupt a restore while it replays them
+for _ in $(seq 60); do echo "SELECT pg_switch_wal(); INSERT INTO t (name) VALUES ('filler'); DELETE FROM t WHERE name = 'filler';"; done |
+  kubectl exec -i "$(primary src)" -- psql -U postgres -q >/dev/null
+sql src "INSERT INTO t (name) VALUES ('six')"
+last_wal="$(sql src "SELECT pg_walfile_name(pg_switch_wal())")"
+wait_for 120 t sql src "SELECT last_archived_wal >= '$last_wal' FROM pg_stat_archiver"
+
 step "Restore to a moment, a restore point and the latest state, after losing the source cluster"
 incr="$(field bgbackup src-incr '{.status.label}')"
 sleep 5
@@ -62,10 +69,16 @@ kubectl delete bgcluster src
 kubectl delete pvc -l bgcluster.bestgres.io/name=src --wait=false 2>/dev/null || true
 cluster to-time 2 "restore: {repository: $(repository "$src_path"), targetTime: '$moment'}, backup: {repository: $(repository /to-time)}"
 cluster to-name 1 "restore: {repository: $(repository "$src_path"), targetName: before-three, backupLabel: $incr}"
-cluster to-latest 1 "restore: {repository: $(repository "$src_path")}"
+cluster to-latest 1 "restore: {repository: $(repository "$src_path"), backupLabel: $incr}"
+replaying() { kubectl exec to-latest-0 -- sh -c 'test -f /home/postgres/pgdata/pgroot/data/postmaster.pid && echo yes'; }
+wait_for 120 yes replaying
+[[ -z "$(field cm to-latest-config '{.metadata.annotations.initialize}')" ]] || fail "too late to interrupt the restore"
+kubectl exec to-latest-0 -- sh -c 'kill -9 -1' || true
+restarted() { field pod to-latest-0 '{.status.containerStatuses[0].restartCount}'; }
+wait_for 60 1 restarted
 wait_for 240 one rows to-time
 wait_for 240 one,two rows to-name
-wait_for 240 one,two,three,four,five rows to-latest
+wait_for 240 one,two,three,four,five,six rows to-latest
 sql to-time "INSERT INTO t (name) VALUES ('new')"
 
 step "A new cluster with the name of a deleted one starts its own backups"

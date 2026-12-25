@@ -5,6 +5,9 @@ set -euo pipefail
 
 source "$(dirname "$0")/backup-lib.sh"
 
+# Database that Citus runs in. The default one is special, because Patroni sets passwords there.
+DATABASE="${DATABASE:-app}"
+
 # sharded <name> <shards> <worker instances> <extra spec, as a YAML flow map body>
 sharded() {
   local member="volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}, image: {tag: \"$POSTGRES_IMAGE\"}, backup: {repository: $(repository)}"
@@ -12,10 +15,10 @@ sharded() {
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
 metadata: {name: $1}
-spec: {shards: $2, database: app, coordinator: {instances: 1, $member}, workers: {instances: $3, $member}, $4}
+spec: {shards: $2, database: $DATABASE, coordinator: {instances: 1, $member}, workers: {instances: $3, $member}, $4}
 YAML
 }
-app() { kubectl exec "$(primary "$1")" -- psql -U postgres -d app -v ON_ERROR_STOP=1 -Atqc "$2"; }
+app() { kubectl exec "$(primary "$1")" -- psql -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -Atqc "$2"; }
 names() { app "$1" "SELECT string_agg(name, ',' ORDER BY name) FROM events"; }
 # Every transaction changes all counters, so more than one value means the shards do not match
 counters() { app "$1" "SELECT string_agg(DISTINCT n::text, ',') FROM counters"; }
@@ -38,13 +41,27 @@ for member in shop-coordinator shop-worker-0 shop-worker-1; do
   wait_for 240 Completed field bgbackup "$member-initial" '{.status.phase}'
 done
 
+step "Failover of a worker starts a new timeline"
+wait_for 240 2 field bgcluster shop-worker-1 '{.status.readyInstances}'
+kubectl delete pod "$(primary shop-worker-1)" --wait=false
+# Either pod can be the next primary
+wait_for 120 00000002 app shop-worker-1 "SELECT left(pg_walfile_name(pg_current_wal_lsn()), 8)"
+# Citus refuses new tables until it has told all workers about the new primary
+knows_primary() {
+  [[ "$(app shop-coordinator "SELECT nodename FROM pg_dist_node WHERE groupid = 2 AND noderole = 'primary'
+    AND (SELECT bool_and(metadatasynced) FROM pg_dist_node WHERE noderole = 'primary')")" == \
+    "$(kubectl get pod "$(primary shop-worker-1)" -o 'jsonpath={.status.podIP}')" ]] && echo yes
+}
+wait_for 120 yes knows_primary
+wait_for 240 Ready field bgshardedcluster shop '{.status.status}'
+
 step "Make a restore point while transactions span all workers"
 app shop-coordinator "CREATE TABLE events (id bigserial PRIMARY KEY, name text); SELECT create_distributed_table('events', 'id')" >/dev/null
 app shop-coordinator "CREATE TABLE counters (id int PRIMARY KEY, n int); SELECT create_distributed_table('counters', 'id')" >/dev/null
 app shop-coordinator "INSERT INTO counters SELECT i, 0 FROM generate_series(1, 200) i"
 app shop-coordinator "INSERT INTO events (name) VALUES ('before')"
 kubectl exec "$(primary shop-coordinator)" -- sh -c \
-  'while psql -U postgres -d app -v ON_ERROR_STOP=1 -qc "UPDATE counters SET n = n + 1"; do :; done' >/dev/null 2>&1 &
+  "while psql -U postgres -d $DATABASE -v ON_ERROR_STOP=1 -qc 'UPDATE counters SET n = n + 1'; do :; done" >/dev/null 2>&1 &
 writer=$!
 sleep 5
 at_least="$(app shop-coordinator "SELECT max(n) FROM counters")"
@@ -56,6 +73,7 @@ echo "The restore point is between update $at_least and $at_most"
 
 step "Restore next to the running source, with an extra worker"
 restore="$(field bgrestorepoint manual '{.status.restore}')"
+[[ "$(field bgrestorepoint manual '{.status.restore.workers[*].targetTimeline}')" == "1 2" ]] || fail "wrong timelines"
 sharded copy 3 1 "restore: $restore"
 wait_for 600 Ready field bgshardedcluster copy '{.status.status}'
 wait_for 60 before names copy-coordinator
@@ -81,6 +99,13 @@ own_nodes() {
 for member in copy-coordinator copy-worker-0 copy-worker-1 copy-worker-2; do
   wait_for 90 yes own_nodes "$member"
 done
+
+step "The members of the copy pass on DDL again, and use the new passwords"
+for member in copy-coordinator copy-worker-0 copy-worker-1; do
+  wait_for 30 on app "$member" "SHOW citus.enable_ddl_propagation"
+done
+app copy-coordinator "CREATE ROLE reader"
+wait_for 10 1 app copy-worker-1 "SELECT count(*) FROM pg_roles WHERE rolname = 'reader'"
 
 step "Workers of the copy can run queries, and the extra worker gets shards"
 wait_for 60 before,copy names copy-worker-0
