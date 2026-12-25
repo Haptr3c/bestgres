@@ -52,7 +52,7 @@ Every change to the images restarts the instances one after the other. With one 
 
 Set `spec.extensions` on the `BGShardedCluster`, not on the coordinator or the workers. All members mount the images. The extensions are created on the coordinator, and Citus creates them on the workers, including workers that are added later.
 
-A change restarts all members at the same time. Citus then takes up to two minutes to find them again, and the status can show errors about nodes that are out of sync until it has.
+A change restarts the members one after the other, the coordinator first. After each one, Citus can take up to two minutes to find it again, and the status can show errors about nodes that are out of sync until it has.
 
 ## Available images
 

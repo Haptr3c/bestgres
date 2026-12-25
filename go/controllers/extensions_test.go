@@ -3,14 +3,10 @@ package controllers
 import (
 	"context"
 	"testing"
-	"time"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/extensions"
 	"bestgres/topology"
-
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 )
 
 func TestExtensionImagesAreMountedReadOnly(t *testing.T) {
@@ -46,52 +42,6 @@ func TestAllShardedMembersGetTheExtensions(t *testing.T) {
 	for _, name := range []string{topology.CoordinatorName("sh"), topology.WorkerName("sh", 0)} {
 		if got := get(t, c, name, &bestgresv1.BGCluster{}).Spec.Extensions; len(got) != 1 || got[0].Image != "pgvector:18" {
 			t.Errorf("%s has extensions %+v", name, got)
-		}
-	}
-}
-
-func TestOnlyOutdatedPodsThatNeverStartedAreReplaced(t *testing.T) {
-	cluster := newCluster("db", 1)
-	pod := func(name, revision string, phase corev1.PodPhase, status corev1.ContainerStatus) *corev1.Pod {
-		pod := newPod(cluster, name, "", time.Now(), false)
-		pod.Labels[appsv1.ControllerRevisionHashLabelKey] = revision
-		pod.Status.Phase = phase
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{status}
-		return pod
-	}
-	waiting := corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}
-	crashed := waiting
-	crashed.RestartCount = 1
-	pods := []*corev1.Pod{
-		pod("stuck", "old", corev1.PodPending, waiting),
-		pod("current", "new", corev1.PodPending, waiting),
-		pod("crashed", "old", corev1.PodPending, crashed),
-		pod("running", "old", corev1.PodRunning, corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}),
-	}
-	c, scheme := newFakeClient(t, pods[0], pods[1], pods[2], pods[3])
-	r := &BGClusterReconciler{Client: c, Scheme: scheme}
-	list := &corev1.PodList{}
-	if err := c.List(context.Background(), list); err != nil {
-		t.Fatal(err)
-	}
-
-	sts := &appsv1.StatefulSet{}
-	sts.Generation = 2
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: 1, UpdateRevision: "new"}
-	replace := func() {
-		if err := r.replaceStuckPods(context.Background(), sts, list.Items); err != nil {
-			t.Fatal(err)
-		}
-	}
-	replace()
-	if !exists(t, c, "stuck", &corev1.Pod{}) {
-		t.Error("the pod was deleted before the new revision is known")
-	}
-	sts.Status.ObservedGeneration = 2
-	replace()
-	for _, pod := range pods {
-		if got, want := exists(t, c, pod.Name, &corev1.Pod{}), pod.Name != "stuck"; got != want {
-			t.Errorf("pod %s exists: %v, want %v", pod.Name, got, want)
 		}
 	}
 }

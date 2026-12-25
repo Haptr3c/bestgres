@@ -25,7 +25,7 @@ const (
 	dbOpsFailed     = "Failed"
 )
 
-// restartPollInterval is how often a running restart checks on its pods
+// restartPollInterval is how often a running operation is checked
 const restartPollInterval = 5 * time.Second
 
 // dbOpsQueueInterval is how often a waiting operation checks whether it can start
@@ -42,7 +42,7 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	bgCluster := &bestgresv1.BGCluster{}
-	err := r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
+	err := r.getCurrent(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
 	if errors.IsNotFound(err) && bgDbOps.Status.StartedAt != nil {
 		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, "the BGCluster was deleted")
 	} else if errors.IsNotFound(err) {
@@ -72,7 +72,8 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // operationBefore returns the name of an operation on the same cluster that has to finish first
 func (r *BGDbOpsReconciler) operationBefore(ctx context.Context, bgDbOps *bestgresv1.BGDbOps) (string, error) {
 	all := &bestgresv1.BGDbOpsList{}
-	if err := r.List(ctx, all, client.InNamespace(bgDbOps.Namespace)); err != nil {
+	// The cache may not show yet that another operation has started
+	if err := r.uncached().List(ctx, all, client.InNamespace(bgDbOps.Namespace)); err != nil {
 		return "", err
 	}
 	for i := range all.Items {
@@ -110,64 +111,34 @@ func (r *BGDbOpsReconciler) setStatus(ctx context.Context, bgDbOps *bestgresv1.B
 	return r.Status().Update(ctx, bgDbOps)
 }
 
-// reconcileRestart restarts the pods of a BGCluster one at a time, replicas before the primary.
-// It only moves on when every pod it already restarted is ready again.
+// reconcileRestart asks for a rollout of the BGCluster, see reconcileRollout, and follows it
 func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1.BGCluster) (ctrl.Result, error) {
-	// The cache can still show a pod as ready that was just deleted. Going by it could stop the primary
-	// while a replica is down, and that replica could then take over without the last commits.
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
+	poll := ctrl.Result{RequeueAfter: restartPollInterval}
+	requested := bgDbOps.Status.StartedAt.UTC().Format(time.RFC3339)
+	// Sorts by time. Keep a later request that did not come from a BGDbOps.
+	if bgCluster.Annotations[restartedAtAnnotation] < requested {
+		original := bgCluster.DeepCopy()
+		if bgCluster.Annotations == nil {
+			bgCluster.Annotations = map[string]string{}
+		}
+		bgCluster.Annotations[restartedAtAnnotation] = requested
+		return poll, r.Patch(ctx, bgCluster, client.MergeFrom(original))
 	}
+
 	podList := &corev1.PodList{}
-	if err := reader.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
+	if err := r.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return ctrl.Result{}, err
 	}
-
-	next, restarted, waiting := nextPodToRestart(podList.Items, bgDbOps.Status.StartedAt.Time)
 	total := int(bgCluster.Spec.Instances)
-	progress := fmt.Sprintf("%d of %d instances restarted", restarted, total)
-
-	if waiting || len(podList.Items) < total {
-		return ctrl.Result{RequeueAfter: restartPollInterval}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, progress)
-	}
-	if next == nil {
-		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsCompleted, progress)
-	}
-
-	if err := r.setStatus(ctx, bgDbOps, dbOpsInProgress, progress); err != nil {
-		return ctrl.Result{}, err
-	}
-	log.FromContext(ctx).Info("Restarting pod", "Pod.Name", next.Name)
-	// The precondition keeps this from deleting the replacement pod
-	err := r.Delete(ctx, next, client.Preconditions{UID: &next.UID})
-	return ctrl.Result{RequeueAfter: restartPollInterval}, client.IgnoreNotFound(err)
-}
-
-// nextPodToRestart picks the next pod created before startedAt. waiting is true while a pod is
-// shutting down or a restarted pod is not ready yet. restarted counts restarted pods that are ready.
-func nextPodToRestart(pods []corev1.Pod, startedAt time.Time) (next *corev1.Pod, restarted int, waiting bool) {
-	for i := range pods {
-		pod := &pods[i]
-		if pod.DeletionTimestamp != nil {
-			waiting = true
-			continue
-		}
-		// Timestamps have a resolution of one second. A pod created in the starting second counts as old.
-		if pod.CreationTimestamp.Time.After(startedAt) {
-			if isPodReady(pod) {
-				restarted++
-			} else {
-				waiting = true
-			}
-			continue
-		}
-		if next == nil || (next.Labels[roleLabel] == primaryRole && pod.Labels[roleLabel] != primaryRole) {
-			next = pod
+	restarted := 0
+	for i := range podList.Items {
+		if podList.Items[i].Annotations[restartedAtAnnotation] >= requested && isPodReady(&podList.Items[i]) {
+			restarted++
 		}
 	}
-	if waiting {
-		next = nil
+	message := fmt.Sprintf("%d of %d instances restarted", restarted, total)
+	if restarted == total && len(podList.Items) == total {
+		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsCompleted, message)
 	}
-	return next, restarted, waiting
+	return poll, r.setStatus(ctx, bgDbOps, dbOpsInProgress, message)
 }
