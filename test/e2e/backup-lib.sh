@@ -79,3 +79,5 @@ YAML
     sleep 2
   done
 }
+# in_sync <cluster> [scope]: only a replica that commits already wait for may take over
+in_sync() { field configmap "${2:-$1}-sync" '{.metadata.annotations.sync_standby}' | grep -q "$1" && echo yes; }

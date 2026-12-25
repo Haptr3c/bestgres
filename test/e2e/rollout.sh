@@ -70,6 +70,21 @@ wait_for 60 2Gi field statefulset roll '{.spec.volumeClaimTemplates[0].spec.reso
 wait_for 60 3 field bgcluster roll '{.status.readyInstances}'
 sleep 10
 [[ "$(pods roll uid)" == "$before" ]] || fail "pods were replaced"
+
+step "Fewer instances: the primary hands over before its pod is removed"
+rows="$(sql roll "SELECT count(*) FROM t")"
+in_sync() { field configmap roll-sync '{.metadata.annotations.sync_standby}' | tr , '\n' | grep -c .; }
+wait_for 60 2 in_sync
+if [[ "$(primary roll)" != roll-2 ]]; then
+  kubectl annotate configmap roll-failover "leader=$(primary roll)" member=roll-2 --overwrite
+  wait_for 60 roll-2 primary roll
+fi
+kubectl patch bgcluster roll --type merge -p '{"spec": {"instances": 1}}'
+wait_for 240 "pod/roll-0" kubectl get pods -l bgcluster.bestgres.io/name=roll -o name
+wait_for 60 roll-0 primary roll
+wait_for 60 1 field bgcluster roll '{.status.readyInstances}'
+[[ "$(sql roll "SELECT count(*) FROM t")" == "$rows" ]] || fail "rows were lost"
+sql roll "INSERT INTO t DEFAULT VALUES"
 kubectl delete bgcluster roll --wait=false
 
 step "Members of a sharded cluster restart one after the other"

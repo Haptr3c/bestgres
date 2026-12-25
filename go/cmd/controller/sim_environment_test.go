@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,14 +27,16 @@ import (
 // collector, Patroni and Citus. Each function takes at most one step and tells whether it did.
 
 const (
-	simFinalizer          = "sim/running" // keeps a deleted pod until it has stopped
-	volumeFinalizer       = "kubernetes.io/pvc-protection"
-	roleLabel             = "role"
+	simFinalizer    = "sim/running" // keeps a deleted pod until it has stopped
+	volumeFinalizer = "kubernetes.io/pvc-protection"
+	roleLabel       = "role"
 )
 
 // simVolume is what is on the disk of an instance
 type simVolume struct {
 	system string // identity of the database, empty before the first start
+	writes int    // the last write it has
+	stuck  bool   // it stays behind for a while
 }
 
 // simCitus is the metadata in the database of a coordinator. It is as old as that database.
@@ -118,12 +121,13 @@ func (s *simulation) statefulSetStep(name string) bool {
 	}
 
 	replicas := int(*set.Spec.Replicas)
+	parallel := set.Spec.PodManagementPolicy == appsv1.ParallelPodManagement
 	for ordinal := 0; ordinal < replicas; ordinal++ {
 		pod := pods[ordinal]
 		if pod == nil {
 			return s.createPod(set, ordinal, revision)
 		}
-		if !podIsReady(pod) {
+		if !podIsReady(pod) && !parallel {
 			return false
 		}
 	}
@@ -135,6 +139,9 @@ func (s *simulation) statefulSetStep(name string) bool {
 			continue
 		}
 		if pod.DeletionTimestamp != nil {
+			if parallel {
+				continue
+			}
 			return false
 		}
 		s.log("statefulset %s stops pod %s", set.Name, pod.Name)
@@ -183,6 +190,7 @@ func (s *simulation) createPod(set *appsv1.StatefulSet, ordinal int, revision st
 // Garbage collector
 
 func (s *simulation) collectGarbage() bool {
+	steps := []func(){}
 	for _, kind := range sortedKeys(s.server.objects) {
 		for _, name := range s.server.names(kind) {
 			object := s.server.objects[kind][name]
@@ -196,19 +204,25 @@ func (s *simulation) collectGarbage() bool {
 					alive = append(alive, owner)
 				}
 			}
-			if len(alive) == len(owners) {
-				continue
+			switch {
+			case len(alive) == len(owners):
+			case len(alive) == 0:
+				steps = append(steps, func() {
+					s.log("garbage collector deletes %s %s", kind, name)
+					s.server.must(s.server.delete(object, nil))
+				})
+			default:
+				steps = append(steps, func() {
+					object = object.DeepCopyObject().(client.Object)
+					object.SetOwnerReferences(alive)
+					s.server.must(s.server.update(object, false))
+				})
 			}
-			if len(alive) == 0 {
-				s.log("garbage collector deletes %s %s", kind, name)
-				s.server.must(s.server.delete(object, nil))
-				return true
-			}
-			object = object.DeepCopyObject().(client.Object)
-			object.SetOwnerReferences(alive)
-			s.server.must(s.server.update(object, false))
-			return true
 		}
+	}
+	if len(steps) > 0 {
+		pick(s.random, steps)() // it works on many objects at once, in no particular order
+		return true
 	}
 	// A volume is only released when no pod uses it
 	for _, claim := range all[*corev1.PersistentVolumeClaim](s.server) {
@@ -261,9 +275,18 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 			delete(s.registered, leader.GetUID())
 		}
 	}
+	annotations := map[string]string{"value": value}
+	switch leader, replicas, _ := strings.Cut(value, ","); name {
+	case simLeaderName:
+		annotations["leader"] = value
+	case simSync:
+		annotations["leader"], annotations["sync_standby"] = leader, replicas
+	case simSystem:
+		annotations["config"] = `{"synchronous_mode":"quorum","synchronous_mode_strict":false}`
+	}
 	full := patroniPrefix(pod) + "-" + name
 	if config := find[*corev1.ConfigMap](s.server, full); config != nil {
-		config.Annotations = map[string]string{"value": value}
+		config.Annotations = annotations
 		s.server.must(s.server.update(config, false))
 		return
 	}
@@ -272,14 +295,106 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 		labels[topology.GroupLabel] = group
 	}
 	s.server.must(s.server.create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: full, Namespace: pod.Namespace, Labels: labels, Annotations: map[string]string{"value": value},
+		Name: full, Namespace: pod.Namespace, Labels: labels, Annotations: annotations,
 	}}))
 }
 
 const (
 	simSystem     = "config" // holds the identity of the database
 	simLeaderName = "leader"
+	simSync       = "sync" // the leader and the synchronous replicas
 )
+
+// instances returns the running instances with the database of a pod, except the pod itself
+func (s *simulation) instances(pod *corev1.Pod) []*corev1.Pod {
+	others := []*corev1.Pod{}
+	for _, other := range all[*corev1.Pod](s.server) {
+		if other.UID != pod.UID && patroniPrefix(other) == patroniPrefix(pod) && s.runs(other) && s.volume(other).system == s.volume(pod).system {
+			others = append(others, other)
+		}
+	}
+	return others
+}
+
+// mayLead is the election of Patroni's quorum mode. A write is confirmed when the leader and any one
+// of the replicas in the record have it. So an instance needs to hear from enough of them that it
+// is not behind. Only the last leader does not have to.
+func (s *simulation) mayLead(pod *corev1.Pod) bool {
+	record := s.patroniRead(pod, simSync)
+	if record == "" {
+		return true
+	}
+	members := strings.Split(record, ",")
+	votes := 0
+	if !slices.Contains(members, pod.Name) {
+		votes--
+	}
+	for _, other := range s.instances(pod) {
+		if s.volume(other).writes > s.volume(pod).writes {
+			if other.Name != members[0] {
+				return false
+			}
+		} else if slices.Contains(members, other.Name) {
+			votes++
+		}
+	}
+	return pod.Name == members[0] || votes >= max(0, len(members)-2)
+}
+
+func (s *simulation) lead(pod *corev1.Pod) {
+	leader := s.volume(pod)
+	if leader.writes < s.confirmed[leader.system] {
+		s.fail("pod %s becomes the leader with write %d, but write %d was confirmed", pod.Name, leader.writes, s.confirmed[leader.system])
+	}
+	for _, volume := range s.volumes {
+		if volume.system == leader.system {
+			volume.writes = min(volume.writes, leader.writes) // the others throw away what the leader does not have
+		}
+	}
+	s.patroniWrite(pod, simLeaderName, pod.Name)
+}
+
+// replicate plays an application that writes, and synchronous replication
+func (s *simulation) replicate(leader *corev1.Pod) bool {
+	volume, record, replicas := s.volume(leader), leader.Name, []*simVolume{}
+	for _, pod := range s.instances(leader) {
+		if pod.DeletionTimestamp == nil && podIsReady(pod) {
+			record += "," + pod.Name
+			replicas = append(replicas, s.volume(pod))
+		}
+	}
+	changed := s.patroniRead(leader, simSync) != record
+	for _, replica := range replicas {
+		if changed || !s.chaos {
+			replica.stuck = false
+		} else if s.random.IntN(40) == 0 {
+			replica.stuck = !replica.stuck
+		}
+		if !replica.stuck {
+			replica.writes = volume.writes
+		}
+	}
+	if changed {
+		s.patroniWrite(leader, simSync, record)
+		return true
+	}
+	if s.random.IntN(4) > 0 {
+		return false
+	}
+	// The write is confirmed when the first replica has it. Others may be behind.
+	volume.writes++
+	if len(replicas) > 0 {
+		replicas = append(slices.DeleteFunc(slices.Clone(replicas), func(replica *simVolume) bool { return replica.stuck }), replicas...)
+		first := replicas[0]
+		first.stuck, first.writes = false, volume.writes
+	}
+	// Applications start once the cluster is ready
+	member := find[*bestgresv1.BGCluster](s.server, leader.Labels[bgClusterNameLabel])
+	if s.confirmed[volume.system] > 0 || member != nil && member.Status.Phase == bestgresv1.ClusterReady {
+		s.confirmed[volume.system] = volume.writes
+	}
+	return false
+}
 
 // runs tells whether Postgres is up in the pod
 func (s *simulation) runs(pod *corev1.Pod) bool {
@@ -316,11 +431,17 @@ func (s *simulation) switchover(leader *corev1.Pod) bool {
 		return false
 	}
 	if request.Annotations["leader"] == leader.Name {
-		for _, pod := range all[*corev1.Pod](s.server) {
-			if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && podIsReady(pod) && pod.DeletionTimestamp == nil &&
-				s.runs(pod) && s.volume(pod).system == s.volume(leader).system {
+		for _, pod := range s.instances(leader) {
+			if !podIsReady(pod) || pod.DeletionTimestamp != nil {
+				continue
+			}
+			if !s.volume(pod).stuck {
+				s.volume(pod).writes = s.volume(leader).writes // the primary waits for it before it stops
+			}
+			// Patroni does not check whether a candidate that somebody named has all writes
+			if candidate := request.Annotations["member"]; candidate == pod.Name || candidate == "" && s.mayLead(pod) {
 				s.log("switchover from %s to %s", leader.Name, pod.Name)
-				s.patroniWrite(pod, simLeaderName, pod.Name)
+				s.lead(pod)
 				break
 			}
 		}
@@ -365,6 +486,10 @@ func (s *simulation) podStep(name string) bool {
 		return true
 	}
 	switch {
+	case volume.system == "" && system == "" && s.server.objects["Role"][pod.Labels[bgClusterNameLabel]] == nil:
+		return false // Patroni can't take the lock for the first start without access to the API
+	case volume.system == "" && system == "" && !strings.HasSuffix(name, "-0"):
+		return false // see dataDirectory
 	case volume.system == "" && system == "":
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)
@@ -375,7 +500,7 @@ func (s *simulation) podStep(name string) bool {
 		s.patroniWrite(pod, simSystem, volume.system)
 		return true
 	case volume.system == "" && leader != nil:
-		volume.system = s.volume(leader).system
+		volume.system, volume.writes = s.volume(leader).system, s.volume(leader).writes
 		s.log("pod %s copies %s", name, leader.Name)
 		return true
 	case volume.system == "":
@@ -385,14 +510,19 @@ func (s *simulation) podStep(name string) bool {
 		return true
 	case system != volume.system:
 		return false // "system ID mismatch", Patroni refuses to start
+	case leader == nil && !s.mayLead(pod):
+		return false // "not healthy enough for leader race"
 	case leader == nil:
 		s.log("pod %s becomes the leader of %s", name, patroniPrefix(pod))
-		s.patroniWrite(pod, simLeaderName, name)
+		s.lead(pod)
 		return true
 	}
 	role := "replica"
 	if leader.UID == pod.UID {
 		role = "master"
+		if s.replicate(pod) {
+			return true
+		}
 	}
 	if pod.Labels[roleLabel] != role {
 		pod.Labels[roleLabel] = role
