@@ -10,7 +10,7 @@ import (
 const pgbackrestVolume = "pgbackrest"
 
 func usesPgbackrest(bgCluster *bestgresv1.BGCluster) bool {
-	return bgCluster.Spec.Backup != nil || bgCluster.Spec.Restore != nil
+	return bgCluster.Spec.Backup != nil || bgCluster.Spec.Restore != nil || bgCluster.Spec.Standby != nil
 }
 
 func backupVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
@@ -35,7 +35,7 @@ func backupVolumeMounts(bgCluster *bestgresv1.BGCluster) []corev1.VolumeMount {
 	return []corev1.VolumeMount{{Name: pgbackrestVolume, MountPath: pgbackrest.ConfigDir, ReadOnly: true}}
 }
 
-// addBackupConfiguration adds archiving and restore settings to the Patroni configuration.
+// addBackupConfiguration adds archiving, restore and standby settings to the Patroni configuration.
 func addBackupConfiguration(config map[string]interface{}, bgCluster *bestgresv1.BGCluster) {
 	if bgCluster.Spec.Backup != nil {
 		postgresql := section(config, "postgresql")
@@ -55,6 +55,22 @@ func addBackupConfiguration(config map[string]interface{}, bgCluster *bestgresv1
 			"command":                     pgbackrest.RestoreCommand(bgCluster.Spec.Restore, sharded),
 			"no_params":                   true,
 			"keep_existing_recovery_conf": true,
+		}
+	}
+
+	if bgCluster.Spec.Standby != nil {
+		// Patroni only reads this when it creates the cluster, so it stays the same after a promotion.
+		// The pod of the leader promotes, by removing standby_cluster from Patroni's configuration.
+		const method = "pgbackrest_standby"
+		section(section(config, "bootstrap"), "dcs")["standby_cluster"] = map[string]interface{}{
+			// Replicas can also copy the standby leader
+			"create_replica_methods": []string{method, "basebackup"},
+			"restore_command":        pgbackrest.StandbyArchiveGetCommand(),
+		}
+		section(config, "postgresql")[method] = map[string]interface{}{
+			"command":   pgbackrest.StandbyCreateCommand(),
+			"no_params": true,
+			"no_leader": true,
 		}
 	}
 }

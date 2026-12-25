@@ -20,17 +20,26 @@ func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *be
 	if bgCluster.Labels[bgClusterPartOfLabel] != "" {
 		return nil
 	}
-	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgCluster, credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster))
+	newPassword := randomPassword
+	if bgCluster.Spec.Standby != nil {
+		newPassword = func(key string) ([]byte, error) { return sourcePassword(ctx, r.Client, bgCluster, key) }
+	}
+	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgCluster, credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster), newPassword)
 }
 
 func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
 	labels := map[string]string{bgClusterPartOfLabel: bgShardedCluster.Name}
-	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels)
+	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels, randomPassword)
+}
+
+func randomPassword(string) ([]byte, error) {
+	password, err := generateRandomPassword(16)
+	return []byte(password), err
 }
 
 // ensureCredentialsSecret creates the Secret if needed and fills in missing passwords.
 // Existing passwords are never changed.
-func ensureCredentialsSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, name string, labels map[string]string) error {
+func ensureCredentialsSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, name string, labels map[string]string, newPassword func(key string) ([]byte, error)) error {
 	secret := &corev1.Secret{}
 	err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: owner.GetNamespace()}, secret)
 	if client.IgnoreNotFound(err) != nil {
@@ -53,11 +62,11 @@ func ensureCredentialsSecret(ctx context.Context, c client.Client, scheme *runti
 		if _, found := secret.Data[key]; found {
 			continue
 		}
-		password, err := generateRandomPassword(16)
+		password, err := newPassword(key)
 		if err != nil {
 			return err
 		}
-		secret.Data[key] = []byte(password)
+		secret.Data[key] = password
 		changed = true
 	}
 	if !metav1.IsControlledBy(secret, owner) {
