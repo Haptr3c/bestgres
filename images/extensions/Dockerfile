@@ -88,6 +88,8 @@ RUN rm -f /out/usr/lib/postgresql/*/share/extension/{address_standardizer,postgi
       "proj ${PROJ_VERSION} osgeo:proj OSGeo/PROJ ${PROJ_VERSION}" \
       "sqlite ${SQLITE_VERSION} sqlite:sqlite sqlite/sqlite version-${SQLITE_VERSION}" \
       -- libgmp10 libjson-c5 libprotobuf-c1
+# README.md says that findings in FTS5, the full-text search of SQLite, do not apply
+RUN if grep -qi fts5 /rootfs/lib/*; then echo "SQLite was built with FTS5" >&2; exit 1; fi
 
 FROM scratch AS postgis
 COPY --from=postgis-build /rootfs/ /

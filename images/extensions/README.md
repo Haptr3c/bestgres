@@ -15,6 +15,10 @@ They follow the approach of the database image:
 - **Nothing is hidden from scanners.** `package.sh` writes an SBOM of what was compiled, and keeps the metadata of the Ubuntu packages.
 - **Checked before publishing.** CI uses each extension in the database image and fails if a finding, whatever its severity, already has a fix. It runs on each change and every Monday.
 
+## Known findings
+
+Grype lists five findings for SQLite 3.55.0 in the PostGIS image, two of them high: CVE-2026-152923 and CVE-2026-154739 to CVE-2026-154742. No release has the fixes yet. All five are in FTS5, the full-text search of SQLite, which is not compiled in, and the build fails if it ever is. PROJ uses SQLite only to read its embedded coordinate systems. The findings stay in the scan report until there is a fixed release.
+
 ## Published tags
 
 | Tag | |
