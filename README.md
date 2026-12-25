@@ -131,6 +131,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 
 `kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).
 
+## Connection pooling
+
+Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).

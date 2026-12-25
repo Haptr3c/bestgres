@@ -39,9 +39,12 @@ tests:
         summary: db has no primary
         description: Nothing can be written. The reason is in the MESSAGE column of "kubectl get bgcluster db".
 
-- name: a change that breaks a pod, and one that restarts pods in turn
+- name: a missing pooler, a change that breaks a pod, and one that restarts pods in turn
   interval: 1m
   input_series:
+  - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="pooler", phase="Degraded"}', values: '1x60'}
+  - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="pooler"}', values: '1x60'}
+  - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="pooler"}', values: '1x60'}
   - {series: 'bestgres_cluster_phase{namespace="n", bgcluster="stuck", phase="Updating"}', values: '1x60'}
   - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="stuck"}', values: '3x60'}
   - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="stuck"}', values: '2x60'}
@@ -49,7 +52,7 @@ tests:
   - {series: 'bestgres_cluster_instances{namespace="n", bgcluster="busy"}', values: '3x60'}
   - {series: 'bestgres_cluster_ready_instances{namespace="n", bgcluster="busy"}', values: '2x9 3 2x9 3 2x9 3 2x9 3 2x9'}
   promql_expr_test:
-  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresClusterDegraded", alertstate="firing"})', eval_time: 45m, exp_samples: [{labels: '{bgcluster="stuck"}', value: 1}]}
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresClusterDegraded", alertstate="firing"})', eval_time: 45m, exp_samples: [{labels: '{bgcluster="pooler"}', value: 1}, {labels: '{bgcluster="stuck"}', value: 1}]}
 
 - name: standbys that follow, are stuck, are down, and whose source makes no restore points
   interval: 1m
@@ -134,3 +137,17 @@ tests:
     - {labels: '{alertname="BestgresUnusedReplicationSlot", pod="db-0", slot="unused"}', value: 1}
     - {labels: '{alertname="BestgresTransactionWraparound"}', value: 1}
     - {labels: '{alertname="BestgresReplicaLagging", pod="db-1"}', value: 1}
+
+- name: a pooler without free connections
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_pooler_max_wait_seconds{namespace="n", bgcluster="db", pod="db-pooler-1", database="a"}', values: '20x60'}
+  - {series: 'bestgres_pooler_max_client_connections{namespace="n", bgcluster="db", pod="db-pooler-1"}', values: '100x60'}
+  - {series: 'bestgres_pooler_client_connections{namespace="n", bgcluster="db", pod="db-pooler-1", database="a", state="active"}', values: '60x60'}
+  - {series: 'bestgres_pooler_client_connections{namespace="n", bgcluster="db", pod="db-pooler-1", database="a", state="waiting"}', values: '30x60'}
+  promql_expr_test:
+  - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+    eval_time: 30m
+    exp_samples:
+    - {labels: '{alertname="BestgresPoolerQueueing"}', value: 1}
+    - {labels: '{alertname="BestgresPoolerFull"}', value: 1}
