@@ -62,7 +62,7 @@ func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestg
 	if reflect.DeepEqual(before.Status, bgCluster.Status) {
 		return nil
 	}
-	// A patch, because the backup status is written by others
+	// A patch, because others write the state of backups and extensions
 	if err := r.Status().Patch(ctx, bgCluster, client.MergeFrom(before)); err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -70,7 +70,7 @@ func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestg
 	return nil
 }
 
-// computeClusterStatus fills in the status of the BGCluster, except for the backup status
+// computeClusterStatus fills in the status of the BGCluster, except for the backup and the extensions
 func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	status := &bgCluster.Status
 	wanted := int(bgCluster.Spec.Instances)
@@ -148,6 +148,11 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	bootstrapped = meta.FindStatusCondition(status.Conditions, bestgresv1.ConditionBootstrapped)
 	if message == "" && bootstrapped != nil && bootstrapped.Status == metav1.ConditionFalse {
 		message = "bootstrapSQL failed: " + bootstrapped.Message
+	}
+	for _, extension := range status.Extensions {
+		if !extension.Ready && message == "" {
+			message = "extension " + extension.Name + ": " + extension.Message
+		}
 	}
 	status.Message = shorten(message)
 }
