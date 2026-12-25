@@ -18,7 +18,7 @@ def leave_source_cluster(connstring):
     It has their addresses and password, and they may still be running. The operator restores it
     with a setting that blocks all connections between members, and lifts that after this. Patroni
     then registers the new addresses. After a promotion it may have started with that, so the
-    addresses in BESTGRES_OWN_ADDRESSES are kept.
+    addresses in BESTGRES_OWN_ADDRESSES are kept, if they have the same group there.
     """
     connection = psycopg2.connect(connstring)
     with connection, connection.cursor() as cursor:
@@ -46,11 +46,14 @@ def forget_members(connstring):
         )
         own = [a for a in os.environ.get("BESTGRES_OWN_ADDRESSES", "").split(",") if a]
         cursor.execute(
-            "DELETE FROM pg_dist_node WHERE noderole = 'secondary' AND nodename <> ALL (%s::text[])", (own,)
+            "DELETE FROM pg_dist_node WHERE noderole = 'secondary' AND groupid || ':' || nodename <> ALL (%s::text[])",
+            (own,),
         )
         # The operator waits until no name starts with this
         cursor.execute(
-            "UPDATE pg_dist_node SET nodename = 'restored-' || nodeid WHERE nodename <> ALL (%s::text[])", (own,)
+            "UPDATE pg_dist_node SET nodename = 'restored-' || nodeid "
+            "WHERE groupid || ':' || nodename <> ALL (%s::text[])",
+            (own,),
         )
     connection.close()
 

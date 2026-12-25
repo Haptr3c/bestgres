@@ -473,18 +473,25 @@ func leaveSourceMembers(ctx context.Context, c client.Client, bgCluster *bestgre
 		client.MatchingLabels{bgClusterPartOfLabel: bgCluster.Labels[bgClusterPartOfLabel]}); err != nil {
 		return err
 	}
-	addresses := []string{}
-	for _, pod := range pods.Items {
-		if pod.Status.PodIP != "" {
-			addresses = append(addresses, pod.Status.PodIP)
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/opt/patroni/bin/python", "/usr/local/lib/bestgres/post_init.py", "dbname=postgres user=postgres")
-	cmd.Env = append(os.Environ(), "BESTGRES_OWN_ADDRESSES="+strings.Join(addresses, ","))
+	cmd.Env = append(os.Environ(), "BESTGRES_OWN_ADDRESSES="+ownAddresses(pods.Items))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// ownAddresses lists the pods as group:address. The group matters, because Kubernetes clusters often use
+// the same range of pod addresses. Then a member of the source can have the address that another member
+// has here, and queries would go to the wrong one.
+func ownAddresses(pods []corev1.Pod) string {
+	addresses := []string{}
+	for _, pod := range pods {
+		if group := pod.Labels[topology.GroupLabel]; group != "" && pod.Status.PodIP != "" {
+			addresses = append(addresses, group+":"+pod.Status.PodIP)
+		}
+	}
+	return strings.Join(addresses, ",")
 }

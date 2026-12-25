@@ -14,6 +14,7 @@ import (
 	"bestgres/pgbackrest"
 	"bestgres/topology"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -327,5 +328,15 @@ func TestSegmentNumber(t *testing.T) {
 	}
 	if _, err := topology.SegmentNumber("00000002.history", 16<<20); err == nil {
 		t.Error("a history file was accepted")
+	}
+}
+
+func TestOwnAddressesNameTheGroup(t *testing.T) {
+	pod := func(group, address string) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{topology.GroupLabel: group}}, Status: corev1.PodStatus{PodIP: address}}
+	}
+	got := ownAddresses([]corev1.Pod{pod("0", "10.244.0.13"), pod("1", "10.244.0.22"), pod("1", ""), pod("2", "10.244.0.20")})
+	if want := "0:10.244.0.13,1:10.244.0.22,2:10.244.0.20"; got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }
