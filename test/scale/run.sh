@@ -201,10 +201,11 @@ pod="$(primary "$crashed")"
 changed=$((STREAM_ROWS * STREAMS / 20))
 ((changed <= 20000000)) || changed=20000000
 changed_sum() { sql "$NAME-copy" "SELECT sum(amount) FROM events WHERE id <= $changed"; }
+cluster_answers() { sql "$NAME-copy" "SELECT count(*) >= 0 FROM ledger"; } # a small table with shards on every worker
 answers() { client "$NAME-copy" psql -h "$crashed" -Atqc "SELECT NOT pg_is_in_recovery()"; }
 crash_progress() { kubectl get pod "$pod"; processes "$pod" "$crashed" no; kubectl logs "$pod" -c "$crashed" --tail=5; }
 crash() { # <test> <command that makes it crash...>
-  local test="$1" before wal start seconds
+  local test="$1" before wal start seconds cluster_seconds
   shift
   before="$(changed_sum)"
   sql "$NAME-copy" "UPDATE events SET amount = amount + 1 WHERE id <= $changed"
@@ -214,9 +215,11 @@ crash() { # <test> <command that makes it crash...>
   sleep 1
   PROGRESS=crash_progress wait_for "$TIMEOUT" t answers
   seconds="$(since "$start")"
+  PROGRESS=crash_progress wait_for "$TIMEOUT" t cluster_answers
+  cluster_seconds="$(since "$start")"
   kubectl logs "$pod" -c "$crashed" | grep -E 'the volume|rash recovery|cluster state' || true
   PROGRESS=crash_progress wait_for 600 "$((before + changed))" changed_sum
-  record "$test" seconds="$seconds" cluster_seconds="$(since "$start")" gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" worker_instances="$WORKER_INSTANCES" confirmed_changes_kept=yes
+  record "$test" seconds="$seconds" cluster_seconds="$cluster_seconds" gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" worker_instances="$WORKER_INSTANCES" confirmed_changes_kept=yes
   wait_ready 900 "$NAME-copy" "$SHARDS"
 }
 
