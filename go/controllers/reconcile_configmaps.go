@@ -210,16 +210,10 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 			"group":    group,
 			"database": bgCluster.Annotations[topology.DatabaseAnnotation],
 		}
-		// Citus moves shards with logical replication.
-		// When a pod is replaced, its address does not answer any more. Without the timeouts, the
-		// other members would wait for it for minutes, and could not stop in the meantime.
+		// Citus moves shards with logical replication
 		bootstrap["dcs"] = map[string]interface{}{
 			"postgresql": map[string]interface{}{
-				"parameters": map[string]string{
-					"wal_level":                     "logical",
-					"citus.node_connection_timeout": "5s",
-					"citus.node_conninfo":           "sslmode=require tcp_user_timeout=10000",
-				},
+				"parameters": map[string]string{"wal_level": "logical"},
 			},
 		}
 	}

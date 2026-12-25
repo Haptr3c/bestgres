@@ -40,13 +40,9 @@ ENV PATH=${PG_PREFIX}/bin:${PATH} \
 FROM base AS postgres
 ARG POSTGRES_TAG
 ADD --checksum=f5c41f6681c910b3f69951bf6fb97c6d74605d25 https://github.com/postgres/postgres.git#${POSTGRES_TAG} /src/postgres
-# Without the missing include, libpq ignores tcp_user_timeout when it cancels a query. Citus would then
-# wait two minutes for the address of a pod that is gone, and could not stop in the meantime.
 RUN cd /src/postgres \
  && sed -i 's|^#define DEFAULT_PGSOCKET_DIR .*|#define DEFAULT_PGSOCKET_DIR "/run/postgresql"|' src/include/pg_config_manual.h \
  && grep -q '"/run/postgresql"' src/include/pg_config_manual.h \
- && sed -i 's|^#include <unistd.h>|&\n#include <netinet/tcp.h>|' src/interfaces/libpq/fe-cancel.c \
- && grep -q '<netinet/tcp.h>' src/interfaces/libpq/fe-cancel.c \
  && ./configure --prefix="${PG_PREFIX}" \
       --with-icu --with-lz4 --with-openssl --with-uuid=e2fs --with-zstd \
       --with-system-tzdata=/usr/share/zoneinfo \
