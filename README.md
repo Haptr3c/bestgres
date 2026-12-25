@@ -2,6 +2,27 @@
 
 **The Best Postgres Operator for Kubernetes**
 
+Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus) clusters with [Patroni](https://github.com/patroni/patroni) failover, and adds as little as possible to your attack surface:
+
+- **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
+- **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
+- **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+
+Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
+
+| | Bestgres | StackGres 1.19.8 |
+|---|---|---|
+| Base of the database image | Ubuntu 26.04 LTS packages, no distribution base image | Red Hat Enterprise Linux 8.10 |
+| Critical / high findings in the database image | 0 / 0 | 0 / 204 |
+| Critical / high findings in the operator image | 0 / 0 | 0 / 20 |
+| Findings with a fix, database / operator image | 0 / 0 | 54 / 57 |
+| Permissions of the operator | Role in one namespace | ClusterRole, including `pods/exec` |
+| Admission webhooks | none | validating and mutating |
+
+<sub>Default installations on 2026-12-25, both scanned with Trivy 0.77.0. The database images are `ghcr.io/haptr3c/bestgres/postgres` and `quay.io/ongres/patroni:v4.1.5-pg18.7-build-6.60`. Scan results change daily, so scan the versions you compare.</sub>
+
 ## Quickstart
 
 You need [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer, and any Kubernetes cluster with a default storage class. To try it on your own machine, [kind](https://kind.sigs.k8s.io/) is enough: `kind create cluster`.
