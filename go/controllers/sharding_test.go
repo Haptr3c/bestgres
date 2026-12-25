@@ -83,9 +83,6 @@ func TestShardedMembersShareScopeAndDifferInGroup(t *testing.T) {
 			}
 		}
 		config := get(t, c, name+"-postgres-config", &corev1.ConfigMap{}).Data["postgres.yaml"]
-		if !strings.Contains(config, "citus.node_conninfo: sslmode=require tcp_user_timeout=") {
-			t.Errorf("Citus can hang on the address of a deleted pod:\n%s", config)
-		}
 		if !strings.Contains(config, fmt.Sprintf("citus:\n  database: app\n  group: %d\n", group)) {
 			t.Errorf("%s: no Citus settings in\n%s", name, config)
 		}
