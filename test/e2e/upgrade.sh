@@ -103,6 +103,7 @@ wait_for 300 Completed field bgbackup "$after" '{.status.phase}'
 wait_for 120 true field bgcluster up '{.status.backup.archiving}'
 
 step "The replica can take over"
+wait_for 60 yes in_sync up
 old="$(primary up)"
 kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary up)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }

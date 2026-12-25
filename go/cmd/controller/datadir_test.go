@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,7 +59,8 @@ func TestInterruptedFirstStartIsStartedOver(t *testing.T) {
 				}
 			}
 
-			if err := d.prepare(ctx); err != nil {
+			wait := !test.creator && test.wantValue == ""
+			if err := d.prepare(ctx); wait != errors.Is(err, errNotCreated) || !wait && err != nil {
 				t.Fatal(err)
 			}
 			if got, _ := exists(d.data); got != test.wantData {
@@ -108,5 +110,35 @@ func TestMarkerStaysUntilTheDatabaseIsInitialized(t *testing.T) {
 	}
 	if marked, _ := exists(d.marker); marked {
 		t.Error("the marker is still there")
+	}
+}
+
+func TestOnlyTheFirstInstanceCreatesTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	volume := t.TempDir()
+	c := fake.NewClientBuilder().Build()
+	d := &dataDirectory{
+		Client: c, marker: filepath.Join(volume, startMarker), data: filepath.Join(volume, "data"),
+		config: types.NamespacedName{Name: "db-config", Namespace: "ns"},
+	}
+	if err := d.prepare(ctx); !errors.Is(err, errNotCreated) {
+		t.Fatalf("without a database: %v", err)
+	}
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "ns", Annotations: map[string]string{initializeAnnotation: ""}}}
+	if err := c.Create(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.prepare(ctx); !errors.Is(err, errNotCreated) {
+		t.Fatalf("while it is created: %v", err)
+	}
+	config.Annotations[initializeAnnotation] = "123"
+	if err := c.Update(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.prepare(ctx); err != nil {
+		t.Fatalf("when it is there: %v", err)
+	}
+	if marked, _ := exists(d.marker); !marked {
+		t.Error("no marker")
 	}
 }
