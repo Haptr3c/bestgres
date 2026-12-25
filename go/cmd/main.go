@@ -7,6 +7,7 @@ import (
 	"os"
 
 	controller "bestgres/cmd/controller"
+	"bestgres/cmd/job"
 	operator "bestgres/cmd/operator"
 	"bestgres/cmd/pooler"
 
@@ -28,6 +29,8 @@ func main() {
 		pooler.RunPooler()
 	case "init":
 		controller.RunInitController()
+	case "job":
+		job.Run()
 	default:
 		setupLog.Error(fmt.Errorf("invalid MODE environment variable: %s", mode), "unable to determine operation mode")
 		os.Exit(1)

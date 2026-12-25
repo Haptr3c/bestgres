@@ -23,6 +23,13 @@
       "version": "@PGBOUNCER_VERSION@",
       "cpe": "cpe:2.3:a:pgbouncer:pgbouncer:@PGBOUNCER_VERSION@:*:*:*:*:*:*:*",
       "purl": "pkg:github/pgbouncer/pgbouncer@@PGBOUNCER_TAG@"
+    },
+    {
+      "type": "application",
+      "name": "pg_repack",
+      "version": "@PG_REPACK_VERSION@",
+      "cpe": "cpe:2.3:a:reorg:pg_repack:@PG_REPACK_VERSION@:*:*:*:*:postgresql:*:*",
+      "purl": "pkg:github/reorg/pg_repack@ver_@PG_REPACK_VERSION@"
     }
   ]
 }

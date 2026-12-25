@@ -1,0 +1,80 @@
+# Checked models
+
+These are [TLA+](https://lamport.azurewebsites.net/tla/tla.html) models of the steps in Bestgres that can lose data. The
+TLC checker goes through **every** order in which the steps, crashes and stale reads of a model can happen, up to the
+limits in [scenarios](scenarios).
+
+```bash
+formal/check.sh              # all scenarios, about a minute. Needs Java 11
+formal/check.sh drain        # one scenario, with the counterexample if there is one
+formal/check.sh deep         # larger limits, a few minutes
+```
+
+## What this shows, and what it does not
+
+It shows that the **protocol** is right within the limits, if the assumptions below hold. It is not a proof for clusters
+of every size, and not a proof of the Go code: the models are written by hand from the code. PostgreSQL, Citus, Patroni,
+Kubernetes and the storage are assumed to work as described. So you can say:
+
+> The protocols that Bestgres uses to delete a drained worker and to make restore points are model-checked with TLA+,
+> within published limits and assumptions.
+
+You cannot say that Bestgres is proven correct, or free of bugs. Leave out everything that is still open below.
+
+## Results
+
+| Model | What always holds | Limits |
+| --- | --- | --- |
+| [ShardDrain](ShardDrain.tla) | The volumes of a worker are never deleted while Citus has a shard there, **with the fix in PR 15** | 1 retired worker; 1 shard with 3 changes of `spec.shards` and 1 eviction, or 2 shards with 1 change; no coordinator failover |
+| [MoveFailover](MoveFailover.tla) | No confirmed write is lost when shards move and any member fails over, **only with synchronous replication, which is not the default** | 1 shard, 3 writes, 3 moves, 3 failovers |
+| [RebalanceRequest](RebalanceRequest.tla) | An operation is only `Completed` if its rebalance finished | 2 operations, 2 restarts or failovers |
+| [RestorePoint](RestorePoint.tla) | A completed restore point has every distributed transaction on all workers or on none, and everything committed before `status.time` | 2 workers, 2 transactions, or 1 with a restart of the coordinator pod; no failover, no worker being added |
+| [StandbyPromotion](StandbyPromotion.tla) | A promoted standby has everything that is in the bucket, if the bucket works and no pod fails during the promotion | 2 pods, 4 WAL files. Standalone clusters only |
+
+### Problems the models found
+
+| Problem | Scenario | Also seen in |
+| --- | --- | --- |
+| A worker's volumes could be deleted while its pod was running, because the operator trusted a report from a moment without pods | `drain-before-pr15` | the Go code, in a unit test |
+| With asynchronous replication, a failover right after a shard moved can lose data that had long been replicated, or the whole shard | `move-default-worker`, `move-default-coordinator`, `drain-async-coordinator` | model only |
+| The last requested rebalance runs again after every restart or failover of the coordinator | `request-runs-again` | model only |
+| A restore whose container is killed while WAL is replayed comes up healthy at the wrong point | `restore-interrupted` | Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes |
+| A restore point can miss a worker that joins at that moment | `point-worker-joins` | model only |
+| A restore point can be `Completed` although a failover removed it, or be lost by a later one | `point-failover`, `point-failover-later` | model only |
+| A standby that is promoted while the bucket has an error, or whose leader fails just then, silently misses WAL that is in the bucket | `standby-bucket-error`, `standby-failover` | bucket error: Patroni 4.1.6 with PostgreSQL 16, outside Kubernetes. Leader failure: model only |
+
+For each of them there is a scenario with a fix that holds: `drain`, `move-synchronous`, `request-cleared`,
+`point-fixed`, `restore-fixed` and `standby-fixed`. Whether the code has that fix is not something the checker can tell.
+
+## Assumptions
+
+All models:
+
+- Kubernetes updates are atomic and refuse an old `resourceVersion`. Informer caches can be arbitrarily late, but do not go back.
+- One operator runs at a time.
+- A pod that is gone from the API is not running. This is wrong if someone deletes a pod by force while its node is unreachable.
+- Volumes and the backup bucket keep what was written to them.
+- Clocks are not modelled. Anything that takes time can take any time.
+
+Per model:
+
+- **ShardDrain:** Citus refuses to remove a node that has shards, and a shard is only placed on a worker that answers.
+  People do not change `pg_dist_node`, the StatefulSet or `spec.instances` of a worker by hand. Except for
+  `drain-async-coordinator`, a coordinator failover loses no transactions.
+- **MoveFailover:** a move fails if one of its members fails over before it commits. Clients write through the
+  coordinator. "Synchronous" means Patroni's `synchronous_mode`, and that nobody cancels a commit that waits for the replica.
+- **RebalanceRequest:** automatic rebalancing is off. The coordinator pod reads the request and starts the job in one step.
+- **RestorePoint:** Citus 14.4, where `citus_create_restore_point` blocks commits on all nodes. Older versions block
+  them only on the coordinator. Transactions on a single shard are not ordered across workers, which is how Citus works.
+- **InterruptedRestore:** pgBackRest restores `pg_control` last, so Patroni does not start from half the files.
+- **StandbyPromotion:** the source is stopped or lost before the promotion. Bestgres does not check that, so two
+  clusters can accept writes if it is not. In `standby-fixed`, a promotion waits for every pod. If it
+  does not wait for a pod that is disconnected, and that pod then takes over, changes can still be missing.
+
+## Changing the code
+
+The comment at the top of each model names the code it follows. If you change that code, change the model with it, and run
+the checks. A model that no longer matches the code proves nothing.
+
+In `scenarios`, `breaks` means that TLC has to find a counterexample. The `Never...` checks are of that kind: they show
+that a model gets to the interesting states at all, because a model in which nothing happens has no errors either.

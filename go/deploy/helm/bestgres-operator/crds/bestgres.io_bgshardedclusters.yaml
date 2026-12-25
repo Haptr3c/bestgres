@@ -331,6 +331,12 @@ spec:
                         description: Restore to this moment
                         format: date-time
                         type: string
+                      targetTimeline:
+                        description: Follow this timeline instead of the newest one.
+                          Every failover starts a new timeline.
+                        format: int64
+                        minimum: 1
+                        type: integer
                     required:
                     - repository
                     type: object
@@ -473,6 +479,12 @@ spec:
                         description: Restore to this moment
                         format: date-time
                         type: string
+                      targetTimeline:
+                        description: Follow this timeline instead of the newest one.
+                          Every failover starts a new timeline.
+                        format: int64
+                        minimum: 1
+                        type: integer
                     required:
                     - repository
                     type: object
@@ -567,6 +579,12 @@ spec:
                           description: Restore to this moment
                           format: date-time
                           type: string
+                        targetTimeline:
+                          description: Follow this timeline instead of the newest
+                            one. Every failover starts a new timeline.
+                          format: int64
+                          minimum: 1
+                          type: integer
                       required:
                       - repository
                       type: object
@@ -878,6 +896,12 @@ spec:
                         description: Restore to this moment
                         format: date-time
                         type: string
+                      targetTimeline:
+                        description: Follow this timeline instead of the newest one.
+                          Every failover starts a new timeline.
+                        format: int64
+                        minimum: 1
+                        type: integer
                     required:
                     - repository
                     type: object
