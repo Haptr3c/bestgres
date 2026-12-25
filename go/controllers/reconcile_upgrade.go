@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"os"
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
@@ -31,6 +32,10 @@ const (
 	upgradeJobRetries = 3
 	// upgradeJobsKept is how long the logs of an upgrade stay
 	upgradeJobsKept = 24 * time.Hour
+
+	// majorUpgradesVariable turns on upgrades to a new major version. They are off, because a failure of the
+	// primary during an upgrade can lose writes or keep the cluster down. Only the tests turn them on.
+	majorUpgradesVariable = "UNSAFE_MAJOR_UPGRADES"
 
 	// notRequested is the reason why a new default image with another major version is not used
 	notRequested = "spec.image.tag is not set"
@@ -275,6 +280,11 @@ func (r *BGClusterReconciler) checkImage(ctx context.Context, bgCluster *bestgre
 	case to.Major < from.Major:
 		upgrade.Phase = bestgresv1.UpgradeFailed
 		return fmt.Sprintf("PostgreSQL cannot go back from version %s to %s. Restore a backup into a new cluster instead", from.Version, to.Version), nil
+	}
+	if os.Getenv(majorUpgradesVariable) != "true" {
+		upgrade.Phase = bestgresv1.UpgradeFailed
+		return fmt.Sprintf("PostgreSQL %s keeps running, because this version of Bestgres does not upgrade databases to a new major version yet. Set spec.image.tag to %s",
+			from.Version, status.Image), nil
 	}
 	if followsSource(bgCluster) {
 		upgrade.Phase = bestgresv1.UpgradeFailed
