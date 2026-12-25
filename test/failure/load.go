@@ -191,12 +191,12 @@ func (o *Op) saw(list []int64) { o.Length, o.Digest = len(list), digest(list) }
 func (c *connection) run(op *Op) error {
 	ctx, cancel := context.WithTimeout(context.Background(), opLimit)
 	defer cancel()
-	row := c.QueryRow(ctx, readSQL, op.Key)
+	sql, args := readSQL, []any{op.Key}
 	if op.Kind == "append" {
-		row = c.QueryRow(ctx, appendSQL, op.Key, op.Value)
+		sql, args = appendSQL, []any{op.Key, op.Value}
 	}
 	var list []int64
-	err := row.Scan(&list, &op.Timeline, &op.Server, &op.Replica)
+	err := c.QueryRow(ctx, sql, args...).Scan(&list, &op.Timeline, &op.Server, &op.Replica)
 	op.saw(list)
 	return err
 }
