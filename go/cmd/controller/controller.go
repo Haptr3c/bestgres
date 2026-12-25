@@ -69,8 +69,8 @@ func RunController() {
 		go newCitusManager(bgCluster, c).run()
 		go runRestorePointLoop(c, bgCluster)
 	}
-	// Before the cluster is reported as initialized, so that the pooler works from then on
-	access := &poolerAccess{client: c, cluster: bgCluster.Name}
+	// Before the cluster is reported as initialized, so that logins work from then on
+	access := &accessManager{client: c, bgCluster: bgCluster}
 	access.update(context.Background())
 	go access.run()
 

@@ -19,6 +19,14 @@ Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with th
 - **Failover:** the pooler follows the primary, and clients wait in the meantime. Transactions that were running are lost, as without a pooler.
 - **Changes** to `pooler` replace the pods one by one. A pod that stops lets running transactions finish for up to a minute, and then closes its connections, so clients have to be able to reconnect.
 
+## Users of sharded clusters
+
+Citus nodes log in to each other as the user who runs the query, and need the password for that. This is set up for `admin`. For another user, create it on the coordinator, and then run this as `postgres` on the coordinator and on every worker, also on workers that you add later:
+
+```sql
+INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) VALUES (0, 'app', 'password=<password>');
+```
+
 ## Transaction mode
 
 A client has a server connection only during a transaction, so many clients share a few connections. Prepared statements work if the driver uses the protocol for them, as most do. These need `mode: session` or the Service `<name>`:

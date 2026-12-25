@@ -60,8 +60,9 @@ if sql db app app-secret "SELECT * FROM bestgres_pooler.user_lookup('admin')" 2>
 
 step "Many clients share few server connections, also with prepared statements"
 kubectl exec client -- env PGPASSWORD=app-secret pgbench -h db -U app -i -q postgres
-kubectl exec client -- env PGPASSWORD=app-secret pgbench -h db-pooler -U app -n -S -M prepared -c 100 -j 4 -T 10 postgres | tee /dev/stderr |
-  grep -q 'number of failed transactions: 0 ' || fail "transactions failed"
+result="$(kubectl exec client -- env PGPASSWORD=app-secret pgbench -h db-pooler -U app -n -S -M prepared -c 100 -j 4 -T 10 postgres)"
+echo "$result"
+grep -q 'number of failed transactions: 0 ' <<<"$result" || fail "transactions failed"
 servers="$(sql db postgres "$(password db superuser)" "SELECT count(*) FROM pg_stat_activity WHERE usename = 'app'")"
 ((servers > 0 && servers <= 6)) || fail "expected at most 6 server connections, got $servers"
 
