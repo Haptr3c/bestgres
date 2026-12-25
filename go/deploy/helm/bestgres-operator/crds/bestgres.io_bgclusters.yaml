@@ -16,7 +16,26 @@ spec:
     singular: bgcluster
   scope: Namespaced
   versions:
-  - name: v1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.instances
+      name: Instances
+      type: integer
+    - jsonPath: .status.readyInstances
+      name: Ready
+      type: integer
+    - jsonPath: .status.primary
+      name: Primary
+      type: string
+    - jsonPath: .status.phase
+      name: Status
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1
     schema:
       openAPIV3Schema:
         description: BGCluster is the Schema for the bgclusters API
@@ -156,6 +175,67 @@ spec:
                 items:
                   type: string
                 type: array
+              extensions:
+                description: |-
+                  Extensions that are not in the database image. Each one is an image that is mounted next to it.
+                  Changing this restarts the instances one after the other.
+                items:
+                  description: ExtensionSpec adds the files of an extension to the
+                    database without changing the database image
+                  properties:
+                    create:
+                      description: |-
+                        Extensions to create, and to update when the image has a newer version, such as vector. They are
+                        never dropped. Without this, run CREATE EXTENSION yourself.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      type: array
+                    databases:
+                      description: |-
+                        Databases to create them in. The default is postgres, or the Citus database of a sharded cluster.
+                        A database that does not exist yet gets them once it does.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      type: array
+                    image:
+                      description: |-
+                        Image with the control and SQL files in /share/extension and the libraries in /lib. It has to be
+                        built for the PostgreSQL major version, Linux distribution and architecture of the database image.
+                      minLength: 1
+                      type: string
+                    imagePullPolicy:
+                      description: When to pull the image. The default is Always for
+                        the tag latest and otherwise IfNotPresent.
+                      enum:
+                      - Always
+                      - IfNotPresent
+                      - Never
+                      type: string
+                    name:
+                      description: Name of the mount, unique in the cluster. The image
+                        is mounted at /extensions/<name>.
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    sharedPreloadLibraries:
+                      description: Libraries to load when Postgres starts, for extensions
+                        that ask for it
+                      items:
+                        pattern: ^[A-Za-z0-9_.-]+$
+                        type: string
+                      type: array
+                  required:
+                  - image
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               image:
                 description: ImageSpec defines the Image-specific configuration
                 properties:
@@ -338,10 +418,102 @@ spec:
                 required:
                 - archiving
                 type: object
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              extensions:
+                description: State of each entry of spec.extensions. In a sharded
+                  cluster, the coordinator has it.
+                items:
+                  description: ExtensionStatus describes one entry of spec.extensions
+                  properties:
+                    message:
+                      description: What it is waiting for, or what went wrong
+                      type: string
+                    name:
+                      type: string
+                    ready:
+                      description: Whether every instance has the image and the extensions
+                        are created and up to date
+                      type: boolean
+                  required:
+                  - name
+                  - ready
+                  type: object
+                type: array
+              message:
+                description: What is wrong or what the cluster is waiting for
+                type: string
               nodes:
                 items:
                   type: string
                 type: array
+              observedGeneration:
+                description: Generation of the specification that this status describes
+                format: int64
+                type: integer
+              phase:
+                description: Creating, Ready, Degraded, Unavailable, Stopped or Error
+                type: string
+              primary:
+                description: Pod that accepts writes
+                type: string
               readyInstances:
                 description: Number of instances that are ready to serve connections
                 format: int32

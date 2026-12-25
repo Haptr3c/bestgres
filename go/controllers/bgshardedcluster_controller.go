@@ -6,8 +6,10 @@ import (
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,6 +27,7 @@ const (
 	shardedClusterReady       = "Ready"
 	shardedClusterProgressing = "Progressing"
 	shardedClusterUnsupported = "Unsupported"
+	shardedClusterError       = "Error"
 )
 
 // Values of the state field of a shard
@@ -40,6 +43,7 @@ type BGShardedClusterReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
+	Recorder  events.EventRecorder
 	// APIReader reads from the API server, for the few decisions that a stale cache must not make
 	APIReader client.Reader
 }
@@ -61,13 +65,27 @@ func (r *BGShardedClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	bgShardedCluster := &bestgresv1.BGShardedCluster{}
 	err := r.Get(ctx, req.NamespacedName, bgShardedCluster)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
+	result, err := r.reconcileCluster(ctx, bgShardedCluster)
+	if err == nil || isTransient(err) || !bgShardedCluster.DeletionTimestamp.IsZero() {
+		return result, err
+	}
+	status := bgShardedCluster.Status.DeepCopy()
+	status.Status = shardedClusterError
+	status.Message = err.Error()
+	if statusErr := r.setStatus(ctx, bgShardedCluster, status); statusErr != nil {
+		log.FromContext(ctx).Error(statusErr, "Failed to report the problem in the status")
+	}
+	return result, err
+}
+
+func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
 
 	legacy, err := r.legacyMembers(ctx, bgShardedCluster)
 	if err != nil {
@@ -160,7 +178,9 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		CoordinatorCluster: topology.CoordinatorName(bgShardedCluster.Name),
 		WorkerClusters:     workerClusters,
 		Message:            problem,
+		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
 	}
+	available := true
 	progressing := func(message string) {
 		if status.Message == "" {
 			status.Message = message
@@ -176,7 +196,19 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		}
 		// A member that was just created may not be in the cache yet
 		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances {
-			progressing("waiting for " + name)
+			message := "waiting for " + name
+			if member.Status.Message != "" {
+				message += ": " + member.Status.Message
+			}
+			progressing(message)
+		}
+		if !meta.IsStatusConditionTrue(member.Status.Conditions, bestgresv1.ConditionAvailable) {
+			available = false
+		}
+		for _, extension := range member.Status.Extensions {
+			if !extension.Ready && status.Message == "" {
+				status.Message = "extension " + extension.Name + ": " + extension.Message
+			}
 		}
 	}
 
@@ -215,6 +247,11 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 			State: rebalance.State, Done: int32(rebalance.Done), Total: int32(rebalance.Total), Message: rebalance.Message,
 		}
 	}
+	if available {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, true, "PrimariesReady", "the coordinator and all workers accept writes")
+	} else {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, false, "PrimaryMissing", "the coordinator or a worker does not accept writes")
+	}
 	status.Initialized = bgShardedCluster.Status.Initialized || status.Status == shardedClusterReady
 	return r.setStatus(ctx, bgShardedCluster, status)
 }
@@ -223,11 +260,21 @@ func (r *BGShardedClusterReconciler) setStatus(ctx context.Context, bgShardedClu
 	if status.WorkerClusters == nil {
 		status.WorkerClusters = []string{}
 	}
+	status.Message = shorten(status.Message)
+	status.ObservedGeneration = bgShardedCluster.Generation
+	setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionReady, status.Status == shardedClusterReady, status.Status, status.Message)
 	if reflect.DeepEqual(*status, bgShardedCluster.Status) {
 		return nil
 	}
+	before := bgShardedCluster.Status.Status
 	bgShardedCluster.Status = *status
-	return r.Status().Update(ctx, bgShardedCluster)
+	if err := r.Status().Update(ctx, bgShardedCluster); err != nil {
+		return err
+	}
+	if status.Status != before {
+		recordPhase(r.Recorder, bgShardedCluster, status.Status, status.Message, status.Status == shardedClusterReady || status.Status == shardedClusterProgressing)
+	}
+	return nil
 }
 
 // roleChanged lets through failovers. The report of the new primary counts from then on.
