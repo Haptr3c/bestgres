@@ -31,7 +31,7 @@ func (r *BGDbOpsReconciler) reconcileDbJob(ctx context.Context, bgDbOps *bestgre
 
 	job := &batchv1.Job{}
 	name := uniqueName(bgDbOps)
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: bgDbOps.Namespace}, job)
+	err := r.getCurrent(ctx, types.NamespacedName{Name: name, Namespace: bgDbOps.Namespace}, job)
 	if errors.IsNotFound(err) {
 		if bgDbOps.Status.Job != "" {
 			return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, "the Job was deleted")
@@ -44,7 +44,6 @@ func (r *BGDbOpsReconciler) reconcileDbJob(ctx context.Context, bgDbOps *bestgre
 			return ctrl.Result{}, err
 		}
 		log.FromContext(ctx).Info("Creating Job", "Job.Name", name)
-		// The cache may not show a Job that was just created
 		return ctrl.Result{RequeueAfter: restartPollInterval}, client.IgnoreAlreadyExists(r.Create(ctx, job))
 	}
 	if err != nil {

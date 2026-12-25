@@ -373,11 +373,106 @@ spec:
                 - message: set at most one of targetTime, targetName and targetLSN
                   rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
                     x).size() <= 1'
+              standby:
+                description: Create the cluster as a read-only copy that follows another
+                  cluster, usually in another region
+                properties:
+                  credentialsSecret:
+                    description: |-
+                      Secret with the source cluster's passwords, under the keys "superuser-password",
+                      "replication-password" and "admin-password". It is a copy of the Secret that has the name of
+                      the source cluster. The standby has the same database roles, so it needs the same passwords.
+                    minLength: 1
+                    type: string
+                  force:
+                    description: |-
+                      Promote even if the repository cannot be read or its changes cannot be applied. Changes that
+                      were not applied yet are lost.
+                    type: boolean
+                  processMax:
+                    default: 4
+                    description: Number of processes used to fetch files
+                    format: int32
+                    maximum: 999
+                    minimum: 1
+                    type: integer
+                  promote:
+                    default: false
+                    description: |-
+                      Stop following the source and accept writes. This cannot be undone. It does not stop the
+                      source, so make sure that nothing writes to it any more. The promotion waits until all changes
+                      in the repository are applied.
+                    type: boolean
+                  repository:
+                    description: The source cluster's backups
+                    properties:
+                      encryptionSecret:
+                        description: |-
+                          Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                          changed later, and backups cannot be read if it is lost.
+                        type: string
+                      path:
+                        description: |-
+                          Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                          Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                      s3:
+                        description: S3Repository describes a bucket on S3 or a compatible
+                          service.
+                        properties:
+                          bucket:
+                            pattern: ^[A-Za-z0-9.-]+$
+                            type: string
+                          caSecret:
+                            description: Secret whose "ca.crt" key is trusted for
+                              the endpoint's certificate
+                            type: string
+                          credentialsSecret:
+                            description: |-
+                              Secret with the keys "access-key-id" and "secret-access-key".
+                              Leave out to use the credentials of the node's instance role.
+                            type: string
+                          endpoint:
+                            description: Host name, with an optional port. The service
+                              must use TLS.
+                            pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                            type: string
+                          pathStyle:
+                            description: Put the bucket in the path instead of the
+                              host name, as most self-hosted services need
+                            type: boolean
+                          region:
+                            pattern: ^[A-Za-z0-9-]+$
+                            type: string
+                        required:
+                        - bucket
+                        - endpoint
+                        - region
+                        type: object
+                    required:
+                    - s3
+                    type: object
+                required:
+                - credentialsSecret
+                - promote
+                - repository
+                type: object
+                x-kubernetes-validations:
+                - message: repository.path is required, and is the path of the source
+                    cluster's backups
+                  rule: has(self.repository.path)
+                - message: a promoted cluster cannot become a standby again. Create
+                    a new standby instead
+                  rule: '!oldSelf.promote || self.promote'
+                - message: force only works together with promote
+                  rule: '!has(self.force) || !self.force || self.promote'
               volumeSpec:
                 description: VolumeSpec defines the volume configuration
                 properties:
                   persistentVolumeSize:
-                    description: The size of the persistent volume
+                    description: The size of the persistent volume. It can be raised
+                      if the storage class allows volume expansion.
                     type: string
                   storageClass:
                     description: The storage class to use for the persistent volume.
@@ -390,6 +485,14 @@ spec:
             - instances
             - volumeSpec
             type: object
+            x-kubernetes-validations:
+            - message: set restore or standby, not both
+              rule: '!has(self.restore) || !has(self.standby)'
+            - message: standby can only be set when the cluster is created
+              rule: has(oldSelf.standby) || !has(self.standby)
+            - message: standby can only be removed after the cluster was promoted.
+                Set standby.promote to promote it
+              rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
           status:
             description: BGClusterStatus defines the observed state of BGCluster
             properties:
@@ -511,7 +614,8 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Creating, Ready, Degraded, Unavailable, Stopped or Error
+                description: Creating, Ready, Updating, Degraded, Unavailable, Stopped
+                  or Error
                 type: string
               primary:
                 description: Pod that accepts writes
@@ -520,6 +624,38 @@ spec:
                 description: Number of instances that are ready to serve connections
                 format: int32
                 type: integer
+              standby:
+                description: StandbyStatus reports how far a standby cluster has followed
+                  its source
+                properties:
+                  lastTransactionTime:
+                    description: |-
+                      When the newest transaction in the standby was committed on the source. Transactions after
+                      it are lost if the source is lost now. It stays the same while nothing is written to the source.
+                    format: date-time
+                    type: string
+                  message:
+                    description: Why the standby cannot follow its source, or what
+                      a promotion waits for
+                    type: string
+                  pendingSegments:
+                    description: WAL segments that are in the repository and still
+                      have to be applied
+                    format: int64
+                    type: integer
+                  phase:
+                    description: StandbyPhase is the state of a standby cluster
+                    type: string
+                  promotionTime:
+                    description: When it was promoted
+                    format: date-time
+                    type: string
+                  replayedLSN:
+                    description: WAL position up to which changes were applied
+                    type: string
+                required:
+                - pendingSegments
+                type: object
             required:
             - nodes
             type: object

@@ -27,6 +27,10 @@ func init() {
 // RunController is the main entry point for the controller
 func RunController() {
 	if os.Getpid() == 1 {
+		if err := takeVolume(volumePath, socketDirectory); err != nil {
+			log.Printf("Error taking the volume: %v", err)
+			os.Exit(1)
+		}
 		superviseSelf()
 	}
 
@@ -63,6 +67,9 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
+	if primary {
+		ensurePasswords(isPartOfShardedCluster(bgCluster))
+	}
 	retry("record that the database is complete", data.complete)
 	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
 		retry("connect the restored member to the others", func(ctx context.Context) error {
@@ -78,6 +85,9 @@ func RunController() {
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
 
+	if bgCluster.Spec.Standby != nil {
+		go runStandbyLoop(c, bgCluster.Name)
+	}
 	// The workers of a sharded cluster get their extensions from the coordinator, through Citus
 	if !isPartOfShardedCluster(bgCluster) || isCoordinatorNode(bgCluster) {
 		go newExtensionRunner(c, bgCluster).run()
