@@ -34,6 +34,6 @@ status=0
 wait $safe || status=1
 wait $fast || status=1
 # These hit both clusters, so they run alone. Without the API, writes go on as if nothing happened.
-/tmp/failure -cluster safe -out "$out" -faults api-server-down -max-outage 5s || status=1
+/tmp/failure -cluster safe -out "$out" -faults api-server-down,api-server-stalls -max-outage 5s || status=1
 /tmp/failure -cluster safe -out "$out" -faults api-down-then-cut-off,api-down-then-freeze-patroni || status=1
 exit $status

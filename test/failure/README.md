@@ -35,6 +35,7 @@ After every fault, all instances must recover by themselves and hold the same da
 | `kill-replica`, `freeze-replica` | the same for a replica |
 | `move-shards-then-kill`, `move-shards-then-cut-off` | two shards move to a worker, which then breaks at once. Sharded clusters only |
 | `api-server-down` | nobody reaches the Kubernetes API |
+| `api-server-stalls` | the Kubernetes API hangs 12 times for 8 to 10.5 seconds, so that it carries out requests that Patroni has given up on |
 | `api-down-then-kill`, `-freeze-pod`, `-freeze-patroni`, `-cut-off` | the same, and the primary breaks 45 seconds later. The API comes back after 5 more, so that a replica can take over |
 
 The last two rows hit every database in the Kubernetes cluster, so they only run when asked for.
