@@ -17,6 +17,28 @@ STREAM_ROWS=$((SIZE_GB * 1000000000 / ROW_BYTES / STREAMS))
 
 mb_per_second() { awk -v b="$1" -v s="$2" 'BEGIN { printf "%.1f", b / 1e6 / s }'; }
 
+# verify <test> <cluster>: compares every row with what was loaded. A query that ends with an error says
+# nothing about the data, so it runs again once the cluster is ready.
+verify() {
+  local attempt actual start
+  for attempt in 1 2 3; do
+    start="$(now)"
+    if actual="$(checksum "$2")"; then
+      if [[ "$actual" != "$expected" ]]; then
+        record "$1" verified=no expected="$expected" actual="$actual"
+        fail "the data is not what it should be"
+      fi
+      record "$1" verified=yes attempts="$attempt" seconds="$(since "$start")"
+      return
+    fi
+    echo "$(date -u +%T) attempt $attempt to read every row ended with an error"
+    sleep 20 # until the status shows what went wrong
+    wait_ready "$TIMEOUT" "$2" "$SHARDS"
+  done
+  record "$1" verified=unknown attempts="$attempt"
+  fail "could not read every row, so nothing is known about the data"
+}
+
 start_client
 start_repository
 
@@ -78,8 +100,8 @@ if [[ "$GROW" == yes ]]; then
   moved="$(sql "$NAME" "SELECT sum(shard_size) FROM citus_shards WHERE nodename = (SELECT nodename FROM pg_dist_node WHERE groupid = $((SHARDS + 1)) AND noderole = 'primary')")"
   record grow workers=$((SHARDS + 1)) joined_seconds="$joined" seconds="$seconds" gigabytes_moved="$(awk -v b="$moved" 'BEGIN { printf "%.1f", b / 1e9 }')" mb_per_second="$(mb_per_second "$moved" "$(awk -v a="$seconds" -v b="$joined" 'BEGIN { print a - b }')")" writes="$writes" failed_writes="$failed" longest_write_gap="$outage" lost_writes="$lost"
   [[ "$lost" == 0 ]] || fail "$lost confirmed writes are gone"
-  [[ "$(checksum "$NAME")" == "$expected" ]] || fail "the data changed while shards moved"
   SHARDS=$((SHARDS + 1))
+  verify grow_check "$NAME"
 fi
 
 members=("$NAME-coordinator")
@@ -169,9 +191,9 @@ start="$(now)"
 sharded "$NAME-copy" "$SHARDS" no "restore: $restore"
 wait_ready "$TIMEOUT" "$NAME-copy" "$SHARDS"
 seconds="$(since "$start")"
-[[ "$(checksum "$NAME-copy")" == "$expected" ]] || fail "the restored data is not that of the restore point"
 bytes="$(table_bytes "$NAME-copy")"
-record restore gigabytes="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }')" seconds="$seconds" mb_per_second="$(mb_per_second "$bytes" "$seconds")" verified=yes
+record restore gigabytes="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }')" seconds="$seconds" mb_per_second="$(mb_per_second "$bytes" "$seconds")"
+verify restore_check "$NAME-copy"
 
 # Last, because the results above should not depend on it. The copy is a cluster like any other.
 crashed="$NAME-copy-worker-$((SHARDS - 1))"

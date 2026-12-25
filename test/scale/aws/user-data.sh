@@ -66,13 +66,17 @@ docker buildx build --load --progress=plain --provenance=false -t docker.io/best
 docker buildx build --load --progress=plain --provenance=false -t bestgres/postgres:e2e images/postgres >/data/results/build-postgres.log 2>&1
 wait $!
 
+# etcd gets the root disk. On the data disks, a full scan can make it wait until the Kubernetes API stops answering.
+mkdir -p /var/lib/kind-etcd
 cat > /tmp/kind.yaml <<YAML
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
 - role: control-plane
   kubeadmConfigPatches: ["{kind: KubeletConfiguration, containerLogMaxSize: 200Mi}"]
-  extraMounts: [{hostPath: /data/volumes, containerPath: /var/local-path-provisioner}]
+  extraMounts:
+  - {hostPath: /data/volumes, containerPath: /var/local-path-provisioner}
+  - {hostPath: /var/lib/kind-etcd, containerPath: /var/lib/etcd}
 YAML
 kind create cluster --config /tmp/kind.yaml --wait 180s
 kind load docker-image docker.io/bestgres/operator:e2e bestgres/postgres:e2e
