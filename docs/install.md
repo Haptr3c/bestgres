@@ -1,0 +1,74 @@
+# Install, configure and upgrade
+
+## What gets installed
+
+The chart installs one operator pod, a ServiceAccount, and a Role that is limited to the namespace of
+the release. The operator only manages clusters in that namespace, so install it once for each
+namespace that needs databases.
+
+The CRDs are the only cluster-wide part. An administrator has to create them once. After that, someone with
+full rights in a single namespace (a Role with `*`, the built-in `admin` role is not enough) can install the operator there:
+
+```bash
+# Administrator, once for each version
+kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/bestgres/releases/latest/download/crds.yaml
+# Owner of the namespace
+helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n my-team --skip-crds
+```
+
+## Options
+
+| Value | Default | |
+|---|---|---|
+| `databaseImage` | the image this version was tested with | Used by every cluster without `spec.image.tag`. Changing it restarts those clusters |
+| `image.repository`, `image.tag` | the published operator image | |
+| `imagePullSecrets` | none | For a private registry. Also used for database pods |
+| `resources`, `nodeSelector`, `tolerations`, `affinity`, `labels` | | For the operator pod |
+
+## Upgrade
+
+Helm does not update CRDs, so apply them first:
+
+```bash
+version=0.1.0
+kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/bestgres/releases/download/v$version/crds.yaml
+helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres --version $version
+```
+
+An upgrade restarts the database pods one at a time, because each pod runs a part of the operator. Clusters
+without `spec.image.tag` also move to the database image of the new version. Set the tag to decide yourself
+when that happens. Clusters with a single instance are unavailable while their pod restarts.
+
+## Air-gapped clusters
+
+Copy two images and the chart to your registry. The release notes list the exact names.
+
+```bash
+helm install bestgres-operator oci://registry.example.com/charts/bestgres-operator -n bestgres \
+  --set image.repository=registry.example.com/bestgres/operator \
+  --set databaseImage=registry.example.com/bestgres/postgres:18
+```
+
+## Verify where an image came from
+
+Releases carry a signed statement that ties the operator image and the chart to the commit and workflow
+that built them:
+
+```bash
+gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.1.0 --repo Haptr3c/bestgres
+```
+
+## Other database images
+
+Spilo images work if you set `runAsRoot: true` next to the image tag, because they start as root. Sharded
+clusters need Citus 11.2 or later and Patroni 3.0 or later in the image.
+
+## Uninstall
+
+Delete the clusters first, while the operator is running. Volumes of a `BGCluster` stay until you delete them.
+
+```bash
+kubectl delete bgshardedclusters,bgclusters --all -n bestgres
+helm uninstall bestgres-operator -n bestgres
+kubectl delete pvc --all -n bestgres   # deletes the data
+```

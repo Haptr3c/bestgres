@@ -7,7 +7,4 @@ spec:
   instances: 2
   volumeSpec:
     persistentVolumeSize: "1Gi"
-    storageClass: "hostpath"
   patroniLogLevel: "INFO"
-  image:
-    tag: bestgres/postgres:18

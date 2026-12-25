@@ -9,13 +9,7 @@ spec:
     instances: 1
     volumeSpec:
       persistentVolumeSize: 1Gi
-      storageClass: hostpath
-    image:
-      tag: bestgres/postgres:18
   workers:
     instances: 1
     volumeSpec:
       persistentVolumeSize: 1Gi
-      storageClass: hostpath
-    image:
-      tag: bestgres/postgres:18

@@ -6,7 +6,8 @@
 # removes it. Findings without a fix are listed but do not fail the scan.
 #
 # The scanners are downloaded from their GitHub releases and checked against the
-# hashes below. Set SCAN_CACHE to keep them between runs.
+# hashes below. Set SCAN_CACHE to keep them between runs, and SBOM_COMPONENTS to
+# scan another image than the database image.
 set -euo pipefail
 
 image=$1
@@ -54,7 +55,7 @@ fetch grype "https://github.com/anchore/grype/releases/download/v0.124.0/grype_0
   -o "spdx-json=$out/sbom.spdx.json" -o "syft-json=$out/sbom.syft.json"
 
 status=0
-for name in postgresql citus pgbackrest patroni; do
+for name in ${SBOM_COMPONENTS-postgresql citus pgbackrest patroni}; do
   grep -q "\"name\": *\"$name\"" "$out/sbom.spdx.json" || { echo "The SBOM does not list $name" >&2; status=1; }
 done
 

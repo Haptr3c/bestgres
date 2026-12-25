@@ -1,7 +1,3 @@
-{{/*
-Comment here
-*/}}
-
 {{- define "name" -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
@@ -15,12 +11,11 @@ Comment here
 {{- end -}}
 {{- end -}}
 
-
 {{- define "labels" -}}
-{{- if .Values.labels -}}
-{{- toYaml .Values.labels -}}
-{{- end -}}
-app.kubernetes.io/version: {{ .Chart.AppVersion }}
+{{- with .Values.labels }}
+{{- toYaml . }}
+{{ end -}}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end -}}
 
 {{- define "selectorLabels" -}}
