@@ -5,6 +5,7 @@ import (
 	"bestgres/topology"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,21 +51,16 @@ func checkAnnotation(bgCluster *bestgresv1.BGCluster, annotation string) string 
 	return bgCluster.Annotations[annotation]
 }
 
-// annotatePod sets annotations on this pod. It sends a patch, because Patroni keeps updating other
-// annotations of the same pod.
-func annotatePod(c client.Client, annotations map[string]string) error {
-	pod := &corev1.Pod{}
-	if err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod); err != nil {
-		return fmt.Errorf("failed to get pod: %w", err)
+// updateAnnotations sets annotations of a pod. It patches only these annotations, because Patroni
+// keeps changing others on the same pod, and a full update would fail when both happen at once.
+func updateAnnotations(c client.Client, podName, namespace string, annotations map[string]string) error {
+	log.Printf("Updating annotations: %v", annotations)
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": annotations}})
+	if err != nil {
+		return err
 	}
-	original := pod.DeepCopy()
-	if pod.Annotations == nil {
-		pod.Annotations = map[string]string{}
-	}
-	for key, value := range annotations {
-		pod.Annotations[key] = value
-	}
-	if err := c.Patch(context.TODO(), pod, client.MergeFrom(original)); err != nil {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: namespace}}
+	if err := c.Patch(context.TODO(), pod, client.RawPatch(types.MergePatchType, patch)); err != nil {
 		return fmt.Errorf("failed to patch pod: %w", err)
 	}
 	return nil

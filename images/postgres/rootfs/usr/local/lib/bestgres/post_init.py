@@ -12,20 +12,18 @@ def leave_source_cluster(connstring):
     """Make a restored member of a sharded cluster forget the members of its source.
 
     It has their addresses and password, and they may still be running. The operator restores it
-    with a setting that blocks all connections between members, which is lifted here once there is
-    nothing left to connect to. Patroni then registers the new addresses.
+    with a setting that blocks all connections between members, and lifts that after this. Patroni
+    then registers the new addresses.
     """
     connection = psycopg2.connect(connstring)
-    connection.autocommit = True
-    with connection.cursor() as cursor:
+    with connection, connection.cursor() as cursor:
         cursor.execute("SELECT current_setting('citus.node_conninfo', true)")
         if "bestgres-restoring" not in (cursor.fetchone()[0] or ""):
             return
         cursor.execute("SELECT datname FROM pg_database WHERE datallowconn")
         for (database,) in cursor.fetchall():
             forget_members(make_dsn(connstring, dbname=database))
-        cursor.execute("ALTER SYSTEM RESET citus.node_conninfo")
-        cursor.execute("SELECT pg_reload_conf()")
+    connection.close()
 
 
 def forget_members(connstring):
