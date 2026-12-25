@@ -124,8 +124,6 @@ func (s *simulation) fail(format string, args ...any) {
 var knownProblems = []struct {
 	name, pattern string
 }{
-	{name: "a cluster that is deleted while it starts, and created again at once, finds two different databases",
-		pattern: `was initialized after its BGCluster was deleted`},
 	{name: "a worker that is wanted again while it is being deleted finds half of its old state",
 		pattern: `pod sh-worker-\S+ is not ready \(database &\{system:\}`},
 	{name: "a stale cache lets the operator miss a volume of a deleted worker",
