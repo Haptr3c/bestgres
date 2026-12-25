@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var credentialKeys = []string{"superuser-password", "replication-password", "admin-password"}
+var credentialKeys = []string{"superuser-password", "replication-password", "admin-password", "pooler-password"}
 
 func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	// Members of a sharded cluster use the Secret owned by the BGShardedCluster

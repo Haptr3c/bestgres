@@ -56,6 +56,10 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 
 `kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).
 
+## Connection pooling
+
+Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
+
 ## Principles
 
 - Minimal dependencies for security and simplicity

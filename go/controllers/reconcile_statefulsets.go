@@ -268,6 +268,7 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 		{Name: "PGPASSWORD_SUPERUSER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password"}}},
 		{Name: "PGPASSWORD_STANDBY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "replication-password"}}},
 		{Name: "PGPASSWORD_ADMIN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "admin-password"}}},
+		{Name: "PGPASSWORD_POOLER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "pooler-password"}}},
 		{Name: "PGROOT", Value: "/home/postgres/pgdata/pgroot"},
 		{Name: "SPILO_CONFIGURATION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name + "-postgres-config"}, Key: "postgres.yaml"}}},
 	}

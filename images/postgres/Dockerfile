@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Bestgres database image: PostgreSQL, Citus, Patroni and pgBackRest.
+# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest and PgBouncer.
 #
-# PostgreSQL, Citus and pgBackRest are compiled with only the features we use.
+# PostgreSQL, Citus, pgBackRest and PgBouncer are compiled with only the features we use.
 # The final image starts from scratch and holds a short list of Ubuntu LTS
 # packages, unpacked with their dpkg metadata so vulnerability scanners still
 # see them. There is no package manager, bash, coreutils, perl or pip.
@@ -15,6 +15,7 @@ ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fa
 ARG POSTGRES_TAG=REL_18_7
 ARG CITUS_VERSION=14.4.1
 ARG PGBACKREST_VERSION=2.60.2
+ARG PGBOUNCER_TAG=pgbouncer_1_26_2
 
 ########################################################################
 FROM ${UBUNTU} AS base
@@ -24,7 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 RUN apt-get update \
  && apt-get dist-upgrade -y \
  && apt-get install -y --no-install-recommends \
-      bison ca-certificates flex gcc libbz2-dev libc6-dev libicu-dev liblz4-dev \
+      bison ca-certificates flex gcc libbz2-dev libc6-dev libevent-dev libicu-dev liblz4-dev \
       libreadline-dev libssl-dev libxml2-dev libzstd-dev make meson perl \
       pkgconf python3-dev python3-venv python3-yaml uuid-dev zlib1g-dev
 
@@ -75,6 +76,16 @@ RUN PKG_CONFIG_PATH="${PG_PREFIX}/lib/pkgconfig" \
  && install -D -m 0755 /src/pgbackrest-build/src/pgbackrest /out/usr/bin/pgbackrest
 
 ########################################################################
+# PgBouncer. It runs in pods of its own, from the same image.
+FROM base AS pgbouncer
+ARG PGBOUNCER_TAG
+ADD --checksum=b346c7d623d50fd0e681ef4b9fded0da249a2d78 https://github.com/pgbouncer/pgbouncer.git#${PGBOUNCER_TAG} /src/pgbouncer
+RUN meson setup /src/pgbouncer-build /src/pgbouncer \
+        -Dcares=disabled -Dldap=disabled -Dopenssl=enabled -Dpam=disabled -Dsystemd=disabled \
+ && ninja -C /src/pgbouncer-build pgbouncer \
+ && install -D -m 0755 /src/pgbouncer-build/pgbouncer /out/usr/bin/pgbouncer
+
+########################################################################
 # Patroni, with every dependency pinned by hash. To build behind a proxy that
 # re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
 FROM postgres AS patroni
@@ -94,6 +105,7 @@ RUN bash /src/build-rootfs.sh /src/packages.txt /rootfs
 
 COPY --from=citus /out/ /out/
 COPY --from=pgbackrest /out/ /out/
+COPY --from=pgbouncer /out/ /out/
 COPY --from=patroni /opt/patroni/ /out/opt/patroni/
 RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cd "/out${PG_PREFIX}" \
@@ -105,11 +117,12 @@ RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cp -a /out/. /rootfs/
 COPY rootfs/ /rootfs/
 # Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
-ARG CITUS_VERSION PGBACKREST_VERSION
+ARG CITUS_VERSION PGBACKREST_VERSION PGBOUNCER_TAG
 COPY sbom.cdx.json /src/
 RUN mkdir -p /rootfs/usr/share/sbom \
+ && pgbouncer_version=${PGBOUNCER_TAG#pgbouncer_} \
  && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
-      /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
+      -e "s/@PGBOUNCER_VERSION@/${pgbouncer_version//_/.}/g" -e "s/@PGBOUNCER_TAG@/${PGBOUNCER_TAG}/g" /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
 
 RUN chmod 0755 /rootfs/launch.sh \
  && echo "${PG_PREFIX}/lib" > /rootfs/etc/ld.so.conf.d/postgresql.conf \

@@ -26,6 +26,8 @@ const maxStatusMessage = 512
 // clusterState is everything the status of a BGCluster is computed from
 type clusterState struct {
 	pods []corev1.Pod
+	// poolers are the PgBouncer pods
+	poolers []corev1.Pod
 	// claims are the volume claims of the cluster. Only needed when a pod cannot be scheduled.
 	claims []corev1.PersistentVolumeClaim
 	// problem is why the operator cannot apply the specification
@@ -52,6 +54,14 @@ func (r *BGClusterReconciler) updateStatus(ctx context.Context, bgCluster *bestg
 		}
 		state.claims = claims.Items
 		break
+	}
+
+	if bgCluster.Spec.Pooler != nil {
+		poolers := &corev1.PodList{}
+		if err := r.List(ctx, poolers, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(poolerLabels(bgCluster))); err != nil {
+			return fmt.Errorf("listing the pooler pods: %w", err)
+		}
+		state.poolers = poolers.Items
 	}
 
 	before := bgCluster.DeepCopy()
@@ -94,6 +104,20 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		problems = append(problems, fmt.Sprintf("%d of %d pods not created yet", missing, wanted))
 	}
 
+	readyPoolers, poolerProblem := 0, ""
+	for i := range state.poolers {
+		if isPodReady(&state.poolers[i]) {
+			readyPoolers++
+		} else if state.poolers[i].DeletionTimestamp == nil {
+			poolerProblem = ": " + podProblem(&state.poolers[i], nil)
+		}
+	}
+	// A rolling update can have more pods than wanted
+	poolersMissing := bgCluster.Spec.Pooler != nil && readyPoolers < int(bgCluster.Spec.Pooler.Instances)
+	if poolersMissing {
+		problems = append(problems, fmt.Sprintf("%d of %d connection poolers are ready%s", readyPoolers, bgCluster.Spec.Pooler.Instances, poolerProblem))
+	}
+
 	message := strings.Join(problems, "; ")
 	switch {
 	case state.problem != nil:
@@ -104,7 +128,7 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		if message == "" {
 			message = "spec.instances is 0"
 		}
-	case status.Primary != "" && initialized && ready >= wanted:
+	case status.Primary != "" && initialized && ready >= wanted && !poolersMissing:
 		status.Phase = bestgresv1.ClusterReady
 	case !initialized:
 		status.Phase = bestgresv1.ClusterCreating
@@ -125,6 +149,7 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 
 	status.Nodes = getPodNames(state.pods)
 	status.ReadyInstances = int32(ready)
+	status.ReadyPoolers = int32(readyPoolers)
 	status.ObservedGeneration = bgCluster.Generation
 
 	setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionReady,

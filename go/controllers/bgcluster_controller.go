@@ -29,7 +29,7 @@ type BGClusterReconciler struct {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=apps,resources=statefulsets;deployments,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
@@ -89,6 +89,7 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
+		{"connection pooler", r.reconcilePooler},
 	} {
 		if err := step.reconcile(ctx, bgCluster); err != nil {
 			return fmt.Errorf("cannot apply the %s: %w", step.name, err)
@@ -101,6 +102,9 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
 	name := pod.GetLabels()[bgClusterNameLabel]
 	if name == "" {
+		name = pod.GetLabels()[poolerLabel]
+	}
+	if name == "" {
 		return nil
 	}
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
@@ -111,6 +115,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bestgresv1.BGCluster{}).
 		Owns(&appsv1.StatefulSet{}).
+		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).

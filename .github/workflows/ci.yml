@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [backup, backup-sharded]
+        test: [backup, backup-sharded, pooler]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

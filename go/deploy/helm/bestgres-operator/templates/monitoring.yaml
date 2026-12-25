@@ -30,6 +30,21 @@ spec:
   - port: metrics
     scrapeTimeout: 10s
   - port: patroni
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "name" . }}-poolers
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "selectorLabels" . | nindent 4 }}
+    {{- with .Values.metrics.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchExpressions:
+    - {key: bgcluster.bestgres.io/pooler, operator: Exists}
+  podMetricsEndpoints:
+  - port: metrics
 {{- end }}
 {{- if .Values.metrics.prometheusRule.enabled }}
 ---

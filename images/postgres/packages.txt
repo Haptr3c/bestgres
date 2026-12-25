@@ -24,6 +24,9 @@ libzstd1
 openssl                 # self-signed server certificate
 zlib1g
 
+# PgBouncer
+libevent-core-2.1-7t64
+
 # Patroni
 libexpat1
 libffi8                 # ctypes

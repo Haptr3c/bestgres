@@ -135,7 +135,7 @@ func TestCredentialsStayStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := get(t, c, "db", &corev1.Secret{})
-	if len(first.Data) != 3 || !metav1.IsControlledBy(first, cluster) {
+	if len(first.Data) != len(credentialKeys) || !metav1.IsControlledBy(first, cluster) {
 		t.Fatalf("unexpected secret: %d keys, owners %v", len(first.Data), first.OwnerReferences)
 	}
 	if err := r.reconcileSecret(context.Background(), cluster); err != nil {

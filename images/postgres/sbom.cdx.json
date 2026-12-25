@@ -16,6 +16,13 @@
       "version": "@PGBACKREST_VERSION@",
       "cpe": "cpe:2.3:a:pgbackrest:pgbackrest:@PGBACKREST_VERSION@:*:*:*:*:*:*:*",
       "purl": "pkg:github/pgbackrest/pgbackrest@release/@PGBACKREST_VERSION@"
+    },
+    {
+      "type": "application",
+      "name": "pgbouncer",
+      "version": "@PGBOUNCER_VERSION@",
+      "cpe": "cpe:2.3:a:pgbouncer:pgbouncer:@PGBOUNCER_VERSION@:*:*:*:*:*:*:*",
+      "purl": "pkg:github/pgbouncer/pgbouncer@@PGBOUNCER_TAG@"
     }
   ]
 }

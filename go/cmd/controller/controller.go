@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"log"
 	"os"
 	"time"
@@ -61,6 +62,11 @@ func RunController() {
 		go newCitusManager(bgCluster, c).run()
 		go runRestorePointLoop(c, bgCluster)
 	}
+	// Before the cluster is reported as initialized, so that the pooler works from then on
+	access := &poolerAccess{client: c, cluster: bgCluster.Name}
+	access.update(context.Background())
+	go access.run()
+
 	bootstrapBGCluster(bgCluster, c, primary)
 
 	go runBackupLoop(c, bgCluster.Name)

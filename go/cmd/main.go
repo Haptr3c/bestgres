@@ -8,6 +8,7 @@ import (
 
 	controller "bestgres/cmd/controller"
 	operator "bestgres/cmd/operator"
+	"bestgres/cmd/pooler"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -23,6 +24,8 @@ func main() {
 		operator.RunOperator()
 	case "controller":
 		controller.RunController()
+	case "pooler":
+		pooler.RunPooler()
 	case "init":
 		controller.RunInitController()
 	default:
