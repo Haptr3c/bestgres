@@ -99,9 +99,11 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	case state.problem != nil:
 		status.Phase = bestgresv1.ClusterError
 		message = state.problem.Error()
-	case wanted == 0 && len(state.pods) == 0:
+	case wanted == 0:
 		status.Phase = bestgresv1.ClusterStopped
-		message = "spec.instances is 0"
+		if message == "" {
+			message = "spec.instances is 0"
+		}
 	case status.Primary != "" && initialized && ready >= wanted:
 		status.Phase = bestgresv1.ClusterReady
 	case !initialized:

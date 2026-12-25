@@ -62,6 +62,7 @@ func TestClusterStatus(t *testing.T) {
 	}{
 		"ready":     {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}}, bestgresv1.ClusterReady, true, ""},
 		"stopped":   {cluster(0, true), clusterState{}, bestgresv1.ClusterStopped, false, "spec.instances is 0"},
+		"stopping":  {cluster(0, true), clusterState{pods: []corev1.Pod{brokenReplica}}, bestgresv1.ClusterStopped, false, "db-1 (replica) is not ready"},
 		"no pods":   {cluster(2, false), clusterState{}, bestgresv1.ClusterCreating, false, "2 of 2 pods not created yet"},
 		"setup":     {cluster(2, false), clusterState{pods: []corev1.Pod{primary, replica}}, bestgresv1.ClusterCreating, true, "finish their setup"},
 		"replica":   {cluster(2, true), clusterState{pods: []corev1.Pod{primary, brokenReplica}}, bestgresv1.ClusterDegraded, true, "db-1 (replica) is not ready"},
