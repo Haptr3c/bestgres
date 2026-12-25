@@ -19,11 +19,12 @@ CONSTANTS
   MaxFailovers,  \* how often a node with a primary fails
   MaxFailures,   \* how often a Job fails that can fail
   MaxChanges,    \* how often the user sets another image
-  \* PR 27 has FALSE for all of these
-  CheckLeader,   \* convert volume 0 only if no other instance was the primary since the preparation
-  CountImage,    \* in Started, a member that already runs the image counts, whatever it does next
-  StartTogether,   \* the StatefulSet starts all pods at once (podManagementPolicy: Parallel)
-  CloseLate      \* close the Services only when all members are prepared
+  \* The fixes. PR 27 has FALSE for all of these
+  CheckLeader,    \* end the upgrade if another instance was the primary since the preparation (leaderChanged)
+  CountImage,     \* in Started, wait only for the members that are still in the same upgrade
+  StartTogether,  \* the StatefulSet starts all pods at once (podManagementPolicy: Parallel)
+  CloseLate,      \* the phase Prepared: close the Services only when all members are prepared
+  CanEnd          \* setting another image ends an upgrade before the conversion (beforeConversion)
 
 VARIABLES
   spec, want,            \* the image the user asks for, and the one in the BGCluster of a member
@@ -44,7 +45,7 @@ None == 9
 Sharded == Cardinality(Members) > 1
 Pods(m) == IF m \in Double THEN {0, 1} ELSE {0}
 
-Order == <<"Checking", "Checked", "Preparing", "Quiescing", "Stopping", "Converting", "Converted",
+Order == <<"Checking", "Checked", "Preparing", "Prepared", "Quiescing", "Stopping", "Converting", "Converted",
            "Switching", "Starting", "Started", "Finishing", "Completed">>
 Idx(p) == IF \E i \in DOMAIN Order : Order[i] = p THEN CHOOSE i \in DOMAIN Order : Order[i] = p ELSE 0
 
@@ -55,14 +56,17 @@ Reached(o, image, p) == IF ~Running(o) THEN img[o] = image /\ want[o] = image
                         ELSE target[o] = image /\ Idx(ph[o]) >= Idx(p)
 \* closedForUpgrade
 Closed(m) == /\ Together(m) /\ Idx(ph[m]) >= Idx("Quiescing") /\ Idx(ph[m]) < Idx("Finishing")
-             /\ CloseLate => \A o \in Members : Reached(o, target[m], "Quiescing")
 Others(m) == Members \ {m}
 Lost(m) == \E o \in Others(m) :
   \/ ph[o] \in {"Failed", "RollingBack"} /\ target[o] = target[m]
   \/ ph[m] # "Checked" /\ ~Reached(o, target[m], "Checked")
 Behind(m) == \E o \in Others(m) :
   /\ ~Reached(o, target[m], ph[m])
-  /\ ~(CountImage /\ ph[m] = "Started" /\ img[o] = target[m] /\ ph[o] # "Starting")
+  /\ CountImage /\ ph[m] = "Started" => Running(o) /\ target[o] = target[m]
+Closing(m) == \E o \in Others(m) : Running(o) /\ Reached(o, target[m], "Quiescing")
+\* leaderChanged reads the state of Patroni from the API server
+Changed(m) == CheckLeader /\ (tr[m] # rec[m] \/ lead[m] = 1)
+Ends(m) == CanEnd /\ want[m] # target[m]
 
 \* wantedInstances
 Wanted(m) == CASE ph[m] \in {"Stopping", "Converting", "Converted", "Switching", "RollingBack"} -> {}
@@ -103,7 +107,7 @@ OpImage(m) ==
   /\ \/ ~Running(m)
      \/ ph[m] = "Checking"
      \/ /\ ph[m] = "Checked" /\ want[m] # target[m]
-        /\ ~(\E o \in Others(m) : Running(o) /\ Reached(o, target[m], "Preparing"))
+        /\ CanEnd \/ ~(\E o \in Others(m) : Running(o) /\ Reached(o, target[m], "Preparing"))
   /\ \/ /\ want[m] = img[m] /\ (Running(m) \/ ph[m] = "Failed")
         /\ Only(m, "None")
      \/ /\ want[m] # img[m] /\ (~Running(m) \/ target[m] # want[m])
@@ -117,24 +121,33 @@ OpImage(m) ==
            \/ JobFails /\ Phase(m, "Failed") /\ Rest /\ UNCHANGED <<target, img, rec, fmt>>
 
 OpChecked(m) ==
-  /\ ph[m] = "Checked"
-  /\ IF \E o \in Others(m) : Running(o) /\ Reached(o, target[m], "Preparing")
+  /\ ph[m] = "Checked" /\ ~Ends(m)
+  /\ IF CanEnd /\ Lost(m) THEN Only(m, "Failed")
+     ELSE IF \E o \in Others(m) : Running(o) /\ Reached(o, target[m], "Preparing")
      THEN Only(m, "Preparing")
      ELSE /\ want[m] = target[m]
           /\ IF Lost(m) THEN Only(m, "Failed") ELSE ~Behind(m) /\ Only(m, "Preparing")
 
 OpPrepares(m) ==
   /\ ph[m] = "Preparing"
-  /\ IF Sharded /\ Lost(m) THEN Only(m, "Failed")
+  /\ IF (Sharded /\ Lost(m)) \/ Ends(m) THEN Only(m, "Failed")
      ELSE /\ seen[m].ready /\ seen[m].lead = 0
           /\ CheckLeader => lead[m] = 0
-          /\ Phase(m, IF Sharded THEN "Quiescing" ELSE "Stopping")
+          /\ Phase(m, IF ~Sharded THEN "Stopping" ELSE IF CloseLate THEN "Prepared" ELSE "Quiescing")
           /\ rec' = [rec EXCEPT ![m] = tr[m]]
           /\ Rest /\ UNCHANGED <<target, img, fmt, jobs>>
 
+\* The first member that sees all others prepared goes ahead, and the others follow
+OpPrepared(m) ==
+  /\ ph[m] = "Prepared"
+  /\ IF Lost(m) \/ Ends(m) THEN Only(m, "Failed")
+     ELSE IF Closing(m) THEN Only(m, "Quiescing")
+     ELSE IF Changed(m) THEN Only(m, "Preparing")
+     ELSE ~Behind(m) /\ Only(m, "Quiescing")
+
 \* requestSwitchover, and Patroni doing it
 Switchover(m) ==
-  /\ ph[m] = "Preparing" /\ seen[m].ready /\ seen[m].lead = 1
+  /\ ph[m] = "Preparing" /\ ~Lost(m) /\ ~Ends(m) /\ seen[m].ready /\ seen[m].lead = 1
   /\ lead[m] = 1 /\ Ready(m)
   /\ lead' = [lead EXCEPT ![m] = 0] /\ tr' = [tr EXCEPT ![m] = @ + 1]
   /\ vol' = [vol EXCEPT ![m][0].st = "primary", ![m][1].st = "replica"]
@@ -142,18 +155,21 @@ Switchover(m) ==
 
 OpQuiesces(m) ==
   /\ ph[m] = "Quiescing"
-  /\ IF Lost(m) THEN Only(m, "Failed")
+  /\ IF Lost(m) \/ Ends(m) \/ Changed(m) THEN Only(m, "Failed")
      ELSE IF m # "c" THEN Reached("c", target[m], "Stopping") /\ Only(m, "Stopping")
      ELSE /\ ~Behind(m)
           /\ \/ (\A o \in Members : lead[o] # None) /\ Only(m, "Stopping")
              \/ (\E o \in Members : lead[o] = None) /\ Only(m, "Failed")
              \/ JobFails /\ Phase(m, "Failed") /\ Rest /\ UNCHANGED <<target, img, rec, fmt>>
 
-OpStopped(m) == ph[m] = "Stopping" /\ (\A i \in {0, 1} : pod[m][i] = "none") /\ Only(m, "Converting")
+OpStopped(m) ==
+  /\ ph[m] = "Stopping"
+  /\ IF (CheckLeader /\ Sharded /\ Lost(m)) \/ Ends(m) \/ Changed(m) THEN Only(m, "Failed")
+     ELSE (\A i \in {0, 1} : pod[m][i] = "none") /\ Only(m, "Converting")
 
 Link(m) ==
   /\ ph[m] = "Converting"
-  /\ IF vol[m][0].st # "primary" \/ (CheckLeader /\ tr[m] # rec[m]) THEN Only(m, "RollingBack")
+  /\ IF vol[m][0].st # "primary" THEN Only(m, "RollingBack")
      ELSE \/ /\ fmt' = [fmt EXCEPT ![m] = "linked"]
              /\ Phase(m, IF Sharded THEN "Converted" ELSE "Switching")
              /\ Rest /\ UNCHANGED <<target, img, rec, jobs>>
@@ -186,7 +202,7 @@ OpFinishes(m) ==
      /\ Phase(m, "Completed") /\ fmt' = [fmt EXCEPT ![m] = "old"]
      /\ Rest /\ UNCHANGED <<target, img, rec, jobs>>
 
-Operator(m) == \/ OpImage(m) \/ OpChecked(m) \/ OpPrepares(m) \/ Switchover(m) \/ OpQuiesces(m) \/ OpStopped(m)
+Operator(m) == \/ OpImage(m) \/ OpChecked(m) \/ OpPrepares(m) \/ OpPrepared(m) \/ Switchover(m) \/ OpQuiesces(m) \/ OpStopped(m)
                \/ Link(m) \/ OpConverted(m) \/ Rollback(m) \/ Commit(m) \/ OpStarts(m) \/ OpFinishes(m)
 
 ---------------------------------------------------------------------------
