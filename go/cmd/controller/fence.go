@@ -13,12 +13,13 @@ import (
 // primary keeps confirming writes that are lost later. Patroni leaves this case to a hardware or
 // kernel watchdog, which containers do not have, so the controller takes that part.
 //
-// Patroni renews the lease every 10 seconds, so in the worst case it has 20 seconds left when Patroni
-// stops. The last check can start just before the limit, and takes up to fenceTimeout.
+// Patroni renews the lease every 10 seconds, or up to 14 without the Kubernetes API, when it asks the
+// replicas instead. So in the worst case it has 16 seconds left when Patroni stops. The last check can
+// start just before the limit, and takes up to fenceTimeout.
 const (
 	fenceInterval = time.Second
 	fenceTimeout  = 3 * time.Second
-	fenceLimit    = 14 * time.Second
+	fenceLimit    = 12 * time.Second
 )
 
 // fence decides when a primary has to stop because its Patroni does not answer

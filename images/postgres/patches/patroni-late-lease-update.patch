@@ -1,0 +1,25 @@
+Keep the primary when its own late request gets in the way of its next one.
+
+When the Kubernetes API hangs, Patroni gives up on renewing the lease, but the
+request can still be carried out once the API goes on. The primary then takes
+the expired lease again, gets a conflict with that late request, and treats
+it like another instance that was faster: it stops at once.
+
+With this patch it looks who has the lease, and tries again if it is itself. The
+second attempt also fails if anybody else changed the lease meanwhile.
+
+--- a/patroni/dcs/kubernetes.py
++++ b/patroni/dcs/kubernetes.py
+@@ -1311,6 +1311,12 @@
+                         all(kind_annotations.get(k) == v for k, v in annotations.items()):
+                     self._kinds.set(self.leader_path, kind)
+                     ret = True
++                # An earlier update of ours can arrive late, when K8s API was slow or down. The key is still ours then.
++                elif kind and kind_resource_version != resource_version and retry.ensure_deadline(0.5) and\
++                        kind_annotations.get(self._LEADER) == self._name:
++                    self._kinds.set(self.leader_path, kind)
++                    ret = bool(_run_and_handle_exceptions(self._patch_or_create, self.leader_path, annotations,
++                                                          kind_resource_version, ips=self.__ips, retry=_retry))
+ 
+         if not ret:
+             logger.info('Could not take out TTL lock')

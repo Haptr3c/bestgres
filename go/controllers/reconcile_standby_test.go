@@ -139,7 +139,7 @@ func TestStandbyConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	standby := config.Bootstrap.Dcs.StandbyCluster
-	if standby.Restore != pgbackrest.StandbyArchiveGetCommand() || len(standby.Methods) != 2 || config.Bootstrap.Method != "" {
+	if standby.Restore != pgbackrest.StandbyArchiveGetCommand(false) || len(standby.Methods) != 2 || config.Bootstrap.Method != "" {
 		t.Errorf("unexpected configuration:\n%s", text)
 	}
 	if config.Postgresql[standby.Methods[0]] == nil {

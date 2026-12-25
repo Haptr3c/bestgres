@@ -8,6 +8,7 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,8 +24,10 @@ type fakeCitus struct {
 	groups   string
 	archived []string // last archived WAL of every member, for each time it is asked
 	created  []string
-	before   string // WAL file before the restore point, testWAL if empty
-	joining  string // groups once the restore point was made, if they change
+	// published are the names of the files for standbys
+	published []string
+	before    string // WAL file before the restore point, testWAL if empty
+	joining   string // groups once the restore point was made, if they change
 }
 
 func (f *fakeCitus) query(_ context.Context, database, sql string) (string, error) {
@@ -46,11 +49,13 @@ func (f *fakeCitus) query(_ context.Context, database, sql string) (string, erro
 		return "0/7000000", nil
 	case strings.Contains(sql, "pg_current_wal_insert_lsn"):
 		if f.before != "" {
-			return perNode(f.before), nil
+			return perNode("0/6000028 " + f.before), nil
 		}
-		return perNode(testWAL), nil
+		return perNode("0/7000028 " + testWAL), nil
 	case strings.Contains(sql, "pg_switch_wal"):
-		return perNode(testWAL), nil
+		return perNode("0/7000100 " + testWAL), nil
+	case strings.Contains(sql, "wal_segment_size"):
+		return "16777216\n", nil
 	case strings.Contains(sql, "last_archived_wal"):
 		last := f.archived[0]
 		if len(f.archived) > 1 {
@@ -89,6 +94,10 @@ func newRestorePointRunner(t *testing.T, citus *fakeCitus, objects ...client.Obj
 		query:     citus.query,
 		isPrimary: func() bool { return true },
 		sleep:     func(time.Duration) {},
+		publish: func(point *topology.StandbyPoint, position topology.LSN) error {
+			citus.published = append(citus.published, standbyPointFileName(point, position))
+			return nil
+		},
 	}
 }
 
@@ -127,6 +136,9 @@ func TestRestorePointDescribesHowToRestoreEveryMember(t *testing.T) {
 		worker.BackupLabel != "backup-of-sh-worker-0" || worker.TargetName != citus.created[0] || coordinator.TargetName != citus.created[0] ||
 		coordinator.TargetTimeline != 1 || worker.TargetTimeline != 1 {
 		t.Errorf("restore: %+v, created %v", status.Restore, citus.created)
+	}
+	if len(citus.published) != 1 || citus.published[0] != testWAL+".00000001.backup" {
+		t.Errorf("published %v", citus.published)
 	}
 }
 

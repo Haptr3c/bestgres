@@ -22,14 +22,22 @@ func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *be
 	}
 	newPassword := randomPassword
 	if bgCluster.Spec.Standby != nil {
-		newPassword = func(key string) ([]byte, error) { return sourcePassword(ctx, r.Client, bgCluster, key) }
+		newPassword = func(key string) ([]byte, error) {
+			return sourcePassword(ctx, r.Client, bgCluster.Namespace, bgCluster.Spec.Standby.CredentialsSecret, key)
+		}
 	}
 	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgCluster, credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster), newPassword)
 }
 
 func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
 	labels := map[string]string{bgClusterPartOfLabel: bgShardedCluster.Name}
-	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels, randomPassword)
+	newPassword := randomPassword
+	if standby := bgShardedCluster.Spec.Standby; standby != nil {
+		newPassword = func(key string) ([]byte, error) {
+			return sourcePassword(ctx, r.Client, bgShardedCluster.Namespace, standby.CredentialsSecret, key)
+		}
+	}
+	return ensureCredentialsSecret(ctx, r.Client, r.Scheme, bgShardedCluster, shardedCredentialsSecretName(bgShardedCluster.Name), labels, newPassword)
 }
 
 func randomPassword(string) ([]byte, error) {

@@ -1,0 +1,84 @@
+Refuse Patroni's failsafe mode to a primary that is the only one without access
+to the Kubernetes API.
+
+In failsafe mode, a primary that cannot renew its lease goes on as long as all
+replicas answer it. That is right when the API is down. But when only the
+primary, or its node, has lost the API, Kubernetes soon takes its pod out of the
+Services, and no replica takes over. With this patch a replica that reads an
+unrenewed lease from the API twice in a row refuses, so the primary stops
+and a replica takes over, as without failsafe mode.
+
+A refusal can only stop a primary, never keep one, so this cannot lead to two of
+them.
+
+--- a/patroni/dcs/kubernetes.py
++++ b/patroni/dcs/kubernetes.py
+@@ -1209,6 +1209,19 @@
+     def _isotime() -> str:
+         return datetime.datetime.now(tzutc).isoformat()
+ 
++    def read_leader_lease(self) -> Optional[Tuple[str, str]]:
++        """Read who holds the leader key and since when from the K8s API, never from the cache.
++
++        :returns: name of the leader and time of the last renewal, or ``None`` if there was no answer in a second.
++        """
++        try:
++            kind = self._api.read_namespaced_kind(self.leader_path, self._namespace, _request_timeout=1)
++        except Exception as e:
++            logger.info('Can not read the leader object: %r', e)
++            return None
++        annotations = kind.metadata.annotations or EMPTY_DICT
++        return annotations.get(self._LEADER) or '', annotations.get('renewTime') or ''
++
+     def update_leader(self, cluster: Cluster, last_lsn: Optional[int],
+                       slots: Optional[Dict[str, int]] = None, failsafe: Optional[Dict[str, str]] = None) -> bool:
+         kind = self._kinds.get(self.leader_path)
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -252,6 +252,7 @@
+         self._leader_expiry = 0
+         self._leader_expiry_lock = RLock()
+         self._failsafe = Failsafe(patroni.dcs)
++        self._stale_lease: Optional[Tuple[Tuple[str, str], float]] = None
+         self._was_paused = False
+         self._promote_timestamp = 0
+         self._leader_timeline = None
+@@ -1288,6 +1289,29 @@
+         results = [future.result() for future in concurrent.futures.as_completed(futures)]
+         return results
+ 
++    def _only_leader_lost_dcs(self, name: str) -> bool:
++        """Check whether the leader asks for failsafe mode although this node still reaches the DCS.
++
++        A leader that is alone in this has to go, so that a node with access to the DCS can take over. The leader
++        may have asked just when the DCS came back, so its lease must stay unrenewed over two requests.
++
++        :param name: name of the leader that asks.
++
++        :returns: ``True`` if the leader has to demote.
++        """
++        lease = self.dcs.read_leader_lease()
++        if not lease:
++            self._stale_lease = None
++            return False
++        if lease[0] != name:
++            return True
++        now = time.monotonic()
++        if not self._stale_lease or self._stale_lease[0] != lease:
++            self._stale_lease = (lease, now)
++            return False
++        # The leader repeats a request that got no answer within 2 seconds. That does not count as a second one.
++        return now - self._stale_lease[1] >= self.dcs.loop_wait / 2
++
+     def update_failsafe(self, data: Dict[str, Any]) -> Union[int, str, None]:
+         """Update failsafe state.
+ 
+@@ -1297,6 +1321,8 @@
+         """
+         if self.state_handler.state == PostgresqlState.RUNNING and self.state_handler.role == PostgresqlRole.PRIMARY:
+             return 'Running as a leader'
++        if self._only_leader_lost_dcs(data['name']):
++            return 'The DCS is accessible from here'
+         self._failsafe.update(data)
+         return self._last_wal_lsn
+ 

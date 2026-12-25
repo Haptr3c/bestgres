@@ -62,13 +62,19 @@ func addBackupConfiguration(config map[string]interface{}, bgCluster *bestgresv1
 		// Patroni only reads this when it creates the cluster, so it stays the same after a promotion.
 		// The pod of the leader promotes, by removing standby_cluster from Patroni's configuration.
 		const method = "pgbackrest_standby"
+		// Replicas can also copy the standby leader
+		methods := []string{method, "basebackup"}
+		_, sharded := citusGroup(bgCluster)
+		if sharded {
+			// The newest backup can be ahead of the restore point that the leader waits at
+			methods = []string{"basebackup", method}
+		}
 		section(section(config, "bootstrap"), "dcs")["standby_cluster"] = map[string]interface{}{
-			// Replicas can also copy the standby leader
-			"create_replica_methods": []string{method, "basebackup"},
-			"restore_command":        pgbackrest.StandbyArchiveGetCommand(),
+			"create_replica_methods": methods,
+			"restore_command":        pgbackrest.StandbyArchiveGetCommand(sharded),
 		}
 		section(config, "postgresql")[method] = map[string]interface{}{
-			"command":   pgbackrest.StandbyCreateCommand(),
+			"command":   pgbackrest.StandbyCreateCommand(sharded),
 			"no_params": true,
 			"no_leader": true,
 		}
