@@ -121,3 +121,24 @@ func TestClearStuckSwitchover(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpgradeWaitsForSynchronousReplicas(t *testing.T) {
+	ctx := context.Background()
+	cluster := newCluster("db", 2)
+	c, scheme := newFakeClient(t, cluster)
+	r := &BGClusterReconciler{Client: c, Scheme: scheme}
+	startRollout(t, r, cluster, "replica", "master")
+	prefix := patroniObjectPrefix(cluster)
+	setPatroniState(t, c, prefix+"-config", map[string]string{"config": `{"synchronous_mode": "quorum"}`})
+	setPatroniState(t, c, prefix+"-sync", map[string]string{"leader": "db-1", "quorum": "0"})
+	if message, err := r.prepareUpgrade(ctx, cluster); err != nil || message != "waiting for db-0 to be in sync" {
+		t.Errorf("got %q, %v", message, err)
+	}
+	setPatroniState(t, c, prefix+"-sync", map[string]string{"leader": "db-1", "sync_standby": "db-0", "quorum": "0"})
+	if message, err := r.prepareUpgrade(ctx, cluster); err != nil || message != "switching over to db-0" {
+		t.Errorf("got %q, %v", message, err)
+	}
+	if request := get(t, c, prefix+"-failover", &corev1.ConfigMap{}).Annotations; request["leader"] != "db-1" || request["member"] != "db-0" {
+		t.Errorf("unexpected request: %v", request)
+	}
+}

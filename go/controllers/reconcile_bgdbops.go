@@ -58,6 +58,9 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		} else if before != "" {
 			return ctrl.Result{RequeueAfter: dbOpsQueueInterval}, r.setStatus(ctx, bgDbOps, dbOpsPending, "waiting for "+before)
 		}
+		if upgradeRunning(bgCluster) {
+			return ctrl.Result{RequeueAfter: dbOpsQueueInterval}, r.setStatus(ctx, bgDbOps, dbOpsPending, "waiting for the upgrade")
+		}
 		now := metav1.Now()
 		bgDbOps.Status.StartedAt = &now
 		return ctrl.Result{RequeueAfter: time.Second}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, bgDbOps.Spec.Op+" started")

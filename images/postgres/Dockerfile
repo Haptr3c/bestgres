@@ -10,12 +10,17 @@
 
 ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
-# Each version is a git tag. The --checksum on its ADD line is the commit that
-# the tag must point to, so change the two together.
+# Each version is a git tag, and the commit that the tag must point to. For another major version of
+# PostgreSQL, pass the arguments in versions/<major>.env, see README.md.
+ARG PG_MAJOR=18
 ARG POSTGRES_TAG=REL_18_7
+ARG POSTGRES_COMMIT=f5c41f6681c910b3f69951bf6fb97c6d74605d25
 ARG CITUS_VERSION=14.4.1
+ARG CITUS_COMMIT=94c54d66c241023b4233bf4572cac6f2ed88c229
 ARG PGBACKREST_VERSION=2.60.2
 ARG PG_REPACK_VERSION=1.5.3
+# pg_repack is only needed before PostgreSQL 19, which can do the same itself
+ARG WITH_PG_REPACK=yes
 
 ########################################################################
 FROM ${UBUNTU} AS base
@@ -29,7 +34,7 @@ RUN apt-get update \
       libreadline-dev libssl-dev libxml2-dev libzstd-dev make meson patch perl \
       pkgconf python3-dev python3-venv python3-yaml uuid-dev zlib1g-dev
 
-ENV PG_MAJOR=18
+ARG PG_MAJOR
 ENV PG_PREFIX=/usr/lib/postgresql/${PG_MAJOR}
 ENV PATH=${PG_PREFIX}/bin:${PATH} \
     CFLAGS="-O2 -g0 -fstack-protector-strong -D_FORTIFY_SOURCE=3" \
@@ -38,8 +43,8 @@ ENV PATH=${PG_PREFIX}/bin:${PATH} \
 ########################################################################
 # PostgreSQL
 FROM base AS postgres
-ARG POSTGRES_TAG
-ADD --checksum=f5c41f6681c910b3f69951bf6fb97c6d74605d25 https://github.com/postgres/postgres.git#${POSTGRES_TAG} /src/postgres
+ARG POSTGRES_TAG POSTGRES_COMMIT
+ADD --checksum=${POSTGRES_COMMIT} https://github.com/postgres/postgres.git#${POSTGRES_TAG} /src/postgres
 RUN cd /src/postgres \
  && sed -i 's|^#define DEFAULT_PGSOCKET_DIR .*|#define DEFAULT_PGSOCKET_DIR "/run/postgresql"|' src/include/pg_config_manual.h \
  && grep -q '"/run/postgresql"' src/include/pg_config_manual.h \
@@ -54,17 +59,20 @@ RUN cd /src/postgres \
 ########################################################################
 # Citus. libcurl is only used for anonymous usage statistics.
 FROM postgres AS citus
-ARG CITUS_VERSION
-ADD --checksum=94c54d66c241023b4233bf4572cac6f2ed88c229 https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
+ARG CITUS_VERSION CITUS_COMMIT
+ADD --checksum=${CITUS_COMMIT} https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
 # A git checkout sets file times in no particular order. If configure ends up
 # older than configure.ac, make tries to regenerate it with autoconf.
-COPY patches/citus-stop-without-node.patch /src/patches/
+# The step from Citus 14.4 to 15 goes through the downgrade scripts to 14.0.
+# The headers of PostgreSQL 19 use the C23 name of typeof_unqual, but Citus is compiled as C99.
+COPY patches/citus-*.patch /src/patches/
 RUN cd /src/citus \
  && patch -p1 --fuzz=0 < /src/patches/citus-stop-without-node.patch \
  && touch configure \
- && ./configure --without-libcurl \
+ && ./configure --without-libcurl CPPFLAGS=-Dtypeof_unqual=__typeof_unqual__ \
  && make -s -j"$(nproc)" extension \
- && make -s install-extension DESTDIR=/out
+ && make -s install-extension DESTDIR=/out \
+ && make -s install-downgrades DESTDIR=/out
 
 ########################################################################
 # pgBackRest
@@ -80,10 +88,11 @@ RUN PKG_CONFIG_PATH="${PG_PREFIX}/lib/pkgconfig" \
 ########################################################################
 # pg_repack
 FROM postgres AS pgrepack
-ARG PG_REPACK_VERSION
+ARG PG_REPACK_VERSION WITH_PG_REPACK
 ADD --checksum=6902ab313aeb49227867087dca99cf107f7be23b https://github.com/reorg/pg_repack.git#ver_${PG_REPACK_VERSION} /src/pg_repack
-RUN make -s -C /src/pg_repack \
- && make -s -C /src/pg_repack install DESTDIR=/out
+RUN mkdir -p /out \
+ && if [ "${WITH_PG_REPACK}" = yes ]; then \
+      make -s -C /src/pg_repack && make -s -C /src/pg_repack install DESTDIR=/out; fi
 
 ########################################################################
 # Patroni, with every dependency pinned by hash. To build behind a proxy that
@@ -121,9 +130,10 @@ RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cp -a /out/. /rootfs/
 COPY rootfs/ /rootfs/
 # Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
-ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION
+ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION WITH_PG_REPACK
 COPY sbom.cdx.json /src/
 RUN mkdir -p /rootfs/usr/share/sbom \
+ && if [ "${WITH_PG_REPACK}" != yes ]; then python3 -c 'import json; p = "/src/sbom.cdx.json"; s = json.load(open(p)); s["components"] = [c for c in s["components"] if c["name"] != "pg_repack"]; json.dump(s, open(p, "w"))'; fi \
  && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
       -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
 
@@ -135,7 +145,9 @@ RUN chmod 0755 /rootfs/launch.sh \
 ########################################################################
 FROM scratch
 COPY --from=rootfs /rootfs/ /
-ENV PATH=/usr/lib/postgresql/18/bin:/opt/patroni/bin:/usr/bin \
+ARG PG_MAJOR
+ENV PG_MAJOR=${PG_MAJOR} \
+    PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:/opt/patroni/bin:/usr/bin \
     LANG=C.UTF-8 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

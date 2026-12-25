@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,7 +44,8 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 
@@ -86,7 +88,7 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	switch {
 	case state.problem != nil:
 		return ctrl.Result{}, state.problem
-	case !state.rollout.done:
+	case !state.rollout.done || upgradeRunning(bgCluster):
 		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
 	case state.volumeProblem != "":
 		// The solution can be outside the cluster, such as in the StorageClass
@@ -103,6 +105,13 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
 	}{
 		{"headless Service", r.reconcileHeadlessService},
+		{"database image", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			message, err := r.reconcileUpgrade(ctx, bgCluster)
+			if upgrade := bgCluster.Status.Upgrade; upgrade != nil && upgrade.Phase != bestgresv1.UpgradeCompleted {
+				state.upgrade = message
+			}
+			return err
+		}},
 		{"volume size", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.volumeProblem, err = r.reconcileVolumes(ctx, bgCluster)
 			return err
@@ -143,6 +152,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bestgresv1.BGCluster{}).
 		Owns(&appsv1.StatefulSet{}).
+		Owns(&batchv1.Job{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).

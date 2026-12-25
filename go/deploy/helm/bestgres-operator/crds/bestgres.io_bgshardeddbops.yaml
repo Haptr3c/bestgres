@@ -128,8 +128,8 @@ spec:
                     - vacuum
                     type: string
                   repack:
-                    description: RepackSpec configures pg_repack, which removes bloat
-                      while tables stay readable and writable
+                    description: RepackSpec configures the rewrite of tables that
+                      removes bloat while tables stay readable and writable
                     properties:
                       database:
                         description: |-

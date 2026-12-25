@@ -18,6 +18,8 @@ import (
 const (
 	// MountDir holds one directory for each extension image
 	MountDir = "/extensions"
+	// OldMountDir has the images of the previous major version during an upgrade
+	OldMountDir = "/extensions-old"
 	// EnvVar tells the controller in the pod which images are mounted. It is part of the pod, and not
 	// of a ConfigMap, because the settings of a pod must match its own volumes during a rolling update.
 	EnvVar = "BESTGRES_EXTENSIONS"
@@ -46,6 +48,29 @@ func Mounts(specs []bestgresv1.ExtensionSpec, root string) ([]corev1.Volume, []c
 		mounts = append(mounts, corev1.VolumeMount{Name: VolumeName(root, spec.Name), MountPath: path, ReadOnly: true})
 	}
 	return volumes, mounts
+}
+
+// InTemplate returns the images that a pod template mounts below MountDir
+func InTemplate(template *corev1.PodTemplateSpec) []bestgresv1.ExtensionSpec {
+	preload := map[string][]string{}
+	for _, container := range template.Spec.Containers {
+		for _, variable := range container.Env {
+			mounted := []Mounted{}
+			if variable.Name == EnvVar && json.Unmarshal([]byte(variable.Value), &mounted) == nil {
+				for _, extension := range mounted {
+					preload[extension.Name] = extension.Preload
+				}
+			}
+		}
+	}
+	var specs []bestgresv1.ExtensionSpec
+	for _, volume := range template.Spec.Volumes {
+		if name, found := strings.CutPrefix(volume.Name, VolumeName(MountDir, "")); found && volume.Image != nil {
+			specs = append(specs, bestgresv1.ExtensionSpec{Name: name, Image: volume.Image.Reference,
+				ImagePullPolicy: volume.Image.PullPolicy, SharedPreloadLibraries: preload[name]})
+		}
+	}
+	return specs
 }
 
 // VolumeName returns the name of the pod volume of an extension that is mounted below root

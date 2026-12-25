@@ -11,7 +11,7 @@ import subprocess
 
 import yaml
 
-BIN_DIR = "/usr/lib/postgresql/18/bin"
+BIN_DIR = f"/usr/lib/postgresql/{os.environ.get('PG_MAJOR', '18')}/bin"
 PATRONI = "/opt/patroni/bin/patroni"
 POST_INIT = "/opt/patroni/bin/python /usr/local/lib/bestgres/post_init.py"
 RUN_DIR = "/run/postgresql"
@@ -102,6 +102,8 @@ def build_config(env):
             "bin_dir": BIN_DIR,
             "pgpass": f"{RUN_DIR}/pgpass",
             "use_unix_socket": True,
+            # A new replica would otherwise wait for the next checkpoint, which takes minutes
+            "basebackup": [{"checkpoint": "fast"}],
             "parameters": {
                 "unix_socket_directories": RUN_DIR,
                 "password_encryption": "scram-sha-256",

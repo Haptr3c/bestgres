@@ -70,6 +70,14 @@ func run(ctx context.Context) (*dbjob.Result, error) {
 	if err := unpackSpilo(ctx); err != nil {
 		return nil, err
 	}
+	switch spec.Op {
+	case dbjob.OpVersion:
+		return serverVersion(ctx)
+	case dbjob.OpCopyServer:
+		return copyServer(os.Getenv(dbjob.DataDirVariable))
+	case dbjob.OpUpgradeLink, dbjob.OpUpgradeCommit, dbjob.OpUpgradeRollback:
+		return runUpgrade(ctx, spec.Op)
+	}
 	db := database{host: os.Getenv(dbjob.HostVariable), name: "postgres"}
 	if err := db.wait(ctx); err != nil {
 		return nil, err
@@ -81,6 +89,10 @@ func run(ctx context.Context) (*dbjob.Result, error) {
 		return repack(ctx, db, spec)
 	case "benchmark":
 		return benchmark(ctx, db, spec)
+	case dbjob.OpUpgradeFinish:
+		return finishUpgrade(ctx, db, spec)
+	case dbjob.OpQuiesce:
+		return quiesce(ctx, db)
 	}
 	return nil, permanent("unknown operation %q", spec.Op)
 }

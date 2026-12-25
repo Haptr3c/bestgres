@@ -43,7 +43,7 @@ while IFS='|' read -r name module expected constants checks; do
     ! grep -q '^MCWorkers ==' "$here/$module.tla" || echo "  Workers <- MCWorkers"
     for constant in $constants; do echo "  ${constant/=/ = }"; done
     for check in $checks; do
-      if [ "$check" = GetsThere ]; then echo "PROPERTY $check"; else echo "INVARIANT $check"; fi
+      if [[ $check = GetsThere || $check = NothingAfterClearing ]]; then echo "PROPERTY $check"; else echo "INVARIANT $check"; fi
     done
   } >"$dir/$module.cfg"
 
@@ -56,7 +56,7 @@ while IFS='|' read -r name module expected constants checks; do
   if [ "$result" != "$expected" ]; then verdict="WRONG, expected: $expected"; failed=$((failed + 1)); fi
   printf '%-26s %-8s %-32s %s\n' "$name" "$result" "$states" "$verdict"
   if [ "$verdict" != ok ] || { [ $# -gt 0 ] && [ "$result" = breaks ]; }; then
-    sed -n '/^Error/,/states generated/p' "$dir/out" | head -400
+    sed -n '/^Error/,/states generated/p' "$dir/out" | head -400 || true
     [[ $result != error* ]] || tail -20 "$dir/out"
   fi
   ran=$((ran + 1))
