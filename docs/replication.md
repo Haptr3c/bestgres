@@ -60,7 +60,7 @@ or so, that it still follows this primary (Patroni's failsafe mode). Reads and w
 - If only the primary, or its node, has lost the API, the replicas refuse and one of them takes over.
 
 Spilo images do not turn this on. There, writes stop after 10 to 20 seconds until the API is back. The same
-goes for clusters created with Bestgres 0.1.0, until all instances run a newer image and you turn it on:
+goes for clusters created with Bestgres 0.1.0 or 0.2.0, until all instances run a newer image and you turn it on:
 
 ```bash
 kubectl exec <primary pod> -- patronictl edit-config --force -s failsafe_mode=true
