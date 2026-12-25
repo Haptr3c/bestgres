@@ -24,6 +24,7 @@
   ```bash
   kubectl apply -f examples/bgcluster.yaml
   ```
+- set memory, PostgreSQL parameters and node placement before real use ([guide](./docs/tuning.md))
 - refer to the [test.sh](./test.sh) file for reference on running SQL commands against postgres clusters
 
 ## Sharded clusters

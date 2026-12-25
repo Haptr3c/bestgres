@@ -5,6 +5,7 @@ import (
 	"bestgres/topology"
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -122,11 +123,15 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 
 func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGCluster) corev1.PodTemplateSpec {
 	labels := r.getLabelsAndAnnotations(bgCluster)
+	annotations := maps.Clone(labels)
+	if hash := parametersHash(bgCluster); hash != "" {
+		annotations[parametersHashAnnotation] = hash
+	}
 
-	return corev1.PodTemplateSpec{
+	template := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels:      labels,
-			Annotations: labels,
+			Annotations: annotations,
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            bgCluster.Name,
@@ -137,6 +142,8 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			Volumes:                       append(createScratchVolumes(bgCluster), backupVolumes(bgCluster)...),
 		},
 	}
+	addScheduling(&template.Spec, bgCluster)
+	return template
 }
 
 func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluster) corev1.Container {
@@ -157,6 +164,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 			TimeoutSeconds:   3,
 			FailureThreshold: 3,
 		},
+		Resources:       podResources(bgCluster),
 		SecurityContext: createContainerSecurityContext(bgCluster),
 	}
 }
@@ -216,6 +224,8 @@ func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluste
 		// Ports:           []corev1.ContainerPort{{ContainerPort: 8008, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "controller", MountPath: "/app"}},
 		Env:             []corev1.EnvVar{{Name: "MODE", Value: "init"}},
+		// The same as for the main container, or the pod could not get the Guaranteed class
+		Resources:       podResources(bgCluster),
 		SecurityContext: securityContext,
 	}
 }

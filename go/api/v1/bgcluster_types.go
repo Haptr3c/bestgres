@@ -3,6 +3,7 @@
 package v1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -35,6 +36,17 @@ type BGClusterSpec struct {
 	PatroniLogLevel string `json:"patroniLogLevel,omitempty"`
 	// +kubebuilder:default={}
 	BootstrapSQL []string `json:"bootstrapSQL,omitempty"`
+	// CPU and memory of every database pod. Without memory settings here, PostgreSQL keeps its
+	// small defaults. With them, shared_buffers defaults to a quarter and effective_cache_size to
+	// three quarters of the memory request, or of the limit if there is no request.
+	// +kubebuilder:validation:Optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+	// PostgreSQL settings
+	// +kubebuilder:validation:Optional
+	Postgresql *PostgresqlSpec `json:"postgresql,omitempty"`
+	// Which nodes the pods run on
+	// +kubebuilder:validation:Optional
+	Scheduling *SchedulingSpec `json:"scheduling,omitempty"`
 	// Continuous backup to object storage
 	// +kubebuilder:validation:Optional
 	Backup *BackupSpec `json:"backup,omitempty"`
@@ -82,6 +94,9 @@ type BGClusterStatus struct {
 func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	*out = *in
 	out.Image = in.Image.DeepCopy()
+	out.Resources = in.Resources.DeepCopy()
+	out.Postgresql = in.Postgresql.DeepCopy()
+	out.Scheduling = in.Scheduling.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
 }

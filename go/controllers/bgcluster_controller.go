@@ -58,15 +58,16 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     if err := r.reconcileHeadlessService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }
+	// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
+	if err := r.reconcileConfigMaps(ctx, bgCluster); err != nil {
+		return ctrl.Result{}, err
+	}
     if err := r.reconcileStatefulSet(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }
     if err := r.reconcileService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }
-	if err := r.reconcileConfigMaps(ctx, bgCluster); err != nil {
-		return ctrl.Result{}, err
-	}
     if err := r.reconcileReplicaService(ctx, bgCluster); err != nil {
         return ctrl.Result{}, err
     }

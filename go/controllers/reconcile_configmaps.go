@@ -26,6 +26,9 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	if err := r.reconcileSpiloConfigMap(ctx, bgCluster); err != nil {
 		return err
 	}
+	if err := r.reconcileSharedParameters(ctx, bgCluster); err != nil {
+		return err
+	}
 
 	// Patroni creates these. They must go away with the BGCluster, or a new cluster of the same
 	// name would find the identity of the old one and refuse to start.
@@ -213,21 +216,14 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 		// Citus moves shards with logical replication
 		bootstrap["dcs"] = map[string]interface{}{
 			"postgresql": map[string]interface{}{
-				"parameters": map[string]string{"wal_level": "logical"},
+				"parameters": map[string]interface{}{"wal_level": "logical"},
 			},
 		}
 	}
 
 	addBackupConfiguration(baseConfig, bgCluster)
+	addParameters(baseConfig, bgCluster)
 
-	// TODO enable user-supplied configuration options
-	// // Merge user-supplied configuration
-	// if bgCluster.Spec.PostgresConf != nil {
-	// 	for key, value := range bgCluster.Spec.PostgresConf {
-	// 		baseConfig[key] = value
-	// 	}
-	// }
-	
 	//Convert the final configuration to a YAML string
 	configBytes, err := yaml.Marshal(baseConfig)
 	if err != nil {
