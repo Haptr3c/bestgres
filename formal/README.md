@@ -56,7 +56,7 @@ something the checker can tell.
 All models:
 
 - Kubernetes updates are atomic and refuse an old `resourceVersion`. Informer caches can be arbitrarily late, but do not go back,
-  except in the `drain-old-state` scenarios.
+  except in the `drain-old-state` and `sharded-...` scenarios.
 - One operator runs at a time.
 - A pod that is gone from the API is not running. This is wrong if someone deletes a pod by force while its node is unreachable.
 - Volumes and the backup bucket keep what was written to them.
