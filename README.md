@@ -93,7 +93,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -116,6 +116,8 @@ spec:
 Shards move with logical replication, so reads and writes continue. This needs a primary key or replica identity on every distributed table. If one has neither, the status shows the error and nothing is moved. Add a key, or set `transferMode` to `block_writes`, which blocks writes to a shard while it moves.
 
 To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
+
+After a worker restarts or fails over, Citus refuses schema changes until it has synced that worker, which can take up to about two minutes. The error says that a node "is out of sync". Queries already work again, so just retry the schema change.
 
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 
@@ -191,6 +193,7 @@ make test
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
+- [ ] run the [scale test](./test/scale/README.md) on multi-terabyte data
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
 - [x] restore a sharded cluster to one consistent point
