@@ -5,6 +5,7 @@ import (
 	"bestgres/topology"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -64,6 +65,10 @@ func (r *BGClusterReconciler) reconcileBGClusterInitialization(ctx context.Conte
 	if err := r.List(ctx, podList, listOpts...); err != nil {
 		log.Error(err, "Failed to list pods", "StatefulSet.Namespace", sts.Namespace, "StatefulSet.Labels", sts.Spec.Selector.MatchLabels)
 		return fmt.Errorf("failed to list pods: %w", err)
+	}
+
+	if err := r.replaceStuckPods(ctx, sts, podList.Items); err != nil {
+		return fmt.Errorf("failed to replace a pod that never started: %w", err)
 	}
 
 	desiredReplicas := int(*sts.Spec.Replicas)
@@ -134,7 +139,7 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			SecurityContext:               createPodSecurityContext(bgCluster),
 			Containers:                    []corev1.Container{r.createMainContainer(bgCluster)},
 			InitContainers:                []corev1.Container{r.createInitContainer(bgCluster)},
-			Volumes:                       append(createScratchVolumes(bgCluster), backupVolumes(bgCluster)...),
+			Volumes:                       slices.Concat(createScratchVolumes(bgCluster), backupVolumes(bgCluster), extensionVolumes(bgCluster)),
 		},
 	}
 }
@@ -146,8 +151,8 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
-		VolumeMounts:    append(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster)...),
-		Env:             r.createEnvironmentVariables(bgCluster),
+		VolumeMounts:    slices.Concat(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster), extensionVolumeMounts(bgCluster)),
+		Env:             append(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster)...),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{

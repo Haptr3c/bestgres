@@ -52,6 +52,10 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
+## Extensions
+
+Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
+
 ## Principles
 
 - Minimal dependencies for security and simplicity
@@ -95,7 +99,7 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 - [x] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
-- [ ] (maybe) add support for arbitrary pg extensions via oci image
+- [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 
 Prompt:
 

@@ -103,3 +103,38 @@ jobs:
           kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
+
+  e2e-extensions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POSTGRES_IMAGE: bestgres/postgres:e2e
+      PGVECTOR_IMAGE: bestgres/pgvector:e2e
+      PGVECTOR_NEXT_IMAGE: bestgres/pgvector:next
+      POSTGIS_IMAGE: bestgres/postgis:e2e
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: |
+          docker build --provenance=false -t docker.io/bestgres/operator:e2e --build-arg BUILDPLATFORM=linux/amd64 go
+          TAG=e2e docker buildx bake -f images/docker-bake.hcl --provenance=false --load postgres pgvector postgis
+          docker build --provenance=false -t "$PGVECTOR_NEXT_IMAGE" --build-arg PGVECTOR_IMAGE="$PGVECTOR_IMAGE" \
+            -f test/e2e/Dockerfile.pgvector-next test/e2e
+      - name: Create cluster
+        run: |
+          # The first version that mounts images by default
+          kind create cluster --image kindest/node:v1.35.0 --wait 120s
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$PGVECTOR_IMAGE" "$PGVECTOR_NEXT_IMAGE" "$POSTGIS_IMAGE"
+      - name: Install operator
+        run: |
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
+          kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - run: test/e2e/extensions.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,bgclusters,bgshardedclusters -o wide || true
+          kubectl get bgclusters,bgshardedclusters -o yaml || true
+          kubectl get events --sort-by=.lastTimestamp | tail -40 || true
+          kubectl logs deployment/bestgres-operator --tail=150 || true
+          for pod in $(kubectl get pods -l application=spilo -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done

@@ -142,6 +142,11 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		if err != nil || member.Annotations[initializedAnnotation] != "true" || member.Status.ReadyInstances < member.Spec.Instances {
 			progressing("waiting for " + name)
 		}
+		for _, extension := range member.Status.Extensions {
+			if !extension.Ready && status.Message == "" {
+				status.Message = "extension " + extension.Name + ": " + extension.Message
+			}
+		}
 	}
 
 	if report == nil {

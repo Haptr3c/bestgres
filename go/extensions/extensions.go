@@ -1,0 +1,129 @@
+// Package extensions describes how extension images are mounted next to the database. The operator
+// and the controller in the pod both use it.
+package extensions
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	bestgresv1 "bestgres/api/v1"
+
+	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
+)
+
+const (
+	// MountDir holds one directory for each extension image
+	MountDir = "/extensions"
+	// EnvVar tells the controller in the pod which images are mounted. It is part of the pod, and not
+	// of a ConfigMap, because the settings of a pod must match its own volumes during a rolling update.
+	EnvVar = "BESTGRES_EXTENSIONS"
+
+	volumePrefix = "extension-"
+)
+
+// Mounted is an extension image of a pod, as passed in EnvVar
+type Mounted struct {
+	Name    string   `json:"name"`
+	Preload []string `json:"preload,omitempty"`
+}
+
+// VolumeName returns the name of the pod volume of an extension
+func VolumeName(extension string) string { return volumePrefix + extension }
+
+// Env returns the value of EnvVar
+func Env(specs []bestgresv1.ExtensionSpec) (string, error) {
+	mounted := []Mounted{}
+	for _, spec := range specs {
+		mounted = append(mounted, Mounted{Name: spec.Name, Preload: spec.SharedPreloadLibraries})
+	}
+	encoded, err := json.Marshal(mounted)
+	return string(encoded), err
+}
+
+// HasImage tells whether a pod mounts the image that the spec asks for
+func HasImage(pod *corev1.Pod, spec bestgresv1.ExtensionSpec) bool {
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name == VolumeName(spec.Name) {
+			return volume.Image != nil && volume.Image.Reference == spec.Image
+		}
+	}
+	return false
+}
+
+// CheckFiles returns what is wrong with a mounted image, or an empty string
+func CheckFiles(root, name string, preload []string) string {
+	entries, err := os.ReadDir(filepath.Join(root, name))
+	if err != nil || len(entries) == 0 {
+		return "the image is empty. Kubernetes can mount images from version 1.35, with containerd 2.1 or CRI-O 1.31"
+	}
+	for _, library := range preload {
+		if _, err := os.Stat(libraryPath(root, name, library)); err != nil {
+			return fmt.Sprintf("the image has no library lib/%s.so to preload", library)
+		}
+	}
+	return ""
+}
+
+func libraryPath(root, name, library string) string {
+	return filepath.Join(root, name, "lib", strings.TrimSuffix(library, ".so")+".so")
+}
+
+// AddConfiguration adds the mounted images to a Patroni configuration in YAML. Settings that are
+// already there are kept and extended. A missing library is left out, because Postgres would not
+// start with it.
+func AddConfiguration(config, env, root string) (string, error) {
+	mounted := []Mounted{}
+	if err := json.Unmarshal([]byte(env), &mounted); err != nil {
+		return "", fmt.Errorf("parsing %s: %w", EnvVar, err)
+	}
+	if len(mounted) == 0 {
+		return config, nil
+	}
+	parsed := map[interface{}]interface{}{}
+	if err := yaml.Unmarshal([]byte(config), &parsed); err != nil {
+		return "", err
+	}
+	parameters := section(section(parsed, "postgresql"), "parameters")
+	for _, extension := range mounted {
+		// Postgres looks in the directory "extension" below each of these
+		add(parameters, "extension_control_path", "$system", ":", filepath.Join(root, extension.Name, "share"))
+		add(parameters, "dynamic_library_path", "$libdir", ":", filepath.Join(root, extension.Name, "lib"))
+		for _, library := range extension.Preload {
+			if _, err := os.Stat(libraryPath(root, extension.Name, library)); err == nil {
+				add(parameters, "shared_preload_libraries", "", ",", library)
+			}
+		}
+	}
+	result, err := yaml.Marshal(parsed)
+	return string(result), err
+}
+
+// add appends an item to a setting that is a list, unless it is in there
+func add(parameters map[interface{}]interface{}, name, initial, separator, item string) {
+	current, _ := parameters[name].(string)
+	if strings.TrimSpace(current) == "" {
+		current = initial
+	}
+	items := []string{}
+	for _, existing := range strings.Split(current, separator) {
+		if existing = strings.TrimSpace(existing); existing == item {
+			return
+		} else if existing != "" {
+			items = append(items, existing)
+		}
+	}
+	parameters[name] = strings.Join(append(items, item), separator)
+}
+
+func section(config map[interface{}]interface{}, name string) map[interface{}]interface{} {
+	if existing, ok := config[name].(map[interface{}]interface{}); ok {
+		return existing
+	}
+	added := map[interface{}]interface{}{}
+	config[name] = added
+	return added
+}

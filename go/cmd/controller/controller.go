@@ -32,6 +32,11 @@ func RunController() {
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
+	if err := configureExtensions(); err != nil {
+		log.Printf("Failed to configure the extensions: %v", err)
+		os.Exit(1)
+	}
+
 	// first we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {
@@ -60,6 +65,11 @@ func RunController() {
 		go runRestorePointLoop(c, bgCluster)
 	}
 	bootstrapBGCluster(bgCluster, c, primary)
+
+	// The workers of a sharded cluster get their extensions from the coordinator, through Citus
+	if !isPartOfShardedCluster(bgCluster) || isCoordinatorNode(bgCluster) {
+		go newExtensionRunner(c, bgCluster).run()
+	}
 
 	go runBackupLoop(c, bgCluster.Name)
 
