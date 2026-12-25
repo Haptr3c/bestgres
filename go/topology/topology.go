@@ -18,6 +18,8 @@ const (
 	RebalanceRequestAnnotation = "bgshardedcluster.bestgres.io/rebalance-request"
 	// DatabaseAnnotation on a member BGCluster names the database Citus runs in
 	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
+	// SynchronousAnnotation on a member BGCluster tells whether commits wait for a replica
+	SynchronousAnnotation = "bgshardedcluster.bestgres.io/synchronous-replication"
 	// ClusterGenerationAnnotation on a StatefulSet is the generation of the BGCluster it was made from
 	ClusterGenerationAnnotation = "bgcluster.bestgres.io/generation"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart

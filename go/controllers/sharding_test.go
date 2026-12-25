@@ -86,6 +86,27 @@ func TestShardedMembersShareScopeAndDifferInGroup(t *testing.T) {
 		if !strings.Contains(config, fmt.Sprintf("citus:\n  database: app\n  group: %d\n", group)) {
 			t.Errorf("%s: no Citus settings in\n%s", name, config)
 		}
+		if !strings.Contains(config, "synchronous_mode: true\n") {
+			t.Errorf("%s: replication is not synchronous in\n%s", name, config)
+		}
+	}
+}
+
+func TestSynchronousReplicationCanBeSwitchedOff(t *testing.T) {
+	ctx := context.Background()
+	sharded := newShardedCluster(1)
+	off := false
+	sharded.Spec.SynchronousReplication = &off
+	c, scheme := newFakeClient(t, sharded)
+	if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&BGClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh-worker-0")); err != nil {
+		t.Fatal(err)
+	}
+	config := get(t, c, "sh-worker-0-postgres-config", &corev1.ConfigMap{}).Data["postgres.yaml"]
+	if !strings.Contains(config, "synchronous_mode: false\n") {
+		t.Errorf("replication is synchronous in\n%s", config)
 	}
 }
 
@@ -269,6 +290,10 @@ func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
 		return get(t, c, name, &bestgresv1.BGShardedDbOps{}).Status.Status
 	}
 	requested := func() string {
+		t.Helper()
+		if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+			t.Fatal(err)
+		}
 		return get(t, c, "sh-coordinator", &bestgresv1.BGCluster{}).Annotations[topology.RebalanceRequestAnnotation]
 	}
 
@@ -286,12 +311,30 @@ func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
 	if got := status("first"); got != dbOpsCompleted {
 		t.Errorf("first when finished: %q", got)
 	}
+	if got := requested(); got != "" {
+		t.Errorf("request %q would run again after a restart of the coordinator", got)
+	}
 	if status("second"); requested() != "uid-second" {
 		t.Error("second did not get its turn")
 	}
 	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-second", State: topology.RequestFailed, Message: "no primary key"}})
 	if got := status("second"); got != dbOpsFailed || get(t, c, "second", &bestgresv1.BGShardedDbOps{}).Status.Message != "no primary key" {
 		t.Errorf("second when failed: %q", got)
+	}
+
+	third := operation("third")
+	third.UID = "uid-third"
+	if err := c.Create(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if status("third"); requested() != "uid-third" {
+		t.Error("third was not requested")
+	}
+	if err := c.Delete(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if got := requested(); got != "" {
+		t.Errorf("request %q of a deleted operation is still there", got)
 	}
 }
 

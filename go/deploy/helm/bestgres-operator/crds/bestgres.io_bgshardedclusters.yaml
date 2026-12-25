@@ -356,6 +356,16 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              synchronousReplication:
+                default: true
+                description: |-
+                  Commit only when a replica of the same member has the write too, and let only such a replica
+                  take over. Without this, a failover can lose recent writes, and a whole shard if it was moved
+                  shortly before. Members with one instance never wait. Cannot be changed later.
+                type: boolean
+                x-kubernetes-validations:
+                - message: synchronousReplication cannot be changed
+                  rule: self == oldSelf
               workers:
                 description: Worker nodes configuration
                 properties:

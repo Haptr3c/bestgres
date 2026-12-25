@@ -123,16 +123,10 @@ func (s *simulation) fail(format string, args ...any) {
 var knownProblems = []struct {
 	name, pattern string
 }{
-	{name: "a worker that is wanted again while it is being deleted finds half of its old state",
-		pattern: `pod sh-worker-\S+ is not ready \(database &\{system:\}`},
-	{name: "a stale cache lets the operator miss a volume of a deleted worker",
-		pattern: `volume \S+ was left behind`},
 	{name: "a restart can take down two instances at once",
 		pattern: `is restarted while \S+ is still down`},
 	{name: "a restart of a sharded cluster does not notice that a worker was removed",
 		pattern: `BGShardedDbOps restart-\S+ is "In Progress"`},
-	{name: "a report whose removal succeeded without an answer is never published again",
-		pattern: `waiting for the coordinator to report`},
 	{name: "status.nodes can keep the name of a deleted pod",
 		pattern: `the status of \S+ has the pods`},
 }

@@ -40,12 +40,22 @@ type BGShardedClusterReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
+	// APIReader reads from the API server, for the few decisions that a stale cache must not make
+	APIReader client.Reader
+}
+
+func (r *BGShardedClusterReconciler) uncached() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgshardedclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=bestgres.io,resources=bgshardeddbops,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -86,6 +96,11 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	if err := r.dropOldRebalanceRequest(ctx, bgShardedCluster); err != nil {
+		logger.Error(err, "Failed to remove an old rebalance request")
+		return ctrl.Result{}, err
+	}
+
 	// Reconcile worker BGClusters
 	workerClusters, retiring, err := r.reconcileWorkers(ctx, bgShardedCluster, report)
 	if err != nil {
@@ -100,6 +115,27 @@ func (r *BGShardedClusterReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// dropOldRebalanceRequest removes the request of an operation that has finished or was deleted. The
+// coordinator pod only remembers in memory which request it has handled, so it would run the
+// rebalance again after a restart or failover.
+func (r *BGShardedClusterReconciler) dropOldRebalanceRequest(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) error {
+	coordinator := &bestgresv1.BGCluster{}
+	key := types.NamespacedName{Name: topology.CoordinatorName(bgShardedCluster.Name), Namespace: bgShardedCluster.Namespace}
+	if err := r.Get(ctx, key, coordinator); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	request, exists := coordinator.Annotations[topology.RebalanceRequestAnnotation]
+	if !exists {
+		return nil
+	}
+	if pending, err := isRebalancePending(ctx, r.Client, bgShardedCluster.Namespace, request); err != nil || pending {
+		return err
+	}
+	delete(coordinator.Annotations, topology.RebalanceRequestAnnotation)
+	// Fails if the next operation has just replaced the request
+	return r.Update(ctx, coordinator)
 }
 
 func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report) error {
@@ -193,12 +229,20 @@ func coordinatorPodToShardedCluster(_ context.Context, pod client.Object) []reco
 	}}}
 }
 
+// operationToShardedCluster maps a BGShardedDbOps to its BGShardedCluster
+func operationToShardedCluster(_ context.Context, operation client.Object) []reconcile.Request {
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: operation.GetNamespace(), Name: operation.(*bestgresv1.BGShardedDbOps).Spec.BGShardedCluster,
+	}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGShardedClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bestgresv1.BGShardedCluster{}).
 		Owns(&bestgresv1.BGCluster{}).
 		Owns(&corev1.Secret{}).
+		Watches(&bestgresv1.BGShardedDbOps{}, handler.EnqueueRequestsFromMapFunc(operationToShardedCluster)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(coordinatorPodToShardedCluster),
 			builder.WithPredicates(predicate.Or(annotationChanged(topology.ReportAnnotation), roleChanged()))).
 		Complete(r)

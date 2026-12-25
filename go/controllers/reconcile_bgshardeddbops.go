@@ -107,7 +107,7 @@ func (r *BGShardedDbOpsReconciler) reconcileRebalance(ctx context.Context, bgSha
 	id := string(bgShardedDbOps.UID)
 	current := coordinator.Annotations[topology.RebalanceRequestAnnotation]
 	if current != id {
-		if busy, err := r.isRebalancePending(ctx, bgShardedDbOps, current); err != nil {
+		if busy, err := isRebalancePending(ctx, r.Client, bgShardedDbOps.Namespace, current); err != nil {
 			return ctrl.Result{}, err
 		} else if busy {
 			return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, "waiting for another rebalance operation")
@@ -139,9 +139,9 @@ func (r *BGShardedDbOpsReconciler) reconcileRebalance(ctx context.Context, bgSha
 }
 
 // isRebalancePending tells whether the operation with the given UID exists and has not finished
-func (r *BGShardedDbOpsReconciler) isRebalancePending(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, uid string) (bool, error) {
+func isRebalancePending(ctx context.Context, c client.Client, namespace, uid string) (bool, error) {
 	all := &bestgresv1.BGShardedDbOpsList{}
-	if err := r.List(ctx, all, client.InNamespace(bgShardedDbOps.Namespace)); err != nil {
+	if err := c.List(ctx, all, client.InNamespace(namespace)); err != nil {
 		return false, err
 	}
 	for _, other := range all.Items {

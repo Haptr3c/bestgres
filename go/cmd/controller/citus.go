@@ -586,6 +586,8 @@ func (m *citusManager) publish(ctx context.Context, report string) error {
 			}
 			pod.Annotations[topology.ReportAnnotation] = report
 		}
+		// If the patch fails it may still have been applied, so forget what the pod says
+		m.lastReport = ""
 		// A patch, because Patroni keeps updating other annotations of the same pod
 		if err := m.client.Patch(ctx, pod, client.MergeFrom(original)); err != nil {
 			return err
