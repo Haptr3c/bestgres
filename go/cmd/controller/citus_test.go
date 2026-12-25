@@ -1,12 +1,21 @@
 package controller
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
+
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func worker(group, placements int, accepts bool) citusNode {
@@ -149,12 +158,74 @@ func TestTrackRequest(t *testing.T) {
 func TestBuildReportSkipsReplicas(t *testing.T) {
 	replica := worker(1, 0, true)
 	replica.Role = "secondary"
-	report := buildReport(citusState{nodes: []citusNode{replica, worker(1, 3, true)}}, []int{1, 2})
+	gone := topology.StoppedWorker{Group: 2, UID: "a", Generation: 3}
+	report := buildReport(citusState{nodes: []citusNode{replica, worker(1, 3, true)}},
+		[]topology.StoppedWorker{gone, {Group: 1, UID: "b", Generation: 1}})
 	if want := []topology.Group{{Group: 1, Placements: 3, AcceptsShards: true}}; !reflect.DeepEqual(report.Groups, want) {
 		t.Errorf("groups: %+v", report.Groups)
 	}
-	if report.IsGone(1) || report.IsGone(2) || !report.IsGone(3) {
-		t.Error("only a group without a registration and without pods is gone")
+	if !report.IsGone(gone) {
+		t.Error("stopped and not registered, but not gone")
+	}
+	for _, other := range []topology.StoppedWorker{
+		{Group: 1, UID: "b", Generation: 1}, // registered
+		{Group: 2, UID: "a", Generation: 4}, // changed since
+		{Group: 2, UID: "c", Generation: 3}, // another BGCluster with the same name
+		{Group: 3, UID: "d", Generation: 1}, // not stopped
+	} {
+		if report.IsGone(other) {
+			t.Errorf("%+v is not gone", other)
+		}
+	}
+}
+
+func TestScaledDownWorkers(t *testing.T) {
+	scaledDown := func() (*bestgresv1.BGCluster, *appsv1.StatefulSet) {
+		memberLabels := map[string]string{bgClusterPartOfLabel: "sh", bgClusterRoleLabel: "worker", topology.GroupLabel: "2"}
+		member := &bestgresv1.BGCluster{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "bestgres.io/v1", Kind: "BGCluster"},
+			ObjectMeta: metav1.ObjectMeta{Name: "sh-worker-1", Namespace: namespace, UID: "a", Generation: 5, Labels: memberLabels},
+		}
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "sh-worker-1", Namespace: namespace, Generation: 7,
+				Annotations:     map[string]string{topology.ClusterGenerationAnnotation: "5"},
+				OwnerReferences: []metav1.OwnerReference{{UID: "a", Controller: ptr.To(true)}}},
+			Spec:   appsv1.StatefulSetSpec{Replicas: ptr.To[int32](0)},
+			Status: appsv1.StatefulSetStatus{ObservedGeneration: 7},
+		}
+		return member, sts
+	}
+	for name, test := range map[string]struct {
+		change func(*bestgresv1.BGCluster, *appsv1.StatefulSet)
+		want   bool
+	}{
+		"scaled down":                          {func(*bestgresv1.BGCluster, *appsv1.StatefulSet) {}, true},
+		"wanted again":                         {func(m *bestgresv1.BGCluster, _ *appsv1.StatefulSet) { m.Spec.Instances = 2 }, false},
+		"StatefulSet follows an older spec":    {func(m *bestgresv1.BGCluster, _ *appsv1.StatefulSet) { m.Generation = 6 }, false},
+		"StatefulSet made by an older version": {func(_ *bestgresv1.BGCluster, s *appsv1.StatefulSet) { s.Annotations = nil }, false},
+		"StatefulSet still wants pods":         {func(_ *bestgresv1.BGCluster, s *appsv1.StatefulSet) { s.Spec.Replicas = ptr.To[int32](2) }, false},
+		"change not seen by Kubernetes yet":    {func(_ *bestgresv1.BGCluster, s *appsv1.StatefulSet) { s.Status.ObservedGeneration = 6 }, false},
+		"pods still counted":                   {func(_ *bestgresv1.BGCluster, s *appsv1.StatefulSet) { s.Status.Replicas = 1 }, false},
+		"StatefulSet of a deleted BGCluster":   {func(m *bestgresv1.BGCluster, _ *appsv1.StatefulSet) { m.UID = "b" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			member, sts := scaledDown()
+			test.change(member, sts)
+			scheme := runtime.NewScheme()
+			_ = clientgoscheme.AddToScheme(scheme)
+			_ = bestgresv1.AddToScheme(scheme)
+			manager := &citusManager{shardedName: "sh", client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(member, sts).Build()}
+			got, err := manager.listScaledDownWorkers(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(got) == 1) != test.want {
+				t.Errorf("got %+v", got)
+			}
+			if test.want && got[0] != (topology.StoppedWorker{Group: 2, UID: "a", Generation: 5}) {
+				t.Errorf("got %+v", got[0])
+			}
+		})
 	}
 }
 
