@@ -155,7 +155,7 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 	// Spilo images get this from hackConfigs, which keeps the libraries that Spilo preloads itself
 	if bgCluster.Labels["bgcluster.bestgres.io/part-of"] != "" && !bgCluster.Spec.Image.RunAsRoot {
 		baseConfig["postgresql"] = map[string]interface{}{
-			"parameters": map[string]string{"shared_preload_libraries": "citus"},
+			"parameters": map[string]interface{}{"shared_preload_libraries": "citus"},
 		}
 		// Citus commits across nodes with prepared transactions. Patroni only takes this setting from the DCS.
 		baseConfig["bootstrap"].(map[string]interface{})["dcs"] = map[string]interface{}{
@@ -164,6 +164,8 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 			},
 		}
 	}
+
+	addBackupConfiguration(baseConfig, bgCluster)
 
 	// TODO enable user-supplied configuration options
 	// // Merge user-supplied configuration

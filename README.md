@@ -68,8 +68,9 @@
 - [ ] test/handle adding/removing shards
 - [ ] add auto-rebalance on shard addition (with option to disable)
 - [ ] check if possible to leverage patroni's native citus support (may not fit reqs) [reference](https://patroni.readthedocs.io/en/latest/ENVIRONMENT.html#citus)
-- [ ] add support for pgbackups
-- [ ] add support for pgrestores
+- [x] add support for pgbackups ([guide](./docs/backup.md))
+- [x] add support for pgrestores
+- [ ] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [ ] add controller handling for replicas of sharded clusters
 - [ ] (maybe) add support for arbitrary pg extensions via oci image

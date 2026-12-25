@@ -65,6 +65,8 @@ func RunController() {
 		os.Exit(1)
 	}
 
+	go runBackupLoop(c, bgCluster.Name)
+
 	// The container lives as long as its main process
 	select {}
 }

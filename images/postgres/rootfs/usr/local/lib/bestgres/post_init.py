@@ -1,4 +1,4 @@
-"""Create the admin role. Patroni runs this once, on the first primary."""
+"""Create the admin role, or update it. Patroni runs this once, on the first primary."""
 
 import os
 import sys
@@ -15,8 +15,11 @@ def main():
     with connection, connection.cursor() as cursor:
         cursor.execute("SET log_statement = 'none'")
         cursor.execute("SET log_min_error_statement = 'panic'")
+        # A cluster restored from a backup already has the role, with the source cluster's password
+        cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (user,))
+        verb = "ALTER" if cursor.fetchone() else "CREATE"
         cursor.execute(
-            sql.SQL("CREATE ROLE {} WITH LOGIN CREATEDB CREATEROLE PASSWORD %s").format(sql.Identifier(user)),
+            sql.SQL(verb + " ROLE {} WITH LOGIN CREATEDB CREATEROLE PASSWORD %s").format(sql.Identifier(user)),
             (password,),
         )
 

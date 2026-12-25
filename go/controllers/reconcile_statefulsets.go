@@ -132,7 +132,7 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			SecurityContext:               createPodSecurityContext(bgCluster),
 			Containers:                    []corev1.Container{r.createMainContainer(bgCluster)},
 			InitContainers:                []corev1.Container{r.createInitContainer(bgCluster)},
-			Volumes:                       createScratchVolumes(bgCluster),
+			Volumes:                       append(createScratchVolumes(bgCluster), backupVolumes(bgCluster)...),
 		},
 	}
 }
@@ -144,7 +144,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
-		VolumeMounts:    r.createVolumeMounts(bgCluster),
+		VolumeMounts:    append(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster)...),
 		Env:             r.createEnvironmentVariables(bgCluster),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
