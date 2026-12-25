@@ -33,3 +33,31 @@ func TestDeletedStatefulSetKeepsItsFinalizer(t *testing.T) {
 		t.Errorf("finalizers = %v", sts.Finalizers)
 	}
 }
+
+// Version 0.1.0 started the pods one after the other, which can leave a cluster without a primary
+func TestStatefulSetWithOrderedStartIsReplaced(t *testing.T) {
+	cluster := newCluster("db", 2)
+	c, scheme := newFakeClient(t, cluster)
+	r := &BGClusterReconciler{Client: c, Scheme: scheme}
+	if err := r.reconcileStatefulSet(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileVolumes(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	sts := get(t, c, "db", &appsv1.StatefulSet{}) // a current one stays
+	sts.Spec.PodManagementPolicy = appsv1.OrderedReadyPodManagement
+	if err := c.Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.reconcileVolumes(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileStatefulSet(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if policy := get(t, c, "db", &appsv1.StatefulSet{}).Spec.PodManagementPolicy; policy != appsv1.ParallelPodManagement {
+		t.Errorf("policy = %s", policy)
+	}
+}

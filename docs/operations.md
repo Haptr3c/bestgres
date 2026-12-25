@@ -74,6 +74,12 @@ An image with a new major version is refused: the pods keep the old one, and `st
 Until then, create a new `BGCluster` with the new image and move the data with `pg_dump` and `pg_restore`, or with logical
 replication.
 
+## Number of instances
+
+Change `spec.instances`. New instances copy the database from the primary. Fewer instances are removed one at a time, the
+highest number first. If that one is the primary, a replica that has all confirmed writes takes over before. This can happen
+more than once if you remove several instances. Volumes of removed instances stay, see `kubectl get pvc`.
+
 ## Volume size
 
 Raise `volumeSpec.persistentVolumeSize` to grow the volumes of a running cluster. The pods keep running, but some storage
@@ -123,5 +129,8 @@ Deleting a cluster keeps its volumes. A new cluster of the same kind, with the s
 their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby` and `admin` to match.
 Delete the PersistentVolumeClaims `pgdata-<name>-*` and `controller-<name>-*` first if you want an empty database.
 
-The instance with the number 0 starts first and becomes the primary. If another one was the primary before, commits that instance 0
-had not received yet are lost. Restore a backup instead if you cannot accept that.
+The Patroni ConfigMaps `<name>-config`, `-leader` and `-sync` stay as long as one of these volumes. They say which instances have all
+confirmed commits, and only one of those becomes the primary. If the new cluster has fewer
+instances than before, more of them can run at first, until one that stays has all commits.
+Do not delete the ConfigMaps yourself. Without them, commits that the first primary had not received yet are lost. The operator
+protects a cluster in this way from the first time it is ready.
