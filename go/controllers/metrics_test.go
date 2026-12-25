@@ -52,6 +52,7 @@ bestgres_cluster_phase{bgcluster="db",phase="Error"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Ready"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Stopped"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Unavailable"} 0
+bestgres_cluster_phase{bgcluster="db",phase="Updating"} 0
 # HELP bestgres_cluster_wal_archiving Whether WAL reaches the backup repository. Only for clusters with backups.
 # TYPE bestgres_cluster_wal_archiving gauge
 bestgres_cluster_wal_archiving{bgcluster="db"} 1

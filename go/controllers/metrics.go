@@ -13,7 +13,7 @@ import (
 )
 
 var clusterPhases = []bestgresv1.ClusterPhase{
-	bestgresv1.ClusterCreating, bestgresv1.ClusterReady, bestgresv1.ClusterDegraded,
+	bestgresv1.ClusterCreating, bestgresv1.ClusterReady, bestgresv1.ClusterUpdating, bestgresv1.ClusterDegraded,
 	bestgresv1.ClusterUnavailable, bestgresv1.ClusterStopped, bestgresv1.ClusterError,
 }
 
