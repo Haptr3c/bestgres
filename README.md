@@ -53,6 +53,10 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
+## Monitoring
+
+`kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
@@ -96,8 +100,8 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
   - [x] add clean db shutdown handling
   - [x] handle main process better (stop controller when main crashes)
 - [ ] polish user experience
-  - [ ] add cr status
-  - [ ] better error messages
+  - [x] add cr status
+  - [x] better error messages
   - [ ] cleaner/better CRD structure
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
