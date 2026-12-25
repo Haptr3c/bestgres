@@ -117,19 +117,22 @@ func sourceCommand(command string) string {
 	return "pgbackrest --config=" + RestoreConfigPath + " --stanza=" + Stanza + " " + command
 }
 
-// citusFence are connection settings that cannot work, because the certificate does not exist
-const citusFence = "sslmode=verify-ca sslrootcert=/bestgres-restoring"
+// CitusFenceMarker is part of the connection settings of a member that is being restored
+const CitusFenceMarker = "sslrootcert=/bestgres-restoring"
 
 // RestoreCommand is the command Patroni runs in place of initdb.
 //
 // A member of a sharded cluster comes back with the addresses and password of the source's
 // members, which may still be running. Citus would connect to them in the background, for example
 // to roll back transactions it does not know. So it starts with connections between members
-// blocked. post_init.py in the database image removes the old addresses and then the block.
+// blocked, by asking for a certificate that does not exist. It also does not pass on DDL, because
+// setting the new passwords would fail on that block. post_init.py in the database image removes
+// the old addresses, and the controller in the pod lifts the block when Patroni is done.
 func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
 	if sharded {
-		args = append(args, `"--recovery-option=citus.node_conninfo=`+citusFence+`"`)
+		args = append(args, `"--recovery-option=citus.node_conninfo=sslmode=verify-ca `+CitusFenceMarker+`"`,
+			"--recovery-option=citus.enable_ddl_propagation=off")
 	}
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)

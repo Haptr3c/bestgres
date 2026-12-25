@@ -5,6 +5,7 @@ import (
 	"bestgres/topology"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,24 +51,19 @@ func checkAnnotation(bgCluster *bestgresv1.BGCluster, annotation string) string 
 	return bgCluster.Annotations[annotation]
 }
 
+// updateAnnotation sets an annotation of a pod. It patches only that annotation, because Patroni
+// keeps changing others on the same pod, and a full update would fail when both happen at once.
 func updateAnnotation(c client.Client, podName, namespace, key, value string) error {
 	log.Printf("Updating annotation %s with value, %s", key, value)
-    pod := &corev1.Pod{}
-    err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod)
-    if err != nil {
-        return fmt.Errorf("failed to get pod: %v", err)
-    }
-
-    // Initialize the Annotations map if it's nil
-    if pod.Annotations == nil {
-        pod.Annotations = make(map[string]string)
-    }
-    pod.Annotations[key] = value
-
-    if err := c.Update(context.TODO(), pod); err != nil {
-        return fmt.Errorf("failed to update pod: %v", err)
-    }
-    return nil
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{key: value}}})
+	if err != nil {
+		return err
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: namespace}}
+	if err := c.Patch(context.TODO(), pod, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return fmt.Errorf("failed to patch pod: %w", err)
+	}
+	return nil
 }
 
 // getResources retrieves the BGCluster resource using the BGCluster name label on the pod

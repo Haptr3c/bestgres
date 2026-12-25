@@ -73,7 +73,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [backup, backup-sharded]
+        include:
+          - {test: backup}
+          - {test: backup-sharded, database: app}
+          - {test: backup-sharded, database: postgres}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -96,6 +99,8 @@ jobs:
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.tag=e2e
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/${{ matrix.test }}.sh
+        env:
+          DATABASE: ${{ matrix.database }}
       - name: Diagnostics
         if: failure()
         run: |
