@@ -14,7 +14,6 @@ new    1                             Creating   1m    new-0 cannot pull image re
 | `Creating` | Not all instances have been ready yet |
 | `Ready` | All instances are ready |
 | `Updating` | The database accepts writes, and instances are being [replaced after a change](./operations.md#restarts-and-changes-to-the-pods) |
-| `Upgrading` | The database is being [upgraded to a new major version](./operations.md#upgrade-to-a-new-major-version), and is not available for a part of that time |
 | `Degraded` | The database accepts writes, but instances are missing |
 | `Unavailable` | No instance accepts writes |
 | `Stopped` | `spec.instances` is 0 |

@@ -86,8 +86,8 @@ type BGClusterSpec struct {
 // ImageSpec defines the Image-specific configuration
 type ImageSpec struct {
 	// Full image reference, including the registry. Without it the cluster follows the default image
-	// of the operator, so an operator upgrade can also update the database image. An image with a newer major version of PostgreSQL
-	// upgrades the database, but only if it is set here.
+	// of the operator, so an operator upgrade can also update the database image. An image with another major version of
+	// PostgreSQL is refused.
 	// +kubebuilder:validation:Optional
 	Tag string `json:"tag,omitempty"`
 	// +kubebuilder:default="/home/postgres"
