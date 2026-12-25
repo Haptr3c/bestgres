@@ -52,6 +52,10 @@ The operator sets the `shouldhaveshards` property of the workers, so do not chan
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
 
+## Operations
+
+`kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Running clusters](./docs/operations.md).
+
 ## Principles
 
 - Minimal dependencies for security and simplicity
@@ -84,8 +88,8 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
   - [x] add clean db shutdown handling
   - [x] handle main process better (stop controller when main crashes)
 - [ ] polish user experience
-  - [ ] add cr status
-  - [ ] better error messages
+  - [x] add cr status
+  - [x] better error messages
   - [ ] cleaner/better CRD structure
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)

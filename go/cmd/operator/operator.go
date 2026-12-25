@@ -94,6 +94,7 @@ func RunOperator() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
         Namespace: namespace,
+		Recorder:  mgr.GetEventRecorder("bestgres-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BGCluster")
 		os.Exit(1)
@@ -112,6 +113,7 @@ func RunOperator() {
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
         Namespace: namespace,
+		Recorder:  mgr.GetEventRecorder("bestgres-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BGShardedCluster")
 		os.Exit(1)

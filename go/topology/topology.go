@@ -13,6 +13,8 @@ const (
 	RebalanceRequestAnnotation = "bgshardedcluster.bestgres.io/rebalance-request"
 	// DatabaseAnnotation on a member BGCluster names the database Citus runs in
 	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
+	// BootstrapErrorAnnotation on a pod holds the error of the bootstrap SQL it ran
+	BootstrapErrorAnnotation = "bgcluster.bestgres.io/bootstrap-error"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart
 	GroupLabel = "citus-group"
 

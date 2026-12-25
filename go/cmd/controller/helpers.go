@@ -49,24 +49,24 @@ func checkAnnotation(bgCluster *bestgresv1.BGCluster, annotation string) string 
 	return bgCluster.Annotations[annotation]
 }
 
-func updateAnnotation(c client.Client, podName, namespace, key, value string) error {
-	log.Printf("Updating annotation %s with value, %s", key, value)
-    pod := &corev1.Pod{}
-    err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod)
-    if err != nil {
-        return fmt.Errorf("failed to get pod: %v", err)
-    }
-
-    // Initialize the Annotations map if it's nil
-    if pod.Annotations == nil {
-        pod.Annotations = make(map[string]string)
-    }
-    pod.Annotations[key] = value
-
-    if err := c.Update(context.TODO(), pod); err != nil {
-        return fmt.Errorf("failed to update pod: %v", err)
-    }
-    return nil
+// annotatePod sets annotations on this pod. It sends a patch, because Patroni keeps updating other
+// annotations of the same pod.
+func annotatePod(c client.Client, annotations map[string]string) error {
+	pod := &corev1.Pod{}
+	if err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod); err != nil {
+		return fmt.Errorf("failed to get pod: %w", err)
+	}
+	original := pod.DeepCopy()
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	for key, value := range annotations {
+		pod.Annotations[key] = value
+	}
+	if err := c.Patch(context.TODO(), pod, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("failed to patch pod: %w", err)
+	}
+	return nil
 }
 
 // getResources retrieves the BGCluster resource using the BGCluster name label on the pod
@@ -149,10 +149,10 @@ func runPsqlCommand(database, sqlCommand string, maxRetries int, retryInterval t
 		}
 
 		// If it's not a retryable error, return immediately
-		return fmt.Errorf("SQL error: %s", stderr.String())
+		return fmt.Errorf("SQL error: %s", errorLine(stderr.String()))
 	}
 
-	return fmt.Errorf("failed to execute psql command after %d attempts: %s", maxRetries, stderr.String())
+	return fmt.Errorf("failed to execute psql command after %d attempts: %s", maxRetries, errorLine(stderr.String()))
 }
 
 // isRetryableError checks if the error message indicates a retryable error

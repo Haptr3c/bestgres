@@ -2,19 +2,18 @@ package controllers
 
 import (
 	"context"
-	"reflect"
+	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bestgresv1 "bestgres/api/v1"
 )
@@ -24,6 +23,7 @@ type BGClusterReconciler struct {
     client.Client
     Scheme *runtime.Scheme
 	Namespace string
+	Recorder  events.EventRecorder
 }
 
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
@@ -31,6 +31,8 @@ type BGClusterReconciler struct {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 
 func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -54,68 +56,45 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
 	}
 
-    // Create or update resources
-    if err := r.reconcileHeadlessService(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileStatefulSet(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileService(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-	if err := r.reconcileConfigMaps(ctx, bgCluster); err != nil {
-		return ctrl.Result{}, err
+	// Retrying does not help here, and a change of the specification starts a new attempt
+	if problem := specProblem(bgCluster); problem != nil {
+		return ctrl.Result{}, r.updateStatus(ctx, bgCluster, problem)
 	}
-    if err := r.reconcileReplicaService(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileSecret(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileServiceAccount(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileRole(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
-    if err := r.reconcileRoleBinding(ctx, bgCluster); err != nil {
-        return ctrl.Result{}, err
-    }
 
-    // Update status
-    podList := &corev1.PodList{}
-    listOpts := []client.ListOption{
-        client.InNamespace(req.Namespace),
-        client.MatchingLabels(labelsForBGCluster(bgCluster)),
-    }
-    if err = r.List(ctx, podList, listOpts...); err != nil {
-        log.Error(err, "Failed to list pods", "BGCluster.Namespace", bgCluster.Namespace, "BGCluster.Name", bgCluster.Name)
-        return ctrl.Result{}, err
-    }
-    podNames := getPodNames(podList.Items)
+	problem := r.reconcileResources(ctx, bgCluster)
+	if problem != nil && (isTransient(problem) || !bgCluster.DeletionTimestamp.IsZero()) {
+		return ctrl.Result{}, problem
+	}
+	if err := r.updateStatus(ctx, bgCluster, problem); err != nil {
+		log.Error(err, "Failed to update the status", "BGCluster.Name", bgCluster.Name)
+		if problem == nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{}, problem
+}
 
-    // TODO test this, might break stuff
-    bgCluster = refreshContext(bgCluster, r.Client)
-
-    // Changes to the StatefulSet status trigger this reconciler, so the count stays current
-    sts := &appsv1.StatefulSet{}
-    if err := r.Get(ctx, req.NamespacedName, sts); client.IgnoreNotFound(err) != nil {
-        return ctrl.Result{}, err
-    }
-    readyInstances := sts.Status.ReadyReplicas
-
-    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) || readyInstances != bgCluster.Status.ReadyInstances {
-        bgCluster.Status.Nodes = podNames
-        bgCluster.Status.ReadyInstances = readyInstances
-        err := r.Status().Update(ctx, bgCluster)
-        if err != nil {
-            log.Error(err, "Error in bgCluster.Status.Update")
-            return ctrl.Result{}, err
-        }
-    }
-
-    return ctrl.Result{}, nil
+// reconcileResources creates and updates everything that belongs to the cluster
+func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	for _, step := range []struct {
+		name      string
+		reconcile func(context.Context, *bestgresv1.BGCluster) error
+	}{
+		{"headless Service", r.reconcileHeadlessService},
+		{"StatefulSet", r.reconcileStatefulSet},
+		{"Service", r.reconcileService},
+		{"ConfigMaps", r.reconcileConfigMaps},
+		{"replica Service", r.reconcileReplicaService},
+		{"credentials Secret", r.reconcileSecret},
+		{"ServiceAccount", r.reconcileServiceAccount},
+		{"Role", r.reconcileRole},
+		{"RoleBinding", r.reconcileRoleBinding},
+	} {
+		if err := step.reconcile(ctx, bgCluster); err != nil {
+			return fmt.Errorf("cannot apply the %s: %w", step.name, err)
+		}
+	}
+	return nil
 }
 
 // bgClusterOfPod maps a pod to the BGCluster it belongs to
@@ -125,15 +104,6 @@ func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
 		return nil
 	}
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
-}
-
-var initializedChanged = predicate.Funcs{
-	CreateFunc:  func(event.CreateEvent) bool { return false },
-	DeleteFunc:  func(event.DeleteEvent) bool { return false },
-	GenericFunc: func(event.GenericEvent) bool { return false },
-	UpdateFunc: func(e event.UpdateEvent) bool {
-		return e.ObjectOld.GetAnnotations()[initializedAnnotation] != e.ObjectNew.GetAnnotations()[initializedAnnotation]
-	},
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -146,7 +116,6 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
-		// Pods report that they are initialized through an annotation
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(initializedChanged)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(podStateChanged)).
 		Complete(r)
 }

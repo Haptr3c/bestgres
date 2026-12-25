@@ -68,6 +68,8 @@ func startCommand(command []string, workingDir string) (<-chan int, error) {
 // bootstrapBGCluster runs the user's bootstrap SQL once, when the BGCluster is new. Patroni sets up
 // Citus itself. Replicas get everything through replication.
 func bootstrapBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client, primary bool) {
+	annotations := map[string]string{bgClusterInitializedAnnotation: "true"}
+
 	// If this bgcluster has already been initialized, we assume this pod is coming back up
 	// after a restart. In that case, we don't need to run the bootstrap commands again.
 	if checkAnnotation(bgCluster, bgClusterInitializedAnnotation) == "true" {
@@ -84,13 +86,15 @@ func bootstrapBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client, primar
 		}
 		if err := runPsqlCommands(database, bgCluster.Spec.BootstrapSQL); err != nil {
 			log.Printf("Failed to run bootstrap SQL commands: %v", err)
-			// may want to exit here if the bootstrap commands are critical
+			// The operator shows this in the status of the BGCluster
+			annotations[topology.BootstrapErrorAnnotation] = err.Error()
 		}
 	}
 
 	// Also after a restart, because the annotation is lost with the old pod
-	if err := updateAnnotation(c, podName, namespace, bgClusterInitializedAnnotation, "true"); err != nil {
-		log.Printf("Bootstrapping complete but annotation not updated for Pod: %v", err)
+	for err := annotatePod(c, annotations); err != nil; err = annotatePod(c, annotations) {
+		log.Printf("Bootstrapping complete, but the pod could not be annotated: %v", err)
+		time.Sleep(5 * time.Second)
 	}
 }
 

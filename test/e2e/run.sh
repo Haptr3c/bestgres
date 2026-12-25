@@ -47,6 +47,35 @@ YAML
 wait_for 420 2 field bgcluster ha '{.status.readyInstances}'
 HA_PASSWORD="$(password ha)"
 
+step "The status shows the primary"
+kubectl wait --for=condition=Ready bgcluster/ha --timeout=120s
+kubectl wait --for=condition=Available bgcluster/ha --timeout=10s
+[[ "$(field bgcluster ha '{.status.phase} {.status.primary}')" == "Ready $(kubectl get pod -l bgcluster.bestgres.io/name=ha,role=master -o 'jsonpath={.items[0].metadata.name}')" ]] || fail "wrong status"
+
+step "The status explains what is wrong"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata: {name: bad-image}
+spec:
+  instances: 1
+  volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
+  image: {tag: "localhost/missing:1"}
+---
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata: {name: bad-sql}
+spec:
+  instances: 1
+  volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
+  image: {tag: "$POSTGRES_IMAGE", runAsRoot: $RUN_AS_ROOT}
+  bootstrapSQL: ["SELECT missing_function()"]
+YAML
+bad_image() { field bgcluster bad-image '{.status.phase} {.status.message}' | grep -o '^Creating .*cannot pull image localhost/missing:1'; }
+wait_for 120 "Creating bad-image-0 cannot pull image localhost/missing:1" bad_image
+wait_for 300 "Ready False SQLFailed" field bgcluster bad-sql '{.status.phase} {.status.conditions[?(@.type=="Bootstrapped")].status} {.status.conditions[?(@.type=="Bootstrapped")].reason}'
+kubectl delete bgcluster bad-image bad-sql --wait=false
+
 step "The main service only reaches the primary, the replica service only replicas"
 sql ha "$HA_PASSWORD" "CREATE TABLE t (id int)"
 for i in $(seq 1 20); do sql ha "$HA_PASSWORD" "INSERT INTO t VALUES ($i)"; done
