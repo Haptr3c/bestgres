@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -54,9 +55,15 @@ var faults = []fault{
 	// The rows of a moved shard reach the replicas of its new worker only just before the move ends
 	{name: "move-shards-then-kill", moves: true, inject: moveShardsThen(killContainer)},
 	{name: "move-shards-then-cut-off", moves: true, hold: 60 * time.Second, inject: moveShardsThen(cut("peers", "api")), heal: mend},
-	{name: "api-server-down", shared: true, hold: 60 * time.Second,
-		inject: func(pod) error { return run("docker", "pause", controlPlane()) },
-		heal:   func(pod) error { return run("docker", "unpause", controlPlane()) }},
+	{name: "api-server-down", shared: true, hold: 60 * time.Second, inject: stopAPI, heal: startAPI},
+	// Without the API the primary goes on as long as the replicas answer it. Then it is lost too, and
+	// finds a new primary when it comes back.
+	{name: "api-down-then-kill", shared: true, inject: withoutAPI(killContainer)},
+	{name: "api-down-then-cut-off", shared: true, hold: 60 * time.Second, inject: withoutAPI(cut("peers", "api")), heal: mend},
+	{name: "api-down-then-freeze-pod", shared: true, hold: 50 * time.Second,
+		inject: withoutAPI(signalAll("STOP", "")), heal: signalAll("CONT", "")},
+	{name: "api-down-then-freeze-patroni", shared: true, hold: 50 * time.Second,
+		inject: withoutAPI(signalAll("STOP", "patroni")), heal: signalAll("CONT", "patroni")},
 }
 
 func faultNamed(name string) (fault, error) {
@@ -69,6 +76,23 @@ func faultNamed(name string) (fault, error) {
 }
 
 func controlPlane() string { return *kindName + "-control-plane" }
+
+func stopAPI(pod) error  { return run("docker", "pause", controlPlane()) }
+func startAPI(pod) error { return run("docker", "unpause", controlPlane()) }
+
+// withoutAPI breaks something 45 seconds after the Kubernetes API went down, when the lease of the
+// primary is long over. The API comes back 5 seconds later, so that a replica can take over at once.
+func withoutAPI(next func(pod) error) func(pod) error {
+	return func(p pod) error {
+		if err := stopAPI(p); err != nil {
+			return err
+		}
+		time.Sleep(45 * time.Second)
+		err := next(p)
+		time.Sleep(5 * time.Second)
+		return errors.Join(err, startAPI(p))
+	}
+}
 
 // onNode runs a shell script as root on the node of the pod
 func onNode(p pod, script string) error {

@@ -58,7 +58,7 @@ ARG CITUS_VERSION
 ADD --checksum=94c54d66c241023b4233bf4572cac6f2ed88c229 https://github.com/citusdata/citus.git#v${CITUS_VERSION} /src/citus
 # A git checkout sets file times in no particular order. If configure ends up
 # older than configure.ac, make tries to regenerate it with autoconf.
-COPY patches/ /src/patches/
+COPY patches/citus-stop-without-node.patch /src/patches/
 RUN cd /src/citus \
  && patch -p1 --fuzz=0 < /src/patches/citus-stop-without-node.patch \
  && touch configure \
@@ -90,12 +90,14 @@ RUN make -s -C /src/pg_repack \
 # re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
 FROM postgres AS patroni
 COPY requirements.txt /src/requirements.txt
+COPY patches/patroni-failsafe-only-without-api.patch /src/patches/
 RUN --mount=type=secret,id=ca_bundle \
     if [ -f /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
  && python3 -m venv /src/pip \
  && /usr/bin/python3.14 -m venv --without-pip /opt/patroni \
  && LD_LIBRARY_PATH="${PG_PREFIX}/lib" /src/pip/bin/pip --python /opt/patroni/bin/python install \
-      --no-cache-dir --no-compile --require-hashes --no-binary psycopg2 -r /src/requirements.txt
+      --no-cache-dir --no-compile --require-hashes --no-binary psycopg2 -r /src/requirements.txt \
+ && patch -d /opt/patroni/lib/python3.14/site-packages -p1 --fuzz=0 < /src/patches/patroni-failsafe-only-without-api.patch
 
 ########################################################################
 # Unpack the runtime packages into an empty root filesystem.

@@ -34,7 +34,14 @@ class BuildConfig(unittest.TestCase):
 
     def test_unsafe_api_calls_are_limited_to_members(self):
         restapi = self.build()["restapi"]
-        self.assertTrue(restapi["allowlist"] and restapi["allowlist_include_members"])
+        self.assertTrue(restapi["allowlist_include_members"])
+        self.assertNotIn("allowlist", restapi)  # it would block failsafe mode
+
+    def test_unsafe_api_calls_need_a_password_that_reveals_no_other(self):
+        password = self.build()["restapi"]["authentication"]["password"]
+        self.assertEqual(password, self.build(POD_NAME="db-1", POD_IP="10.0.0.6")["restapi"]["authentication"]["password"])
+        self.assertNotEqual(password, self.build(PGPASSWORD_SUPERUSER="other")["restapi"]["authentication"]["password"])
+        self.assertNotIn("su", password)
 
     def test_ipv6(self):
         config = self.build(POD_IP="fd00::5")

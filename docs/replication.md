@@ -45,13 +45,25 @@ spec:
 
 A primary holds a lease of 30 seconds in Kubernetes. Patroni renews it every 10 seconds, and stops
 PostgreSQL when it cannot. If Patroni itself hangs, the Bestgres controller in the pod notices that it
-stopped answering and ends the container after about 15 seconds, before a replica can take over. Only a
+stopped answering and ends the container after 12 to 15 seconds, before a replica can take over. Only a
 pod that is frozen as a whole escapes both. When it wakes up, it can confirm writes for a moment in
 `asynchronous` mode, and those are lost.
 
 ## When the Kubernetes API is down
 
-The primary cannot renew its lease then, so it stops accepting writes after 10 to 20 seconds, until the
-API is back. Nothing is lost, and replicas keep answering reads.
+The primary cannot renew its lease then. It goes on as long as **every** replica confirms, every 10 seconds
+or so, that it still follows this primary (Patroni's failsafe mode). Reads and writes work as before.
+
+- If a replica does not answer, the primary stops accepting writes until the API is back. It cannot tell
+  whether that replica is gone or was made the primary by someone who still reaches the API.
+- Nothing can take over without the API. If the primary fails too, the database is down until the API is back.
+- If only the primary, or its node, has lost the API, the replicas refuse and one of them takes over.
+
+Spilo images do not turn this on. There, writes stop after 10 to 20 seconds until the API is back. The same
+goes for clusters created with Bestgres 0.1.0, until all instances run a newer image and you turn it on:
+
+```bash
+kubectl exec <primary pod> -- patronictl edit-config --force -s failsafe_mode=true
+```
 
 All of this is tested by breaking real clusters, see [test/failure](../test/failure/README.md).

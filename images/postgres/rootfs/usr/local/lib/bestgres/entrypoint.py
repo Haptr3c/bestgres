@@ -5,6 +5,7 @@ Spilo, so a cluster can switch images without other changes. Patroni also reads
 its own PATRONI_* variables, and those win over the file written here.
 """
 
+import hmac
 import os
 import subprocess
 
@@ -41,6 +42,12 @@ def is_true(value):
     return str(value).lower() in ("1", "true", "yes", "on")
 
 
+def api_password(superuser_password):
+    """All members know it without another Secret. It crosses the network
+    unencrypted, so it must not reveal the password of the superuser."""
+    return hmac.new(superuser_password.encode(), b"patroni rest api", "sha256").hexdigest()
+
+
 def build_config(env):
     name = env["POD_NAME"]
     ip = env["POD_IP"]
@@ -53,9 +60,13 @@ def build_config(env):
         "restapi": {
             "listen": ":8008",
             "connect_address": f"{host}:8008",
-            # Reads stay open for probes. Calls that change the cluster are
-            # accepted only from this pod and from other cluster members.
-            "allowlist": ["127.0.0.1", "::1"],
+            # Reads stay open for probes. Calls that change the cluster need
+            # the password, and to come from the address of a member. With an
+            # allowlist, Patroni would refuse the members' /failsafe calls.
+            "authentication": {
+                "username": "patroni",
+                "password": api_password(env["PGPASSWORD_SUPERUSER"]),
+            },
             "allowlist_include_members": True,
         },
         "bootstrap": {
@@ -64,6 +75,8 @@ def build_config(env):
                 "loop_wait": 10,
                 "retry_timeout": 10,
                 "maximum_lag_on_failover": 33554432,
+                # Without the Kubernetes API, the primary goes on as long as all replicas answer it.
+                "failsafe_mode": True,
                 "postgresql": {
                     "use_pg_rewind": True,
                     "use_slots": True,
