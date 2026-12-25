@@ -4,6 +4,7 @@
 STORAGE_CLASS="${STORAGE_CLASS:-standard}"
 : "${POSTGRES_IMAGE:?}"
 S3_IMAGE="${S3_IMAGE:-chrislusf/seaweedfs:4.59}"
+S3_VOLUME_MB="${S3_VOLUME_MB:-64}" # the storage holds 50 times this
 
 step() { echo; echo "=== $(date +%T) $*"; }
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -67,7 +68,7 @@ spec:
   - name: s3
     image: "$S3_IMAGE"
     imagePullPolicy: IfNotPresent
-    command: [weed, server, -dir=/tmp, -volume.max=50, -master.volumeSizeLimitMB=64, -s3, -s3.config=/s3/s3.json, -s3.key.file=/s3/tls.key, -s3.cert.file=/s3/ca.crt]
+    command: [weed, server, -dir=/tmp, -volume.max=50, -master.volumeSizeLimitMB=$S3_VOLUME_MB, -s3, -s3.config=/s3/s3.json, -s3.key.file=/s3/tls.key, -s3.cert.file=/s3/ca.crt]
     readinessProbe: {tcpSocket: {port: 8333}}
     volumeMounts: [{name: s3, mountPath: /s3}]
   volumes: [{name: s3, secret: {secretName: s3-server}}]

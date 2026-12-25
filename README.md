@@ -91,6 +91,7 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 - [x] test/handle adding/removing shards
 - [x] add auto-rebalance on shard addition (with option to disable)
 - [x] leverage patroni's native citus support [reference](https://patroni.readthedocs.io/en/latest/citus.html)
+- [ ] run the [scale test](./test/scale/README.md) on multi-terabyte data
 - [x] add support for pgbackups ([guide](./docs/backup.md))
 - [x] add support for pgrestores
 - [x] restore a sharded cluster to one consistent point
