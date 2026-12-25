@@ -75,6 +75,24 @@ wait_for 90 0 field bgcluster dr '{.status.standby.pendingSegments}'
 [[ -z "$(field bgcluster dr '{.status.standby.message}')" ]] || fail "$(field bgcluster dr '{.status.standby.message}')"
 [[ -z "$(kubectl get bgbackups -o name)" ]] || fail "the standby has backups of its own"
 
+step "A planned restart hands the standby over, and it goes on following"
+old="$(primary dr)"
+uids() { kubectl get pods -l bgcluster.bestgres.io/name=dr -o 'jsonpath={range .items[*]}{.metadata.uid}{"\n"}{end}'; }
+before="$(uids)"
+kept() { uids | grep -cF "$before" || true; }
+kubectl annotate bgcluster dr bestgres.io/restarted-at="$(date -u +%FT%TZ)"
+wait_for 420 0 kept
+wait_for 240 2 field bgcluster dr '{.status.readyInstances}'
+[[ "$(primary dr)" != "$old" ]] || fail "the leader of the standby did not hand over"
+[[ "$(sql dr "SELECT pg_is_in_recovery()")" == t && "$(phase dr)" == Following ]] || fail "the restart ended the standby"
+in_a
+sql src "CREATE TABLE after_restart AS SELECT 1"
+sql src "SELECT pg_switch_wal()" >/dev/null
+in_b
+after_restart() { sql dr "SELECT to_regclass('after_restart')"; }
+wait_for 120 after_restart after_restart
+wait_for 60 1 sql dr "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'"
+
 step "Region A is lost right after a change reached the bucket, which region B cannot read at the moment"
 in_b
 bucket() { kubectl patch service s3 --type merge -p "{\"spec\": {\"selector\": {\"app\": \"$1\"}}}"; }

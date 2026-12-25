@@ -236,13 +236,15 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 	}
 
 	// A job that was planned earlier may still move shards to a retired worker, so wait for it.
-	// Citus refuses to remove a node that has the only copy of a shard.
-	drain := false
+	// Citus refuses to remove a node that has the only copy of a shard. A node without shards is removed
+	// even if it still accepts them: when its pod is gone, that can no longer be changed.
+	drain, stillAccepts := false, false
 	for _, node := range state.nodes {
 		if !retired(node.Group) || node.Role != "primary" {
 			continue
 		}
-		if node.Placements > 0 || node.ShouldHaveShards {
+		stillAccepts = stillAccepts || node.ShouldHaveShards
+		if node.Placements > 0 {
 			drain = true
 		} else if !state.job.active() {
 			actions = append(actions, &citusAction{
@@ -286,6 +288,9 @@ func (m *citusManager) wantedActions(state citusState, now time.Time) []*citusAc
 			})
 		}
 		return actions
+	}
+	if stillAccepts {
+		return actions // a rebalance would move shards to a retired worker
 	}
 	if state.requestID != "" && (m.request == nil || m.request.ID != state.requestID) {
 		return append(actions, &citusAction{

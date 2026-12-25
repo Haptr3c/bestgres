@@ -28,6 +28,7 @@ type BGCluster struct {
 }
 
 // BGClusterSpec defines the desired state of BGCluster
+// +kubebuilder:validation:XValidation:rule="!has(self.replicationMode) || self.replicationMode != 'strict' || self.instances != 1",message="the strict replication mode needs at least 2 instances"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
@@ -37,6 +38,13 @@ type BGClusterSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	Instances int32 `json:"instances"`
+	// When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+	// failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+	// that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+	// asynchronous never waits, and a failover can lose the latest confirmed writes.
+	// +kubebuilder:validation:Enum=asynchronous;synchronous;strict
+	// +kubebuilder:default=synchronous
+	ReplicationMode string `json:"replicationMode,omitempty"`
 	// +kubebuilder:validation:Required
 	VolumeSpec VolumeSpec `json:"volumeSpec"`
 	// The database image. Defaults to the one that this version of the operator was released with.
@@ -82,7 +90,7 @@ type ImageSpec struct {
 
 // VolumeSpec defines the volume configuration
 type VolumeSpec struct {
-	// The size of the persistent volume
+	// The size of the persistent volume. It can be raised if the storage class allows volume expansion.
 	// +kubebuilder:validation:Required
 	PersistentVolumeSize string `json:"persistentVolumeSize"`
 	// The storage class to use for the persistent volume. Defaults to the default class of the Kubernetes cluster.
@@ -98,6 +106,8 @@ const (
 	ClusterCreating ClusterPhase = "Creating"
 	// ClusterReady means that all instances are ready
 	ClusterReady ClusterPhase = "Ready"
+	// ClusterUpdating means that the database works, and that pods are being replaced after a change
+	ClusterUpdating ClusterPhase = "Updating"
 	// ClusterDegraded means that the database works, but instances are missing
 	ClusterDegraded ClusterPhase = "Degraded"
 	// ClusterUnavailable means that there is no primary, so nothing can be written
@@ -122,7 +132,7 @@ const (
 // BGClusterStatus defines the observed state of BGCluster
 // +kubebuilder:object:generate=true
 type BGClusterStatus struct {
-	// Creating, Ready, Degraded, Unavailable, Stopped or Error
+	// Creating, Ready, Updating, Degraded, Unavailable, Stopped or Error
 	// +kubebuilder:validation:Optional
 	Phase ClusterPhase `json:"phase,omitempty"`
 	// What is wrong or what the cluster is waiting for

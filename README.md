@@ -9,6 +9,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
 - **Backups.** Continuous archiving to S3 and restore to any moment, also for sharded clusters.
+- **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
 
 Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
 
@@ -120,6 +121,10 @@ To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [th
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 
 Sharded clusters from before Patroni managed Citus cannot be converted. The operator leaves them running, but no longer manages them, and shows the status `Unsupported`. Create a new cluster and copy the data with `pg_dump`.
+
+## Data safety
+
+By default, a commit is confirmed once a replica has it too, so a failover loses no confirmed write. See [replication and data loss](docs/replication.md) for the modes and their cost. The claim is [tested](test/failure/README.md) by killing, freezing and cutting off instances while clients write.
 
 ## Monitoring
 
