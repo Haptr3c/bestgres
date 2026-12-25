@@ -118,6 +118,10 @@ type RestoreSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9A-Fa-f]+/[0-9A-Fa-f]+$`
 	// +kubebuilder:validation:Optional
 	TargetLSN string `json:"targetLSN,omitempty"`
+	// Follow this timeline instead of the newest one. Every failover starts a new timeline.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Optional
+	TargetTimeline int64 `json:"targetTimeline,omitempty"`
 	// Start from this backup instead of letting pgBackRest choose
 	// +kubebuilder:validation:Pattern=`^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$`
 	// +kubebuilder:validation:Optional
