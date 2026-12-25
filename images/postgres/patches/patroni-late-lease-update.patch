@@ -1,25 +1,219 @@
 Keep the primary when its own late request gets in the way of its next one.
 
-When the Kubernetes API hangs, Patroni gives up on renewing the lease, but the
-request can still be carried out once the API goes on. The primary then takes
-the expired lease again, gets a conflict with that late request, and treats
-it like another instance that was faster: it stops at once.
+When the Kubernetes API hangs or is slow, Patroni gives up on renewing the
+lease, but the request can still be carried out later. The next request then
+fails with a conflict ("Concurrent update"), and Patroni treats that like another
+instance that was faster: it stops at once.
 
-With this patch it looks who has the lease, and tries again if it is itself. The
-second attempt also fails if anybody else changed the lease meanwhile.
+With this patch it looks who has the lease, and tries again if it is itself. If
+there is no time left for that, it handles the case like an API that does not
+answer: failsafe mode decides, and without that the primary stops.
+
+It does the latter only while no other instance can have taken the lease,
+because the primary was confirmed less than ttl - 5 seconds ago. Otherwise it
+stops as before.
+
+In the same time, a primary that has to stop because the API did not answer tries
+once more to renew its lease, for up to 2 seconds. An API that only hangs from
+time to time often answers then. The lease can be renewed only if nobody else
+has it, so this cannot lead to two primaries.
 
 --- a/patroni/dcs/kubernetes.py
 +++ b/patroni/dcs/kubernetes.py
-@@ -1311,6 +1311,12 @@
+@@ -47,6 +47,16 @@
+     pass
+ 
+ 
++class KubernetesUnclearConflict(KubernetesError):
++    """The leader key was changed by an unknown request, probably an earlier one of ours that arrived late."""
++
++    lease_conflict = True
++
++
++def _call(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
++    return func(*args, **kwargs)
++
++
+ def _cleanup_temp_files() -> None:
+     global __temp_files
+     for temp_file in __temp_files:
+@@ -1170,7 +1180,7 @@
+ 
+         # if we are here, that means update failed with 409
+         if not retry.ensure_deadline(1):
+-            return False  # No time for retry. Tell ha.py that we have to demote due to failed update.
++            raise KubernetesUnclearConflict('No time left to find out who has updated the leader key')
+ 
+         def _retry(*args: Any, **kwargs: Any) -> Any:
+             kwargs['_retry'] = retry
+@@ -1180,7 +1190,7 @@
+         try:
+             kind = _retry(self._api.read_namespaced_kind, self.leader_path, self._namespace)
+         except (RetryFailedError, K8sException) as e:
+-            raise KubernetesError(e)
++            raise KubernetesUnclearConflict(e)
+         except Exception as e:
+             logger.error('Failed to get the leader object "%s": %r', self.leader_path, e)
+             return False
+@@ -1200,7 +1210,7 @@
+             return True
+ 
+         if not retry.ensure_deadline(0.5):
+-            return False
++            raise KubernetesUnclearConflict('No time left to update the leader key again')
+ 
+         return bool(_run_and_handle_exceptions(self._patch_or_create, self.leader_path, annotations,
+                                                kind_resource_version, ips=ips, retry=_retry))
+@@ -1222,6 +1232,23 @@
+         annotations = kind.metadata.annotations or EMPTY_DICT
+         return annotations.get(self._LEADER) or '', annotations.get('renewTime') or ''
+ 
++    def renew_leader_lease(self) -> bool:
++        """Renew the leader key if K8s API, asked directly, still names this node and answers within a second each time.
++
++        :returns: ``True`` if the lease was renewed.
++        """
++        try:
++            kind = self._api.read_namespaced_kind(self.leader_path, self._namespace, _request_timeout=1)
++            if (kind.metadata.annotations or EMPTY_DICT).get(self._LEADER) != self._name:
++                return False
++            self._kinds.set(self.leader_path, kind)
++            return bool(self._patch_or_create(self.leader_path, {'renewTime': self._isotime()},
++                                              kind.metadata.resource_version, ips=self.__ips,
++                                              retry=functools.partial(_call, _request_timeout=1)))
++        except Exception as e:
++            logger.info('Can not renew the leader object: %r', e)
++            return False
++
+     def update_leader(self, cluster: Cluster, last_lsn: Optional[int],
+                       slots: Optional[Dict[str, int]] = None, failsafe: Optional[Dict[str, str]] = None) -> bool:
+         kind = self._kinds.get(self.leader_path)
+@@ -1292,13 +1319,15 @@
+         except (RetryFailedError, K8sException) as e:
+             raise KubernetesError(e)
+ 
+-        if handle_conflict and retry.ensure_deadline(1):
++        if handle_conflict:
++            if not retry.ensure_deadline(1):
++                raise KubernetesUnclearConflict('No time left to find out who has updated the leader key')
+             # if we are here, that means update failed with 409
+             # Try to get the latest version directly from K8s API instead of relying on async cache
+             try:
+                 kind = _retry(self._api.read_namespaced_kind, self.leader_path, self._namespace)
+             except (RetryFailedError, K8sException) as e:
+-                raise KubernetesError(e)
++                raise KubernetesUnclearConflict(e)
+             except Exception as e:
+                 logger.error('Failed to get the leader object "%s": %r', self.leader_path, e)
+             else:
+@@ -1311,6 +1340,14 @@
                          all(kind_annotations.get(k) == v for k, v in annotations.items()):
                      self._kinds.set(self.leader_path, kind)
                      ret = True
 +                # An earlier update of ours can arrive late, when K8s API was slow or down. The key is still ours then.
-+                elif kind and kind_resource_version != resource_version and retry.ensure_deadline(0.5) and\
++                elif kind and kind_resource_version != resource_version and\
 +                        kind_annotations.get(self._LEADER) == self._name:
 +                    self._kinds.set(self.leader_path, kind)
++                    if not retry.ensure_deadline(0.5):
++                        raise KubernetesUnclearConflict('No time left to update the leader key again')
 +                    ret = bool(_run_and_handle_exceptions(self._patch_or_create, self.leader_path, annotations,
 +                                                          kind_resource_version, ips=self.__ips, retry=_retry))
  
          if not ret:
              logger.info('Could not take out TTL lock')
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -251,6 +251,7 @@
+         self.old_cluster = Cluster.empty()
+         self._leader_expiry = 0
+         self._leader_expiry_lock = RLock()
++        self._leader_confirmed = float('-inf')  # when the last request started that confirmed us as the leader
+         self._failsafe = Failsafe(patroni.dcs)
+         self._stale_lease: Optional[Tuple[Tuple[str, str], float]] = None
+         self._was_paused = False
+@@ -326,6 +327,14 @@
+             if not value:
+                 self._promote_timestamp = 0
+ 
++    def _nobody_else_can_lead(self) -> bool:
++        """Check whether the last confirmation that we are the leader still keeps all other nodes away.
++
++        Others wait for ``ttl`` after they have seen the leader key change or accepted a failsafe request, which was
++        not before our request started. The margin is for asking them now.
++        """
++        return time.monotonic() - self._leader_confirmed < self.dcs.ttl - 5
++
+     def sync_mode_is_active(self) -> bool:
+         """Check whether synchronous replication is requested and already active.
+ 
+@@ -389,15 +398,21 @@
+         :raises SystemExit: if shutdown was requested.
+         """
+         self.patroni.check_shutdown()
++        started = time.monotonic()
+         try:
+             ret = self.dcs.acquire_leader_lock()
+-        except DCSError:
+-            raise
++        except DCSError as e:
++            if not getattr(e, 'lease_conflict', False) or self._nobody_else_can_lead():
++                raise
++            logger.info('Could not take out TTL lock: %s', e)
++            ret = False
+         except Exception:
+             logger.exception('Unexpected exception raised from acquire_leader_lock, please report it as a BUG')
+             ret = False
+         # SIGTERM may arrive during the DCS call. Record a successful acquisition before leaving the HA cycle.
+         self.set_is_leader(ret)
++        if ret:
++            self._leader_confirmed = started
+         self.patroni.check_shutdown()
+         # The watchdog is still armed if we were running as a primary while the leader key was missing. Don't call
+         # keepalive() otherwise, it would apply deferred config changes ignoring activation failures. A device left
+@@ -439,16 +454,20 @@
+             except Exception:
+                 logger.exception('Exception when called state_handler.last_operation()')
+         self.patroni.check_shutdown()
++        started = time.monotonic()
+         try:
+             ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
+-        except DCSError:
+-            raise
++        except DCSError as e:
++            if not getattr(e, 'lease_conflict', False) or self._nobody_else_can_lead():
++                raise
++            ret = False
+         except Exception:
+             logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
+             ret = False
+         self.set_is_leader(ret)
+         self.patroni.check_shutdown()
+         if ret:
++            self._leader_confirmed = started
+             self.watchdog.keepalive()
+         return ret
+ 
+@@ -2583,13 +2602,23 @@
+                 if not running:
+                     return 'starting as a secondary after offline demotion'
+             primary = running and self.state_handler.is_primary()
++            started = time.monotonic()
+             if primary and self.is_failsafe_mode() and self.check_failsafe_topology():
+                 self.set_is_leader(True)
++                self._leader_confirmed = started
+                 self.patroni.check_shutdown()
+                 self._failsafe.set_is_active(time.time())
+                 self.watchdog.keepalive()
+                 self._sync_replication_slots(True)
+                 return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
++            # The DCS may be back already, for example if it only hangs from time to time. Replicas that reach it refuse.
++            started = time.monotonic()
++            if primary and self._nobody_else_can_lead() and self.dcs.renew_leader_lease():
++                self.set_is_leader(True)
++                self._leader_confirmed = started
++                self.patroni.check_shutdown()
++                self.watchdog.keepalive()
++                return 'continue to run as a leader because DCS is accessible again'
+             # A restart can still launch a primary after the old postmaster has stopped.
+             if primary or self.state_handler.role == PostgresqlRole.PRIMARY \
+                     and self._async_executor.scheduled_action in self._RESTART_ACTIONS:
