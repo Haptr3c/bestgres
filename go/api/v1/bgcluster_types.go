@@ -21,12 +21,20 @@ type BGCluster struct {
 }
 
 // BGClusterSpec defines the desired state of BGCluster
+// +kubebuilder:validation:XValidation:rule="!has(self.replicationMode) || self.replicationMode != 'strict' || self.instances != 1",message="the strict replication mode needs at least 2 instances"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
 	// Multiple instances will configure themselves as a Patroni HA cluster
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	Instances int32 `json:"instances"`
+	// When a commit is confirmed to the client. synchronous waits until a replica has it too, so a
+	// failover loses nothing. While there is no replica, it confirms without one. strict refuses to do
+	// that and blocks writes instead, so confirmed writes also survive the loss of the primary's volume.
+	// asynchronous never waits, and a failover can lose the latest confirmed writes.
+	// +kubebuilder:validation:Enum=asynchronous;synchronous;strict
+	// +kubebuilder:default=synchronous
+	ReplicationMode string `json:"replicationMode,omitempty"`
 	// +kubebuilder:validation:Required
 	VolumeSpec VolumeSpec `json:"volumeSpec"`
 	// +kubebuilder:validation:Required

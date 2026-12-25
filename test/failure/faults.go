@@ -1,0 +1,130 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// fault breaks something about the primary, or about what it depends on, and later repairs it.
+// These reach into the nodes of a kind cluster, which are containers on this machine.
+type fault struct {
+	name string
+	// shared faults hit every database in the Kubernetes cluster, not only the one under test
+	shared bool
+	// replica faults hit the first replica instead of the primary
+	replica bool
+	hold    time.Duration
+	inject  func(p pod) error
+	heal    func(p pod) error
+}
+
+var faults = []fault{
+	{name: "delete-primary", inject: func(p pod) error { // a clean shutdown, as in a node drain
+		return run("kubectl", "delete", "pod", p.name, "--wait=false")
+	}},
+	{name: "kill-primary", inject: killContainer}, // like a power cut or an out-of-memory kill of the pod
+	{name: "kill-postgres", inject: func(p pod) error {
+		// The postmaster is the one Postgres process whose parent is not Postgres
+		return inPod(p, `for f in $(pids); do n=$(cat /proc/$f/comm); pp=$(awk '/^PPid/{print $2}' /proc/$f/status);
+			[ "$n" = postgres ] && [ "$(cat /proc/$pp/comm)" != postgres ] && kill -9 $f; done 2>/dev/null`)
+	}},
+	// Longer than Patroni's 30 second lease, so that a replica takes over while the primary is stuck
+	{name: "freeze-pod", hold: 50 * time.Second, inject: signalAll("STOP", ""), heal: signalAll("CONT", "")},
+	// Postgres keeps running, but nobody is left to stop it when the lease ends
+	{name: "freeze-patroni", hold: 60 * time.Second, inject: signalAll("STOP", "patroni"), heal: signalAll("CONT", "patroni")},
+	{name: "kill-patroni", hold: 5 * time.Second, inject: signalAll("KILL", "patroni")},
+	// Clients still reach the primary in all network faults, which is the case that leads to two primaries
+	{name: "cut-primary-off", hold: 60 * time.Second, inject: cut("peers", "api"), heal: mend},
+	{name: "cut-primary-from-api", hold: 60 * time.Second, inject: cut("api"), heal: mend},
+	{name: "cut-primary-from-replicas", hold: 60 * time.Second, inject: cut("peers"), heal: mend},
+	// Long enough for the primary to give up on the replicas, which takes 60 seconds, and to go on alone
+	// if its mode allows that. When it is then lost too, no replica may take over.
+	{name: "lose-replicas-then-primary", hold: 45 * time.Second, inject: func(p pod) error {
+		if err := cut("peers")(p); err != nil {
+			return err
+		}
+		time.Sleep(85 * time.Second)
+		return cut("api")(p)
+	}, heal: mend},
+	{name: "kill-replica", replica: true, inject: killContainer},
+	{name: "freeze-replica", replica: true, hold: 40 * time.Second, inject: signalAll("STOP", ""), heal: signalAll("CONT", "")},
+	{name: "api-server-down", shared: true, hold: 60 * time.Second,
+		inject: func(pod) error { return run("docker", "pause", controlPlane()) },
+		heal:   func(pod) error { return run("docker", "unpause", controlPlane()) }},
+}
+
+func faultNamed(name string) (fault, error) {
+	for _, f := range faults {
+		if f.name == name {
+			return f, nil
+		}
+	}
+	return fault{}, fmt.Errorf("unknown fault %q", name)
+}
+
+func controlPlane() string { return *kindName + "-control-plane" }
+
+// onNode runs a shell script as root on the node of the pod
+func onNode(p pod, script string) error {
+	return run("docker", "exec", p.node, "bash", "-ec", script)
+}
+
+// inPod runs a shell script on the node, where the function pids lists the processes of the pod's
+// main container and init is its first process
+func inPod(p pod, script string) error {
+	return onNode(p, fmt.Sprintf(`
+		id=$(crictl ps -q --state Running --label io.kubernetes.pod.uid=%s --label io.kubernetes.container.name=%s)
+		init=$(crictl inspect -o go-template --template '{{.info.pid}}' $id)
+		ns=$(readlink /proc/$init/ns/pid)
+		pids() { for d in /proc/[0-9]*; do [ "$(readlink $d/ns/pid 2>/dev/null)" = "$ns" ] && echo ${d#/proc/}; done; }
+		set +e # processes come and go while this looks at them
+		%s
+		true`, p.uid, p.container, script))
+}
+
+func killContainer(p pod) error { return inPod(p, `kill -9 $init || exit 1`) }
+
+// signalAll sends a signal to the processes of the pod whose command line has the text
+func signalAll(signal, text string) func(pod) error {
+	return func(p pod) error {
+		return inPod(p, fmt.Sprintf(`
+			for f in $(pids); do
+				[ "$(cat /proc/$f/comm)" = postgres ] && [ -n %q ] && continue
+				tr '\0' ' ' </proc/$f/cmdline | grep -q -- %q && kill -%s $f
+			done 2>/dev/null`, text, text, signal))
+	}
+}
+
+// cut drops all packets between the pod and its peers, the Kubernetes API or both. The rules are in
+// the FORWARD chain of the pod's node, after the addresses of Services were replaced by real ones.
+func cut(from ...string) func(pod) error {
+	return func(p pod) error {
+		var rules []string
+		drop := func(address string) {
+			for _, direction := range []string{"-s %[2]s -d %[3]s", "-s %[3]s -d %[2]s"} {
+				rules = append(rules, fmt.Sprintf("iptables -A %[1]s "+direction+" -j DROP", chain(p), p.ip, address))
+			}
+		}
+		for _, target := range from {
+			if target == "peers" {
+				for _, address := range p.peers {
+					drop(address)
+				}
+				continue
+			}
+			address, err := output("docker", "inspect", "-f", "{{.NetworkSettings.Networks.kind.IPAddress}}", controlPlane())
+			if err != nil {
+				return err
+			}
+			drop(strings.TrimSpace(address))
+		}
+		return onNode(p, fmt.Sprintf("iptables -N %[1]s 2>/dev/null && iptables -I FORWARD 1 -j %[1]s\n%[2]s", chain(p), strings.Join(rules, "\n")))
+	}
+}
+
+func mend(p pod) error {
+	return onNode(p, fmt.Sprintf("iptables -D FORWARD -j %[1]s; iptables -F %[1]s; iptables -X %[1]s", chain(p)))
+}
+
+func chain(p pod) string { return "CUT-" + p.uid[:8] }
