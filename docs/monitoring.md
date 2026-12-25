@@ -39,7 +39,8 @@ Every database pod serves Prometheus metrics on port 9187. They come from the co
 With the Prometheus operator, the chart sets up scraping and the alerts:
 
 ```bash
-helm upgrade --install bestgres-operator go/deploy/helm/bestgres-operator \
+helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres \
+  --version $version --reuse-values \
   --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
 ```
 
