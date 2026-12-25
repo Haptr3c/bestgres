@@ -229,7 +229,7 @@ func unschedulableReason(pod *corev1.Pod) string {
 func (r *BGClusterReconciler) recordChanges(bgCluster *bestgresv1.BGCluster, before *bestgresv1.BGClusterStatus) {
 	now := &bgCluster.Status
 	if now.Phase != before.Phase {
-		recordPhase(r.Recorder, bgCluster, string(now.Phase), now.Message, now.Phase == bestgresv1.ClusterReady ||
+		recordPhase(r.Recorder, bgCluster, string(now.Phase), now.Message, now.Phase == bestgresv1.ClusterReady && now.Message == "" ||
 			now.Phase == bestgresv1.ClusterCreating || now.Phase == bestgresv1.ClusterStopped)
 	}
 	if r.Recorder != nil && now.Primary != "" && now.Primary != before.Primary {
