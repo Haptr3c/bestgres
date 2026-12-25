@@ -14,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -137,22 +138,41 @@ func TestShrinkingDeletesWorkerOnlyWhenEmptyAndUnregistered(t *testing.T) {
 	group := func(number, placements int) topology.Group {
 		return topology.Group{Group: number, Placements: placements}
 	}
+	// How the coordinator found the worker before it read the groups
+	const (
+		notStopped     = iota
+		stoppedEarlier // scaled down, but the BGCluster has changed since
+		stopped
+	)
 	steps := []struct {
 		name          string
-		report        topology.Report
+		generation    int64
+		groups        []topology.Group
+		worker        int
 		wantInstances int32 // -1 if the worker must be gone
 		wantState     string
 	}{
-		{"a report about the old spec proves nothing", topology.Report{Generation: 1, Groups: []topology.Group{group(1, 4)}}, 2, shardRemoving},
-		{"still has shards", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 4), group(2, 4)}, RunningGroups: []int{1, 2}}, 2, shardDraining},
-		{"empty but registered", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8), group(2, 0)}, RunningGroups: []int{1, 2}}, 2, shardRemoving},
-		{"unregistered but running", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1, 2}}, 0, shardRemoving},
-		{"registered again while stopping", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 7), group(2, 1)}, RunningGroups: []int{1, 2}}, 2, shardDraining},
-		{"unregistered again", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1, 2}}, 0, shardRemoving},
-		{"no pods left", topology.Report{Generation: 2, Groups: []topology.Group{group(1, 8)}, RunningGroups: []int{1}}, -1, shardRemoving},
+		{"a report about the old spec proves nothing", 1, []topology.Group{group(1, 4)}, notStopped, 2, shardRemoving},
+		{"still has shards", 2, []topology.Group{group(1, 4), group(2, 4)}, notStopped, 2, shardDraining},
+		{"empty but registered", 2, []topology.Group{group(1, 8), group(2, 0)}, notStopped, 2, shardRemoving},
+		{"unregistered", 2, []topology.Group{group(1, 8)}, notStopped, 0, shardRemoving},
+		{"the same report, now that it is scaled down", 2, []topology.Group{group(1, 8)}, notStopped, 0, shardRemoving},
+		{"registered again while stopping", 2, []topology.Group{group(1, 7), group(2, 1)}, notStopped, 2, shardDraining},
+		{"unregistered again", 2, []topology.Group{group(1, 8)}, stoppedEarlier, 0, shardRemoving},
+		{"stopped before it was started again", 2, []topology.Group{group(1, 8)}, stoppedEarlier, 0, shardRemoving},
+		{"stopped but registered", 2, []topology.Group{group(1, 8), group(2, 0)}, stopped, 0, shardRemoving},
+		{"stopped and unregistered", 2, []topology.Group{group(1, 8)}, stopped, -1, shardRemoving},
 	}
 	for _, step := range steps {
-		setReport(t, c, "sh", &step.report)
+		before := get(t, c, "sh-worker-1", &bestgresv1.BGCluster{})
+		report := topology.Report{Generation: step.generation, Groups: step.groups}
+		switch step.worker {
+		case stoppedEarlier:
+			report.Stopped = []topology.StoppedWorker{{Group: 2, UID: before.UID, Generation: before.Generation - 1}}
+		case stopped:
+			report.Stopped = []topology.StoppedWorker{{Group: 2, UID: before.UID, Generation: before.Generation}}
+		}
+		setReport(t, c, "sh", &report)
 		status := reconcile()
 		if len(status.Shards) != 2 || status.Shards[1].State != step.wantState || status.Status != shardedClusterProgressing {
 			t.Errorf("%s: status %+v", step.name, status)
@@ -162,6 +182,12 @@ func TestShrinkingDeletesWorkerOnlyWhenEmptyAndUnregistered(t *testing.T) {
 			t.Fatalf("%s: worker exists: %v", step.name, kept)
 		} else if kept && worker.Spec.Instances != step.wantInstances {
 			t.Errorf("%s: %d instances, want %d", step.name, worker.Spec.Instances, step.wantInstances)
+		} else if kept && worker.Spec.Instances != before.Spec.Instances {
+			// The API server does this, but not the fake client
+			worker.Generation++
+			if err := c.Update(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if kept := exists(t, c, "pgdata-sh-worker-1-0", &corev1.PersistentVolumeClaim{}); kept != (step.wantInstances >= 0) {
 			t.Fatalf("%s: volume exists: %v", step.name, kept)
@@ -266,5 +292,43 @@ func TestRebalanceOperationsRunOneAfterTheOther(t *testing.T) {
 	setReport(t, c, "sh", &topology.Report{Request: &topology.Request{ID: "uid-second", State: topology.RequestFailed, Message: "no primary key"}})
 	if got := status("second"); got != dbOpsFailed || get(t, c, "second", &bestgresv1.BGShardedDbOps{}).Status.Message != "no primary key" {
 		t.Errorf("second when failed: %q", got)
+	}
+}
+
+func TestOnlyTheCoordinatorMayReadOtherMembers(t *testing.T) {
+	ctx := context.Background()
+	c, scheme := newFakeClient(t, newShardedCluster(1))
+	if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"sh-coordinator": true, "sh-worker-0": false} {
+		member := get(t, c, name, &bestgresv1.BGCluster{})
+		if err := (&BGClusterReconciler{Client: c, Scheme: scheme}).reconcileRole(ctx, member); err != nil {
+			t.Fatal(err)
+		}
+		for _, resource := range []string{"statefulsets", "bgclusters"} {
+			allowed := false
+			for _, rule := range get(t, c, name, &rbacv1.Role{}).Rules {
+				allowed = allowed || rule.Resources[0] == resource && len(rule.ResourceNames) == 0
+			}
+			if allowed != want {
+				t.Errorf("%s may read all %s: %v", name, resource, allowed)
+			}
+		}
+	}
+}
+
+func TestStatefulSetRecordsTheGenerationItWasMadeFrom(t *testing.T) {
+	cluster := newCluster("db", 1)
+	c, scheme := newFakeClient(t, cluster)
+	r := &BGClusterReconciler{Client: c, Scheme: scheme}
+	for _, generation := range []int64{3, 4} {
+		cluster.Generation = generation
+		if err := r.reconcileStatefulSet(context.Background(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		if got := get(t, c, "db", &appsv1.StatefulSet{}).Annotations[topology.ClusterGenerationAnnotation]; got != fmt.Sprint(generation) {
+			t.Errorf("got %q, want %d", got, generation)
+		}
 	}
 }
