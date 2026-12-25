@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-FROM_VERSION="${FROM_VERSION:-0.1.0}"
+FROM_VERSION="${FROM_VERSION:-0.2.0}"
 PUBLISHED=oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator
 CHART="${CHART:-go/deploy/helm/bestgres-operator}"
 CLIENT_IMAGE="${CLIENT_IMAGE:-docker.io/library/postgres:18}"
