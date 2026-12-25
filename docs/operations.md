@@ -152,5 +152,7 @@ Deleting a cluster keeps its volumes. A new cluster of the same kind, with the s
 their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby` and `admin` to match.
 Delete the PersistentVolumeClaims `pgdata-<name>-*` and `controller-<name>-*` first if you want an empty database.
 
-The instance with the number 0 starts first and becomes the primary. If another one was the primary before, commits that instance 0
-had not received yet are lost. Restore a backup instead if you cannot accept that.
+The Patroni ConfigMaps `<name>-config`, `-leader` and `-sync` stay as long as one of these volumes. They say which instances have all
+confirmed commits, and only one of those becomes the primary. So create the new cluster with at least as many instances as before.
+Do not delete the ConfigMaps yourself. Without them, commits that the first primary had not received yet are lost. The operator
+protects a cluster in this way from the first time it is ready.

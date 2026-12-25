@@ -73,3 +73,59 @@ func TestStatefulSetOfPredecessorIsNotTakenOver(t *testing.T) {
 		}
 	}
 }
+
+// The records say which instance has all confirmed writes. Without them, another one could take the
+// lead when a cluster is created again on its old volumes.
+func TestPatroniStateStaysAsLongAsTheData(t *testing.T) {
+	cluster := &bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "new"}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: testNamespace, Labels: labelsForBGCluster(cluster),
+		Annotations: map[string]string{initializedAnnotation: "true"}}}
+	for name, test := range map[string]struct {
+		volume types.UID // that exists when the cluster is created again
+		stays  bool
+	}{
+		"same volume": {"volume", true},
+		"new volume":  {"other", false},
+		"no volume":   {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects := []client.Object{cluster.DeepCopy(), pod.DeepCopy(),
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "pgdata-db-0", Namespace: testNamespace, UID: "volume"}}}
+			for _, suffix := range []string{"config", "sync", "failover"} {
+				objects = append(objects, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db-" + suffix, Namespace: testNamespace,
+					Labels: map[string]string{"cluster-name": "db"}}})
+			}
+			c, scheme := newFakeClient(t, objects...)
+			r := &BGClusterReconciler{Client: c, Scheme: scheme}
+			if err := r.reconcileConfigMaps(t.Context(), cluster); err != nil {
+				t.Fatal(err)
+			}
+
+			// The cluster is deleted, and later created again
+			claim := get(t, c, "pgdata-db-0", &corev1.PersistentVolumeClaim{})
+			for _, object := range []client.Object{pod.DeepCopy(), cluster.DeepCopy(), claim} {
+				if err := c.Delete(t.Context(), object); err != nil {
+					t.Fatal(err)
+				}
+			}
+			again := &bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: testNamespace, UID: "newer"}}
+			if err := c.Create(t.Context(), again); err != nil {
+				t.Fatal(err)
+			}
+			if test.volume != "" {
+				if err := c.Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "pgdata-db-0",
+					Namespace: testNamespace, UID: test.volume}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ready, err := r.cleanUpPredecessor(t.Context(), again); err != nil || !ready {
+				t.Fatalf("ready %v, error %v", ready, err)
+			}
+			for suffix, stays := range map[string]bool{"config": test.stays, "sync": test.stays, "failover": false} {
+				if exists(t, c, "db-"+suffix, &corev1.ConfigMap{}) != stays {
+					t.Errorf("db-%s exists: %v", suffix, !stays)
+				}
+			}
+		})
+	}
+}

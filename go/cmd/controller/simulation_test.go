@@ -76,6 +76,7 @@ type simulation struct {
 	registered map[types.UID]map[int]string // what Patroni on a coordinator pod registered
 	addresses  int
 	systems    int
+	confirmed  map[string]int  // the last confirmed write of every database
 	leftovers  map[string]bool // databases that were initialized after their BGCluster was deleted
 
 	faults    simFaults
@@ -100,7 +101,7 @@ func newSimulation(seed uint64) *simulation {
 	return &simulation{
 		seed: seed, random: rand.New(rand.NewPCG(seed, 0)), server: newSimServer(simScheme()),
 		agents: map[types.UID]*simAgent{}, volumes: map[types.UID]*simVolume{}, citus: map[string]*simCitus{},
-		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, leftovers: map[string]bool{}, revisions: map[string]string{},
+		registered: map[types.UID]map[int]string{}, restarted: map[string]types.UID{}, leftovers: map[string]bool{}, confirmed: map[string]int{}, revisions: map[string]string{},
 	}
 }
 
@@ -123,7 +124,9 @@ func (s *simulation) fail(format string, args ...any) {
 // with the bug. SIM_STRICT=1 ignores the list.
 var knownProblems = []struct {
 	name, pattern string
-}{}
+}{
+	{"removing instances can remove the only ones with all writes", "only .* had all writes and there are fewer instances now"},
+}
 
 func knownProblem(problem string) string {
 	if os.Getenv("SIM_STRICT") != "" {
@@ -315,9 +318,9 @@ func (s *simulation) disturb() {
 	case kind == 2 && s.faults.failover:
 		leader := s.leaderOf(pod)
 		if leader != nil && leader.UID != pod.UID && s.runs(pod) && pod.DeletionTimestamp == nil &&
-			s.volume(pod).system == s.volume(leader).system {
+			s.volume(pod).system == s.volume(leader).system && s.mayLead(pod) {
 			s.log("failover from %s to %s", leader.Name, pod.Name)
-			s.patroniWrite(pod, simLeaderName, pod.Name)
+			s.lead(pod)
 		}
 	}
 	s.superviseAgents()
@@ -703,6 +706,12 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 		}
 		if pod.Labels[roleLabel] == "master" {
 			leaders++
+		}
+	}
+	if len(pods) > 0 && leaders == 0 {
+		record := s.patroniRead(find[*corev1.Pod](s.server, pods[0]), simSync)
+		if record != "" && !slices.ContainsFunc(strings.Split(record, ","), func(pod string) bool { return slices.Contains(pods, pod) }) {
+			problem("no instance of %s may lead, because only %s had all writes and there are fewer instances now", name, record)
 		}
 	}
 	if len(pods) != int(instances) || leaders != 1 {

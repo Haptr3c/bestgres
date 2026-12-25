@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ const (
 // simVolume is what is on the disk of an instance
 type simVolume struct {
 	system string // identity of the database, empty before the first start
+	writes int    // the last write it has
 }
 
 // simCitus is the metadata in the database of a coordinator. It is as old as that database.
@@ -123,7 +125,7 @@ func (s *simulation) statefulSetStep(name string) bool {
 		if pod == nil {
 			return s.createPod(set, ordinal, revision)
 		}
-		if !podIsReady(pod) {
+		if !podIsReady(pod) && set.Spec.PodManagementPolicy != appsv1.ParallelPodManagement {
 			return false
 		}
 	}
@@ -286,7 +288,53 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 const (
 	simSystem     = "config" // holds the identity of the database
 	simLeaderName = "leader"
+	simSync       = "sync" // the leader and the replica that has all confirmed writes
 )
+
+// mayLead tells whether an instance has all confirmed writes, as far as Patroni knows
+func (s *simulation) mayLead(pod *corev1.Pod) bool {
+	record := s.patroniRead(pod, simSync)
+	return record == "" || slices.Contains(strings.Split(record, ","), pod.Name)
+}
+
+func (s *simulation) lead(pod *corev1.Pod) {
+	if volume := s.volume(pod); volume.writes < s.confirmed[volume.system] {
+		s.fail("pod %s becomes the leader with write %d, but write %d was confirmed", pod.Name, volume.writes, s.confirmed[volume.system])
+	}
+	s.patroniWrite(pod, simLeaderName, pod.Name)
+}
+
+// replicate is synchronous replication. A write is confirmed when the replica in the record has it, or
+// at once if there is none.
+func (s *simulation) replicate(leader *corev1.Pod) bool {
+	volume, record := s.volume(leader), leader.Name
+	for _, pod := range all[*corev1.Pod](s.server) {
+		if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && pod.DeletionTimestamp == nil && podIsReady(pod) &&
+			s.runs(pod) && s.volume(pod).system == volume.system {
+			s.volume(pod).writes = volume.writes // before it gets into the record
+			if record == leader.Name {
+				record += "," + pod.Name
+			}
+		}
+	}
+	if s.patroniRead(leader, simSync) != record {
+		s.patroniWrite(leader, simSync, record)
+		return true
+	}
+	if s.random.IntN(4) > 0 {
+		return false
+	}
+	volume.writes++
+	for _, name := range strings.Split(record, ",")[1:] {
+		s.volume(find[*corev1.Pod](s.server, name)).writes = volume.writes
+	}
+	// Applications start once the cluster is ready
+	member := find[*bestgresv1.BGCluster](s.server, leader.Labels[bgClusterNameLabel])
+	if s.confirmed[volume.system] > 0 || member != nil && member.Status.Phase == bestgresv1.ClusterReady {
+		s.confirmed[volume.system] = volume.writes
+	}
+	return false
+}
 
 // runs tells whether Postgres is up in the pod
 func (s *simulation) runs(pod *corev1.Pod) bool {
@@ -325,9 +373,9 @@ func (s *simulation) switchover(leader *corev1.Pod) bool {
 	if request.Annotations["leader"] == leader.Name {
 		for _, pod := range all[*corev1.Pod](s.server) {
 			if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && podIsReady(pod) && pod.DeletionTimestamp == nil &&
-				s.runs(pod) && s.volume(pod).system == s.volume(leader).system {
+				s.runs(pod) && s.mayLead(pod) && s.volume(pod).system == s.volume(leader).system {
 				s.log("switchover from %s to %s", leader.Name, pod.Name)
-				s.patroniWrite(pod, simLeaderName, pod.Name)
+				s.lead(pod)
 				break
 			}
 		}
@@ -374,6 +422,8 @@ func (s *simulation) podStep(name string) bool {
 	switch {
 	case volume.system == "" && system == "" && s.server.objects["Role"][pod.Labels[bgClusterNameLabel]] == nil:
 		return false // Patroni can't take the lock for the first start without access to the API
+	case volume.system == "" && system == "" && !strings.HasSuffix(name, "-0"):
+		return false // only the first instance may create a database, because the others start at the same time
 	case volume.system == "" && system == "":
 		s.systems++
 		volume.system = fmt.Sprintf("system-%d", s.systems)
@@ -384,7 +434,7 @@ func (s *simulation) podStep(name string) bool {
 		s.patroniWrite(pod, simSystem, volume.system)
 		return true
 	case volume.system == "" && leader != nil:
-		volume.system = s.volume(leader).system
+		volume.system, volume.writes = s.volume(leader).system, s.volume(leader).writes
 		s.log("pod %s copies %s", name, leader.Name)
 		return true
 	case volume.system == "":
@@ -394,14 +444,19 @@ func (s *simulation) podStep(name string) bool {
 		return true
 	case system != volume.system:
 		return false // "system ID mismatch", Patroni refuses to start
+	case leader == nil && !s.mayLead(pod):
+		return false // "not healthy enough for leader race"
 	case leader == nil:
 		s.log("pod %s becomes the leader of %s", name, patroniPrefix(pod))
-		s.patroniWrite(pod, simLeaderName, name)
+		s.lead(pod)
 		return true
 	}
 	role := "replica"
 	if leader.UID == pod.UID {
 		role = "master"
+		if s.replicate(pod) {
+			return true
+		}
 	}
 	if pod.Labels[roleLabel] != role {
 		pod.Labels[roleLabel] = role
