@@ -23,6 +23,8 @@ type fakeCitus struct {
 	groups   string
 	archived []string // last archived WAL of every member, for each time it is asked
 	created  []string
+	before   string // WAL file before the restore point, testWAL if empty
+	joining  string // groups once the restore point was made, if they change
 }
 
 func (f *fakeCitus) query(_ context.Context, database, sql string) (string, error) {
@@ -38,7 +40,15 @@ func (f *fakeCitus) query(_ context.Context, database, sql string) (string, erro
 		return "", fmt.Errorf("wrong database %q", database)
 	case strings.Contains(sql, "citus_create_restore_point"):
 		f.created = append(f.created, strings.Split(sql, "'")[1])
+		if f.joining != "" {
+			f.groups = f.joining
+		}
 		return "0/7000000", nil
+	case strings.Contains(sql, "pg_current_wal_insert_lsn"):
+		if f.before != "" {
+			return perNode(f.before), nil
+		}
+		return perNode(testWAL), nil
 	case strings.Contains(sql, "pg_switch_wal"):
 		return perNode(testWAL), nil
 	case strings.Contains(sql, "last_archived_wal"):
@@ -114,7 +124,8 @@ func TestRestorePointDescribesHowToRestoreEveryMember(t *testing.T) {
 	}
 	coordinator, worker := status.Restore.Coordinator, status.Restore.Workers[0]
 	if coordinator.Repository.Path != "/ns/sh-coordinator/uid" || worker.Repository.Path != "/ns/sh-worker-0/uid" ||
-		worker.BackupLabel != "backup-of-sh-worker-0" || worker.TargetName != citus.created[0] || coordinator.TargetName != citus.created[0] {
+		worker.BackupLabel != "backup-of-sh-worker-0" || worker.TargetName != citus.created[0] || coordinator.TargetName != citus.created[0] ||
+		coordinator.TargetTimeline != 1 || worker.TargetTimeline != 1 {
 		t.Errorf("restore: %+v, created %v", status.Restore, citus.created)
 	}
 }
@@ -221,6 +232,20 @@ func TestOnlyOurOwnFenceIsLifted(t *testing.T) {
 		})
 		if err != nil || calls != want {
 			t.Errorf("%s: %d calls, %v", setting, calls, err)
+		}
+	}
+}
+
+func TestRestorePointThatMayMissAMemberStartsOver(t *testing.T) {
+	for want, citus := range map[string]*fakeCitus{
+		"added or removed":     {groups: "0,1", joining: "0,1,2", archived: []string{testWAL}},
+		"there was a failover": {groups: "0,1", before: "00000000" + testWAL[8:], archived: []string{testWAL}},
+	} {
+		r := newRestorePointRunner(t, citus, newRestorePoint("p"),
+			testMember("sh-coordinator", time.Now()), testMember("sh-worker-0", time.Now()))
+		status := stepAndGet(t, r, "p")
+		if status.Phase != bestgresv1.RestorePointPending || !strings.Contains(status.Message, want) || len(citus.created) != 1 {
+			t.Errorf("%s: %+v", want, status)
 		}
 	}
 }
