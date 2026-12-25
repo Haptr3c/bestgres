@@ -216,6 +216,10 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 				"parameters": map[string]string{"wal_level": "logical"},
 			},
 		}
+		// Without the timeout, Citus can hang for over two minutes on the address of a pod that is
+		// gone. After a failover, it would refuse new tables for that long. sslmode is its default.
+		section(section(baseConfig, "postgresql"), "parameters")["citus.node_conninfo"] =
+			"sslmode=require tcp_user_timeout=10000"
 	}
 
 	addBackupConfiguration(baseConfig, bgCluster)
