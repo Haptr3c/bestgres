@@ -314,14 +314,19 @@ func (s *simulation) disturb() {
 		s.log("pod %s is not ready for a moment", pod.Name)
 		s.setReady(pod.Name, false)
 	case kind == 2 && s.faults.failover:
-		leader := s.leaderOf(pod)
-		if leader != nil && leader.UID != pod.UID && s.runs(pod) && pod.DeletionTimestamp == nil &&
-			s.volume(pod).system == s.volume(leader).system && s.mayLead(pod) {
-			s.log("failover from %s to %s", leader.Name, pod.Name)
-			s.lead(pod)
-		}
+		s.failover(pod)
 	}
 	s.superviseAgents()
+}
+
+// failover makes an instance the leader, if Patroni allows it
+func (s *simulation) failover(pod *corev1.Pod) {
+	leader := s.leaderOf(pod)
+	if leader != nil && leader.UID != pod.UID && s.runs(pod) && pod.DeletionTimestamp == nil &&
+		s.volume(pod).system == s.volume(leader).system && s.mayLead(pod) {
+		s.log("failover from %s to %s", leader.Name, pod.Name)
+		s.lead(pod)
+	}
 }
 
 // step does one random thing
@@ -441,6 +446,12 @@ func (s *simulation) setShards(shards int32) {
 	s.server.must(s.server.update(sharded, false))
 }
 
+func (s *simulation) setInstances(standalone *bestgresv1.BGCluster) {
+	standalone.Spec.Instances = int32(1 + s.random.IntN(3))
+	s.log("user wants %d instances", standalone.Spec.Instances)
+	s.server.must(s.server.update(standalone, false))
+}
+
 func (s *simulation) createOperation(op, target string) {
 	s.objects++
 	name := fmt.Sprintf("%s-%d", op, s.objects)
@@ -469,9 +480,7 @@ func (s *simulation) user() {
 		}
 	case 4:
 		if standalone != nil {
-			standalone.Spec.Instances = int32(1 + s.random.IntN(3))
-			s.log("user wants %d instances", standalone.Spec.Instances)
-			s.server.must(s.server.update(standalone, false))
+			s.setInstances(standalone)
 		}
 	case 5:
 		if standalone != nil {
@@ -795,7 +804,7 @@ func (s *simulation) finish() {
 	if problems := s.unfinished(); s.failure == nil && len(problems) > 0 {
 		s.fail("did not stay recovered: %s", strings.Join(problems, "; "))
 	}
-	if allowed := 1; s.failure == nil && s.wrote > wrote+allowed { // a scheduled backup
+	if allowed := 2; s.failure == nil && s.wrote > wrote+allowed { // a scheduled backup, and the status that shows it
 		s.fail("the operator made %d changes to a cluster that is as it should be", s.wrote-wrote)
 	}
 }
@@ -814,7 +823,8 @@ func (s *simulation) randomFaults() {
 	}
 }
 
-// runRecreate deletes a cluster again and again while it starts, and creates it again
+// runRecreate deletes a cluster again and again while it starts, and creates it again. In between, it
+// changes the number of instances.
 func (s *simulation) runRecreate() {
 	s.randomFaults()
 	s.log("faults: %+v", s.faults)
@@ -823,11 +833,42 @@ func (s *simulation) runRecreate() {
 	for range 5 + s.random.IntN(10) {
 		if standalone := find[*bestgresv1.BGCluster](s.server, "db"); standalone == nil {
 			s.createStandalone()
+		} else if s.random.IntN(3) == 0 {
+			s.setInstances(standalone)
 		} else {
 			s.log("user deletes BGCluster db")
 			s.server.must(s.server.delete(standalone, nil))
 		}
 		for range s.random.IntN(300) {
+			if s.step(); s.failure != nil {
+				return
+			}
+		}
+	}
+	s.finish()
+}
+
+// runResize changes the number of instances again and again, while any of them can be the primary
+func (s *simulation) runResize() {
+	s.randomFaults()
+	s.log("faults: %+v", s.faults)
+	s.startOperator()
+	s.create(&bestgresv1.BGCluster{ObjectMeta: metav1.ObjectMeta{Name: "db"}, Spec: simClusterSpec(3)})
+	s.settle(10*time.Minute, func() bool { return len(s.unfinished()) == 0 })
+	s.chaos = true
+	for range 5 + s.random.IntN(10) {
+		if pods := all[*corev1.Pod](s.server); len(pods) > 0 {
+			s.failover(pick(s.random, pods))
+		}
+		for range s.random.IntN(200) {
+			if s.step(); s.failure != nil {
+				return
+			}
+		}
+		if standalone := find[*bestgresv1.BGCluster](s.server, "db"); standalone != nil {
+			s.setInstances(standalone)
+		}
+		for range s.random.IntN(400) {
 			if s.step(); s.failure != nil {
 				return
 			}
@@ -944,6 +985,9 @@ func TestRecoveryFromRandomFaults(t *testing.T) { randomRuns(t, 60, (*simulation
 func TestRecoveryFromDeletingAndCreatingAgain(t *testing.T) {
 	randomRuns(t, 60, (*simulation).runRecreate)
 }
+
+// TestRecoveryFromChangingInstances is the same for a cluster that grows and shrinks
+func TestRecoveryFromChangingInstances(t *testing.T) { randomRuns(t, 60, (*simulation).runResize) }
 
 func randomRuns(t *testing.T, runs uint64, run func(*simulation)) {
 	simSetup()

@@ -36,6 +36,7 @@ const (
 type simVolume struct {
 	system string // identity of the database, empty before the first start
 	writes int    // the last write it has
+	stuck  bool   // it stays behind for a while
 }
 
 // simCitus is the metadata in the database of a coordinator. It is as old as that database.
@@ -301,43 +302,91 @@ func (s *simulation) patroniWrite(pod *corev1.Pod, name, value string) {
 const (
 	simSystem     = "config" // holds the identity of the database
 	simLeaderName = "leader"
-	simSync       = "sync" // the leader and the replicas that have all confirmed writes
+	simSync       = "sync" // the leader and the synchronous replicas
 )
 
-// mayLead tells whether an instance has all confirmed writes, as far as Patroni knows
+// instances returns the running instances with the database of a pod, except the pod itself
+func (s *simulation) instances(pod *corev1.Pod) []*corev1.Pod {
+	others := []*corev1.Pod{}
+	for _, other := range all[*corev1.Pod](s.server) {
+		if other.UID != pod.UID && patroniPrefix(other) == patroniPrefix(pod) && s.runs(other) && s.volume(other).system == s.volume(pod).system {
+			others = append(others, other)
+		}
+	}
+	return others
+}
+
+// mayLead is the election of Patroni's quorum mode. A write is confirmed when the leader and any one
+// of the replicas in the record have it. So an instance needs to hear from enough of them that it
+// is not behind. Only the last leader does not have to.
 func (s *simulation) mayLead(pod *corev1.Pod) bool {
 	record := s.patroniRead(pod, simSync)
-	return record == "" || slices.Contains(strings.Split(record, ","), pod.Name)
+	if record == "" {
+		return true
+	}
+	members := strings.Split(record, ",")
+	votes := 0
+	if !slices.Contains(members, pod.Name) {
+		votes--
+	}
+	for _, other := range s.instances(pod) {
+		if s.volume(other).writes > s.volume(pod).writes {
+			if other.Name != members[0] {
+				return false
+			}
+		} else if slices.Contains(members, other.Name) {
+			votes++
+		}
+	}
+	return pod.Name == members[0] || votes >= max(0, len(members)-2)
 }
 
 func (s *simulation) lead(pod *corev1.Pod) {
-	if volume := s.volume(pod); volume.writes < s.confirmed[volume.system] {
-		s.fail("pod %s becomes the leader with write %d, but write %d was confirmed", pod.Name, volume.writes, s.confirmed[volume.system])
+	leader := s.volume(pod)
+	if leader.writes < s.confirmed[leader.system] {
+		s.fail("pod %s becomes the leader with write %d, but write %d was confirmed", pod.Name, leader.writes, s.confirmed[leader.system])
+	}
+	for _, volume := range s.volumes {
+		if volume.system == leader.system {
+			volume.writes = min(volume.writes, leader.writes) // the others throw away what the leader does not have
+		}
 	}
 	s.patroniWrite(pod, simLeaderName, pod.Name)
 }
 
-// replicate is synchronous replication. A write is confirmed when the replicas in the record have it, or
-// at once if there are none.
+// replicate plays an application that writes, and synchronous replication
 func (s *simulation) replicate(leader *corev1.Pod) bool {
-	volume, record := s.volume(leader), leader.Name
-	for _, pod := range all[*corev1.Pod](s.server) {
-		if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && pod.DeletionTimestamp == nil && podIsReady(pod) &&
-			s.runs(pod) && s.volume(pod).system == volume.system {
-			s.volume(pod).writes = volume.writes // before it gets into the record
+	volume, record, replicas := s.volume(leader), leader.Name, []*simVolume{}
+	for _, pod := range s.instances(leader) {
+		if pod.DeletionTimestamp == nil && podIsReady(pod) {
 			record += "," + pod.Name
+			replicas = append(replicas, s.volume(pod))
 		}
 	}
-	if s.patroniRead(leader, simSync) != record {
+	changed := s.patroniRead(leader, simSync) != record
+	for _, replica := range replicas {
+		if changed || !s.chaos {
+			replica.stuck = false
+		} else if s.random.IntN(40) == 0 {
+			replica.stuck = !replica.stuck
+		}
+		if !replica.stuck {
+			replica.writes = volume.writes
+		}
+	}
+	if changed {
 		s.patroniWrite(leader, simSync, record)
 		return true
 	}
 	if s.random.IntN(4) > 0 {
 		return false
 	}
+	// The write is confirmed when the first replica has it. Others may be behind.
 	volume.writes++
-	for _, name := range strings.Split(record, ",")[1:] {
-		s.volume(find[*corev1.Pod](s.server, name)).writes = volume.writes
+	if len(replicas) > 0 {
+		replicas = append(slices.DeleteFunc(slices.Clone(replicas), func(replica *simVolume) bool { return replica.stuck }), replicas...)
+		first := replicas[0]
+		first.stuck, first.writes = false, volume.writes
 	}
 	// Applications start once the cluster is ready
 	member := find[*bestgresv1.BGCluster](s.server, leader.Labels[bgClusterNameLabel])
@@ -382,9 +431,15 @@ func (s *simulation) switchover(leader *corev1.Pod) bool {
 		return false
 	}
 	if request.Annotations["leader"] == leader.Name {
-		for _, pod := range all[*corev1.Pod](s.server) {
-			if pod.UID != leader.UID && patroniPrefix(pod) == patroniPrefix(leader) && podIsReady(pod) && pod.DeletionTimestamp == nil &&
-				s.runs(pod) && s.mayLead(pod) && (request.Annotations["member"] == "" || request.Annotations["member"] == pod.Name) && s.volume(pod).system == s.volume(leader).system {
+		for _, pod := range s.instances(leader) {
+			if !podIsReady(pod) || pod.DeletionTimestamp != nil {
+				continue
+			}
+			if !s.volume(pod).stuck {
+				s.volume(pod).writes = s.volume(leader).writes // the primary waits for it before it stops
+			}
+			// Patroni does not check whether a candidate that somebody named has all writes
+			if candidate := request.Annotations["member"]; candidate == pod.Name || candidate == "" && s.mayLead(pod) {
 				s.log("switchover from %s to %s", leader.Name, pod.Name)
 				s.lead(pod)
 				break
