@@ -1,0 +1,139 @@
+package controllers
+
+import (
+	"context"
+	"time"
+
+	bestgresv1 "bestgres/api/v1"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+var clusterPhases = []bestgresv1.ClusterPhase{
+	bestgresv1.ClusterCreating, bestgresv1.ClusterReady, bestgresv1.ClusterDegraded,
+	bestgresv1.ClusterUnavailable, bestgresv1.ClusterStopped, bestgresv1.ClusterError,
+}
+
+func operatorDesc(name, help string, labels ...string) *prometheus.Desc {
+	return prometheus.NewDesc("bestgres_"+name, help, labels, nil)
+}
+
+var (
+	clusterPhaseDesc     = operatorDesc("cluster_phase", "1 for the current phase of a BGCluster", "bgcluster", "phase")
+	clusterInstancesDesc = operatorDesc("cluster_instances", "Wanted instances", "bgcluster")
+	clusterReadyDesc     = operatorDesc("cluster_ready_instances", "Ready instances", "bgcluster")
+	clusterAvailableDesc = operatorDesc("cluster_available", "Whether the database accepts writes", "bgcluster")
+	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters with backups.", "bgcluster")
+	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
+	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
+
+	shardedReadyDesc     = operatorDesc("sharded_cluster_ready", "Whether all members are ready and no shard waits to be moved", "bgshardedcluster")
+	shardedAvailableDesc = operatorDesc("sharded_cluster_available", "Whether the coordinator and all workers accept writes", "bgshardedcluster")
+	shardedShardsDesc    = operatorDesc("sharded_cluster_shards", "Table shards on a worker", "bgshardedcluster", "bgcluster")
+	rebalanceFailedDesc  = operatorDesc("sharded_cluster_rebalance_failed", "Whether the latest move of shards between workers failed", "bgshardedcluster")
+)
+
+// ClusterCollector turns the resources in the operator's cache into metrics
+type ClusterCollector struct {
+	Client    client.Client
+	Namespace string
+}
+
+func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
+	for _, desc := range []*prometheus.Desc{
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
+		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc,
+	} {
+		descs <- desc
+	}
+}
+
+func (c *ClusterCollector) Collect(metrics chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.collect(ctx, metrics); err != nil {
+		log.Log.WithName("metrics").Error(err, "Failed to read the clusters")
+		metrics <- prometheus.NewInvalidMetric(clusterPhaseDesc, err)
+	}
+}
+
+func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheus.Metric) error {
+	send := func(desc *prometheus.Desc, value float64, labels ...string) {
+		metrics <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
+	}
+	clusters := &bestgresv1.BGClusterList{}
+	if err := c.Client.List(ctx, clusters, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+	backups := &bestgresv1.BGBackupList{}
+	if err := c.Client.List(ctx, backups, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+	shardedClusters := &bestgresv1.BGShardedClusterList{}
+	if err := c.Client.List(ctx, shardedClusters, client.InNamespace(c.Namespace)); err != nil {
+		return err
+	}
+
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		for _, phase := range clusterPhases {
+			send(clusterPhaseDesc, boolValue(cluster.Status.Phase == phase), cluster.Name, string(phase))
+		}
+		send(clusterInstancesDesc, float64(cluster.Spec.Instances), cluster.Name)
+		send(clusterReadyDesc, float64(cluster.Status.ReadyInstances), cluster.Name)
+		send(clusterAvailableDesc, boolValue(meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable)), cluster.Name)
+
+		if cluster.Spec.Backup == nil {
+			continue
+		}
+		send(archivingDesc, boolValue(cluster.Status.Backup != nil && cluster.Status.Backup.Archiving), cluster.Name)
+		newest, failed := lastBackup(cluster, backups.Items)
+		if !newest.IsZero() {
+			send(backupTimeDesc, float64(newest.Unix()), cluster.Name)
+		}
+		send(backupFailedDesc, boolValue(failed), cluster.Name)
+	}
+
+	for i := range shardedClusters.Items {
+		sharded := &shardedClusters.Items[i]
+		send(shardedReadyDesc, boolValue(sharded.Status.Status == shardedClusterReady), sharded.Name)
+		send(shardedAvailableDesc, boolValue(meta.IsStatusConditionTrue(sharded.Status.Conditions, bestgresv1.ConditionAvailable)), sharded.Name)
+		send(rebalanceFailedDesc, boolValue(sharded.Status.Rebalance != nil && sharded.Status.Rebalance.State == "failed"), sharded.Name)
+		for _, shard := range sharded.Status.Shards {
+			send(shardedShardsDesc, float64(shard.Placements), sharded.Name, shard.Name)
+		}
+	}
+	return nil
+}
+
+// lastBackup returns when the newest backup completed, and whether a later one failed
+func lastBackup(cluster *bestgresv1.BGCluster, backups []bestgresv1.BGBackup) (completed time.Time, failed bool) {
+	var failure time.Time
+	for i := range backups {
+		backup := &backups[i]
+		if !backup.BelongsTo(cluster) || backup.Status.StartTime == nil {
+			continue
+		}
+		switch backup.Status.Phase {
+		case bestgresv1.BackupCompleted:
+			if at := backup.Status.CompletionTime; at != nil && at.After(completed) {
+				completed = at.Time
+			}
+		case bestgresv1.BackupFailed:
+			if at := backup.Status.StartTime; at.After(failure) {
+				failure = at.Time
+			}
+		}
+	}
+	return completed, failure.After(completed)
+}
+
+func boolValue(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
+}

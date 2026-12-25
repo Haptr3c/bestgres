@@ -18,6 +18,7 @@ import (
 	cache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	bestgresv1 "bestgres/api/v1"
@@ -135,6 +136,8 @@ func RunOperator() {
 		setupLog.Error(err, "unable to create controller", "controller", "Backup")
 		os.Exit(1)
 	}
+
+	metrics.Registry.MustRegister(&controllers.ClusterCollector{Client: mgr.GetClient(), Namespace: namespace})
 
 	//+kubebuilder:scaffold:builder
 

@@ -8,3 +8,12 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+metrics:
+  # Extra labels for the resources below, for a Prometheus that selects them by label
+  labels: {}
+  # These need the Prometheus operator
+  podMonitor:
+    enabled: false
+  prometheusRule:
+    enabled: false

@@ -26,6 +26,8 @@ spec:
         - name: {{ .Chart.Name }}
           image: {{ include "operatorImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - {name: metrics, containerPort: 8080}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

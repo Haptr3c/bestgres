@@ -21,6 +21,7 @@ jobs:
       - run: cd go && go vet ./...
       - run: make test
       - run: make vulncheck
+      - run: make test-alerts
 
   e2e:
     runs-on: ubuntu-latest

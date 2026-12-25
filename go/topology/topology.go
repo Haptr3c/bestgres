@@ -22,6 +22,9 @@ const (
 	// have not registered their new address yet. post_init.py in the database image sets it.
 	RestoredHostPrefix = "restored-"
 
+	// MetricsPort is where database pods serve Prometheus metrics
+	MetricsPort = 9187
+
 	// CoordinatorGroup is the Citus group of the coordinator
 	CoordinatorGroup = 0
 )

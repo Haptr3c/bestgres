@@ -76,6 +76,15 @@ wait_for 120 "Creating bad-image-0 cannot pull image localhost/missing:1" bad_im
 wait_for 300 "Ready False SQLFailed" field bgcluster bad-sql '{.status.phase} {.status.conditions[?(@.type=="Bootstrapped")].status} {.status.conditions[?(@.type=="Bootstrapped")].reason}'
 kubectl delete bgcluster bad-image bad-sql --wait=false
 
+step "Metrics describe the instances and the clusters"
+metrics() { kubectl get --raw "/api/v1/namespaces/default/pods/$1/proxy/metrics"; }
+primary="$(field bgcluster ha '{.status.primary}')"
+wait_for 60 'bestgres_pg_up{bgcluster="ha"} 1' eval "metrics $primary:9187 | grep ^bestgres_pg_up"
+wait_for 60 1 eval "metrics $primary:9187 | grep -c ^bestgres_pg_replica_lag_bytes"
+wait_for 60 1 eval "metrics $primary:9187 | grep -c '^bestgres_pg_database_size_bytes.*database=\"postgres\"'"
+operator="$(kubectl get pod -l app.kubernetes.io/instance=bestgres-operator -o 'jsonpath={.items[0].metadata.name}')"
+wait_for 60 'bestgres_cluster_ready_instances{bgcluster="ha"} 2' eval "metrics $operator:8080 | grep '^bestgres_cluster_ready_instances.*ha'"
+
 step "The main service only reaches the primary, the replica service only replicas"
 sql ha "$HA_PASSWORD" "CREATE TABLE t (id int)"
 for i in $(seq 1 20); do sql ha "$HA_PASSWORD" "INSERT INTO t VALUES ($i)"; done

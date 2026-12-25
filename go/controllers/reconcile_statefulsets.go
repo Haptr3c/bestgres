@@ -222,8 +222,9 @@ func (r *BGClusterReconciler) createInitContainer(bgCluster *bestgresv1.BGCluste
 
 func (r *BGClusterReconciler) createContainerPorts() []corev1.ContainerPort {
 	return []corev1.ContainerPort{
-		{ContainerPort: 8008, Protocol: corev1.ProtocolTCP},
-		{ContainerPort: 5432, Protocol: corev1.ProtocolTCP},
+		{Name: "patroni", ContainerPort: 8008, Protocol: corev1.ProtocolTCP},
+		{Name: "postgres", ContainerPort: 5432, Protocol: corev1.ProtocolTCP},
+		{Name: "metrics", ContainerPort: topology.MetricsPort, Protocol: corev1.ProtocolTCP},
 	}
 }
 
