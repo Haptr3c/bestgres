@@ -22,7 +22,7 @@ var (
 	expect    = flag.String("expect", "safe", "safe fails on any violation, report only reports them")
 	workers   = flag.Int("workers", 4, "workers for each target")
 	pause     = flag.Duration("pause", 40*time.Millisecond, "average pause of a worker between two operations")
-	recovery  = flag.Duration("recovery", 5*time.Minute, "how long the cluster may take to recover")
+	recovery  = flag.Duration("recovery", 7*time.Minute, "how long the cluster may take to recover. Kubernetes waits up to 5 minutes before it restarts a container that failed often")
 	container = flag.String("container", "", "main container of the pods (default: name of the cluster)")
 )
 

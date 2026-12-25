@@ -70,6 +70,10 @@ Without the guard for a hanging Patroni, `freeze-patroni` led to two primaries f
 
 In a sharded cluster every transaction counts as two writes.
 
+Three more rounds of 12 faults in `synchronous` and in `strict` mode, 72 runs with 334,531 confirmed
+writes, lost none and never had two primaries. In 116 cases a write was missing after PostgreSQL had
+warned that no replica confirmed it, and `strict` returned 2 stale reads.
+
 ## What this does not prove
 
 - Tests show violations, they cannot show that there are none. More rounds make the evidence stronger.

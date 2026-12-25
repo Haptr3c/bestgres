@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strconv"
 
@@ -12,6 +11,7 @@ import (
 	"bestgres/topology"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,6 +34,7 @@ const (
 
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
 	spec := sharded.Spec.Coordinator
+	spec.Extensions = sharded.Spec.Extensions
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
 	}
@@ -46,6 +47,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 	for index := 0; index < int(sharded.Spec.Shards); index++ {
 		name := topology.WorkerName(sharded.Name, index)
 		spec := sharded.Spec.Workers
+		spec.Extensions = sharded.Spec.Extensions
 		// More workers than the source had start empty
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
 			spec.Restore = &sharded.Spec.Restore.Workers[index]
@@ -207,7 +209,7 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 	}
 	// Only read when a member is created
 	spec.Restore = member.Spec.Restore
-	if member.DeletionTimestamp != nil || isBeingDeleted(member) || reflect.DeepEqual(member.Spec, spec) {
+	if member.DeletionTimestamp != nil || isBeingDeleted(member) || equality.Semantic.DeepEqual(member.Spec, spec) {
 		return nil
 	}
 	member.Spec = spec
