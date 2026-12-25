@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# End-to-end test against the cluster of the current kubectl context.
+# Needs the operator to be installed, and SPILO_IMAGE and SPILO_CITUS_IMAGE to be available to the nodes.
+set -euo pipefail
+
+STORAGE_CLASS="${STORAGE_CLASS:-standard}"
+: "${SPILO_IMAGE:?}" "${SPILO_CITUS_IMAGE:?}"
+
+step() { echo; echo "=== $*"; }
+fail() { echo "FAILED: $*" >&2; exit 1; }
+
+# wait_for <seconds> <expected> <command...>: until the command prints the expected text
+wait_for() {
+  local deadline=$((SECONDS + $1)) expected="$2" actual=""
+  shift 2
+  while ((SECONDS < deadline)); do
+    actual="$("$@" 2>/dev/null || true)"
+    [[ "$actual" == "$expected" ]] && return 0
+    sleep 3
+  done
+  fail "expected '$expected' but got '$actual' from: $*"
+}
+field() { kubectl get "$1" "$2" -o "jsonpath=$3"; }
+password() { kubectl get secret "$1" -o 'jsonpath={.data.superuser-password}' | base64 -d; }
+# sql <host> <password> <statement>: runs over the network from a separate pod
+sql() { kubectl exec client -- env PGPASSWORD="$2" PGCONNECT_TIMEOUT=5 psql -h "$1" -U postgres -d postgres -w -v ON_ERROR_STOP=1 -Atqc "$3"; }
+pod_uids() { kubectl get pods -l "bgcluster.bestgres.io/name=$1" -o 'jsonpath={range .items[*]}{.metadata.uid}{"\n"}{end}' | sort; }
+
+step "Start a client pod"
+kubectl run client --image="$SPILO_IMAGE" --restart=Never --command -- sleep infinity
+kubectl wait --for=condition=Ready pod/client --timeout=300s
+
+step "Create a cluster with a replica"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata: {name: ha}
+spec:
+  instances: 2
+  volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
+  image: {tag: "$SPILO_IMAGE"}
+YAML
+wait_for 420 2 field bgcluster ha '{.status.readyInstances}'
+HA_PASSWORD="$(password ha)"
+
+step "The main service only reaches the primary, the replica service only replicas"
+sql ha "$HA_PASSWORD" "CREATE TABLE t (id int)"
+for i in $(seq 1 20); do sql ha "$HA_PASSWORD" "INSERT INTO t VALUES ($i)"; done
+wait_for 60 20 sql ha-repl "$HA_PASSWORD" "SELECT count(*) FROM t"
+[[ "$(sql ha-repl "$HA_PASSWORD" "SELECT pg_is_in_recovery()")" == t ]] || fail "replica service reached the primary"
+
+step "Logging in needs the right password"
+if sql ha "" "SELECT 1" 2>/dev/null; then fail "login without a password worked"; fi
+if sql ha wrong "SELECT 1" 2>/dev/null; then fail "login with a wrong password worked"; fi
+
+step "Restart replaces every pod and keeps the data"
+before="$(pod_uids ha)"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGDbOps
+metadata: {name: restart-ha}
+spec: {bgCluster: ha, op: restart}
+YAML
+wait_for 420 Completed field bgdbops restart-ha '{.status.status}'
+after="$(pod_uids ha)"
+[[ "$(wc -l <<<"$after")" == 2 ]] || fail "expected 2 pods after the restart"
+[[ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ]] || fail "a pod was not restarted"
+wait_for 60 20 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
+
+step "Failover: writes work after the primary is gone"
+kubectl delete pod -l bgcluster.bestgres.io/name=ha,role=master --wait=false
+sleep 5
+wait_for 180 "ok" sql ha "$HA_PASSWORD" "INSERT INTO t VALUES (21) RETURNING 'ok'"
+wait_for 300 2 field bgcluster ha '{.status.readyInstances}'
+
+step "Unimplemented operations report failure"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGDbOps
+metadata: {name: vacuum-ha}
+spec: {bgCluster: ha, op: vacuum}
+YAML
+wait_for 30 Failed field bgdbops vacuum-ha '{.status.status}'
+kubectl delete bgcluster ha --wait=false
+
+step "Create a sharded cluster"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGShardedCluster
+metadata: {name: sh}
+spec:
+  shards: 2
+  coordinator:
+    instances: 1
+    volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
+    image: {tag: "$SPILO_CITUS_IMAGE"}
+  workers:
+    instances: 1
+    volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
+    image: {tag: "$SPILO_CITUS_IMAGE"}
+YAML
+wait_for 600 Ready field bgshardedcluster sh '{.status.status}'
+SH_PASSWORD="$(password sh-credentials)"
+wait_for 120 2 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM pg_dist_node WHERE groupid > 0 AND isactive"
+
+step "Distributed tables work with password authentication between nodes"
+sql sh-coordinator "$SH_PASSWORD" "CREATE TABLE d (id int PRIMARY KEY)"
+sql sh-coordinator "$SH_PASSWORD" "SELECT create_distributed_table('d', 'id')"
+sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d SELECT generate_series(1, 1000)"
+[[ "$(sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM d")" == 1000 ]] || fail "wrong row count"
+[[ "$(sql sh-coordinator "$SH_PASSWORD" "SELECT count(DISTINCT nodename) FROM citus_shards")" == 2 ]] || fail "shards are not on both workers"
+if sql sh-worker-0 "" "SELECT 1" 2>/dev/null; then fail "worker login without a password worked"; fi
+
+step "Restarting a sharded cluster completes"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGShardedDbOps
+metadata: {name: restart-sh}
+spec:
+  bgShardedCluster: sh
+  bgDbOpsSpec: {op: restart}
+YAML
+wait_for 420 Completed field bgshardeddbops restart-sh '{.status.status}'
+wait_for 60 1000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM d"
+
+echo; echo "All end-to-end checks passed"

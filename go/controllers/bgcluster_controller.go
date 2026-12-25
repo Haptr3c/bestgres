@@ -8,8 +8,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bestgresv1 "bestgres/api/v1"
 )
@@ -70,7 +75,7 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     podList := &corev1.PodList{}
     listOpts := []client.ListOption{
         client.InNamespace(req.Namespace),
-        client.MatchingLabels(labelsForBGCluster(bgCluster.Name)),
+        client.MatchingLabels(labelsForBGCluster(bgCluster)),
     }
     if err = r.List(ctx, podList, listOpts...); err != nil {
         log.Error(err, "Failed to list pods", "BGCluster.Namespace", bgCluster.Namespace, "BGCluster.Name", bgCluster.Name)
@@ -81,8 +86,16 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     // TODO test this, might break stuff
     bgCluster = refreshContext(bgCluster, r.Client)
 
-    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) {
+    // Changes to the StatefulSet status trigger this reconciler, so the count stays current
+    sts := &appsv1.StatefulSet{}
+    if err := r.Get(ctx, req.NamespacedName, sts); client.IgnoreNotFound(err) != nil {
+        return ctrl.Result{}, err
+    }
+    readyInstances := sts.Status.ReadyReplicas
+
+    if !reflect.DeepEqual(podNames, bgCluster.Status.Nodes) || readyInstances != bgCluster.Status.ReadyInstances {
         bgCluster.Status.Nodes = podNames
+        bgCluster.Status.ReadyInstances = readyInstances
         err := r.Status().Update(ctx, bgCluster)
         if err != nil {
             log.Error(err, "Error in bgCluster.Status.Update")
@@ -91,6 +104,24 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     }
 
     return ctrl.Result{}, nil
+}
+
+// bgClusterOfPod maps a pod to the BGCluster it belongs to
+func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
+	name := pod.GetLabels()[bgClusterNameLabel]
+	if name == "" {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
+}
+
+var initializedChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.GetAnnotations()[initializedAnnotation] != e.ObjectNew.GetAnnotations()[initializedAnnotation]
+	},
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -103,5 +134,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		// Pods report that they are initialized through an annotation
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(initializedChanged)).
 		Complete(r)
 }

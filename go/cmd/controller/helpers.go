@@ -57,27 +57,6 @@ func checkAnnotation(bgCluster *bestgresv1.BGCluster, annotation string) string 
 	return bgCluster.Annotations[annotation]
 }
 
-func checkPodAnnotation(c client.Client, podName string, namespace string, annotation string) string {
-	pod := &corev1.Pod{}
-	err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod)
-	if err != nil {
-		log.Printf("Error getting pod: %v", err)
-	}
-	return pod.Annotations[annotation]
-}
-
-func deletePod(c client.Client, podName string, namespace string) {
-	pod := &corev1.Pod{}
-	err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod)
-	if err != nil {
-		log.Printf("Error getting pod: %v", err)
-	}
-	err = c.Delete(context.TODO(), pod)
-	if err != nil {
-		log.Printf("Error deleting pod: %v", err)
-	}
-}
-
 func updateAnnotation(c client.Client, podName, namespace, key, value string) error {
 	log.Printf("Updating annotation %s with value, %s", key, value)
     pod := &corev1.Pod{}
@@ -98,24 +77,7 @@ func updateAnnotation(c client.Client, podName, namespace, key, value string) er
     return nil
 }
 
-func deleteAnnotation(c client.Client, podName, namespace, key string) error {
-	pod := &corev1.Pod{}
-	err := c.Get(context.TODO(), types.NamespacedName{Name: podName, Namespace: namespace}, pod)
-	if err != nil {
-		return fmt.Errorf("failed to get pod: %v", err)
-	}
-
-	if pod.Annotations != nil {
-		delete(pod.Annotations, key)
-
-		if err := c.Update(context.TODO(), pod); err != nil {
-			return fmt.Errorf("failed to update pod: %v", err)
-		}
-	}
-	return nil
-}
-
-// getResources retrieves the BGCluster resource using the cluster-name label on the pod
+// getResources retrieves the BGCluster resource using the BGCluster name label on the pod
 func getResources(podName, namespace string, c client.Client) *bestgresv1.BGCluster {
 	// Retrieve the pod
 	pod := &corev1.Pod{}
@@ -125,14 +87,14 @@ func getResources(podName, namespace string, c client.Client) *bestgresv1.BGClus
 		os.Exit(1)
 	}
 
-	// Extract the cluster-name label from the pod
-	clusterName, exists := pod.Labels["cluster-name"]
+	// Extract the BGCluster name from the pod
+	clusterName, exists := pod.Labels[bgClusterNameLabel]
 	if !exists {
-		log.Printf("cluster-name label not found on Pod %s", podName)
+		log.Printf("%s label not found on Pod %s", bgClusterNameLabel, podName)
 		os.Exit(1)
 	}
 
-	// Retrieve the BGCluster resource using the cluster-name label
+	// Retrieve the BGCluster resource using the BGCluster name label
 	bgCluster := &bestgresv1.BGCluster{}
 	err = c.Get(context.TODO(), types.NamespacedName{Name: clusterName, Namespace: namespace}, bgCluster)
 	if err != nil {
@@ -163,7 +125,11 @@ func runPsqlCommand(sqlCommand string, maxRetries int, retryInterval time.Durati
 	var stdout, stderr bytes.Buffer
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		cmd := exec.Command("psql", "-U", "postgres", "-c", sqlCommand)
+		// Through stdin, so that secrets in the statement do not show up in the process list
+		cmd := exec.Command("psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-")
+		cmd.Stdin = strings.NewReader(sqlCommand)
+		stdout.Reset()
+		stderr.Reset()
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 
@@ -213,39 +179,6 @@ func isRetryableError(errMsg string) bool {
 		}
 	}
 	return false
-}
-
-// runCommand executes a single linux command with retries
-func runCommand(command string, maxRetries int, retryInterval time.Duration) error {
-	var stdout, stderr bytes.Buffer
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		cmd := exec.Command(command)
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-
-		err := cmd.Run()
-		if err == nil {
-			// Command succeeded
-			return nil
-		}
-
-		exitErr, ok := err.(*exec.ExitError)
-		if !ok {
-			// This is not an ExitError, so it's likely a more severe issue
-			return fmt.Errorf("failed to execute command: %v", err)
-		}
-
-		if exitErr.ExitCode() == 1 {
-			// Exit code 1 usually means a SQL error, which we don't want to retry
-			return fmt.Errorf("Error: %s", stderr.String())
-		}
-
-		log.Printf("Command failed (attempt %d/%d): %s\nRetrying in %v...", attempt+1, maxRetries, stderr.String(), retryInterval)
-		time.Sleep(retryInterval)
-	}
-
-	return fmt.Errorf("failed to execute command after %d attempts: %s", maxRetries, stderr.String())
 }
 
 func waitForInitilizatedAnnotation(bgCluster *bestgresv1.BGCluster, c client.Client, timeout time.Duration, annotation string) error {

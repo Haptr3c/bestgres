@@ -139,10 +139,19 @@ type BGDbOpsStatus struct {
 	// Number of retries performed
 	// +kubebuilder:validation:Minimum=0
 	Retries int `json:"retries"`
+	// Explanation of the current status
+	// +kubebuilder:validation:Optional
+	Message string `json:"message,omitempty"`
+	// When the operation started. Pods created after this have been restarted
+	// +kubebuilder:validation:Optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 }
 
 func (in *BGDbOpsStatus) DeepCopyInto(out *BGDbOpsStatus) {
-    *out = *in
+	*out = *in
+	if in.StartedAt != nil {
+		out.StartedAt = in.StartedAt.DeepCopy()
+	}
 }
 
 // +kubebuilder:object:root=true

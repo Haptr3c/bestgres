@@ -11,9 +11,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// terminationGracePeriodSeconds gives Postgres time for a clean shutdown and handover
+const terminationGracePeriodSeconds int64 = 300
 
 func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 	log := ctrl.LoggerFrom(ctx)
@@ -102,7 +107,7 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 			Replicas:    &replicas,
 			ServiceName: bgCluster.Name,
 			Selector: &metav1.LabelSelector{
-				MatchLabels: labels,
+				MatchLabels: labelsForBGCluster(bgCluster),
 			},
 			Template:             r.createPodTemplateSpec(bgCluster),
 			VolumeClaimTemplates: r.createVolumeClaimTemplates(bgCluster),
@@ -119,7 +124,8 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			Annotations: labels,
 		},
 		Spec: corev1.PodSpec{
-			ServiceAccountName: bgCluster.Name,
+			ServiceAccountName:            bgCluster.Name,
+			TerminationGracePeriodSeconds: ptr.To(terminationGracePeriodSeconds),
 			Containers:         []corev1.Container{r.createMainContainer(bgCluster)},
 			InitContainers:     []corev1.Container{r.createInitContainer(bgCluster)},
 		},
@@ -135,6 +141,15 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		Command:         []string{"/app/controller"},
 		VolumeMounts:    r.createVolumeMounts(),
 		Env:             r.createEnvironmentVariables(bgCluster),
+		// Patroni reports ready for a running primary and for a replica that is streaming
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/readiness", Port: intstr.FromInt32(8008)},
+			},
+			PeriodSeconds:    5,
+			TimeoutSeconds:   3,
+			FailureThreshold: 3,
+		},
 	}
 }
 
@@ -181,11 +196,13 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 		{Name: "BGMON_LISTEN_IP", Value: "*"},
 		{Name: "KUBERNETES_USE_CONFIGMAPS", Value: "true"},
 		{Name: "KUBERNETES_SCOPE_LABEL", Value: "cluster-name"},
-		{Name: "KUBERNETES_ROLE_LABEL", Value: "role"},
+		{Name: "KUBERNETES_ROLE_LABEL", Value: roleLabel},
+		{Name: "KUBERNETES_LEADER_LABEL_VALUE", Value: primaryRole},
+		{Name: "KUBERNETES_STANDBY_LEADER_LABEL_VALUE", Value: primaryRole},
 		{Name: "PGUSER_ADMIN", Value: "admin"},
-		{Name: "PGPASSWORD_SUPERUSER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name}, Key: "superuser-password"}}},
-		{Name: "PGPASSWORD_STANDBY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name}, Key: "replication-password"}}},
-		{Name: "PGPASSWORD_ADMIN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name}, Key: "admin-password"}}},
+		{Name: "PGPASSWORD_SUPERUSER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password"}}},
+		{Name: "PGPASSWORD_STANDBY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "replication-password"}}},
+		{Name: "PGPASSWORD_ADMIN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "admin-password"}}},
 		{Name: "PGROOT", Value: "/home/postgres/pgdata/pgroot"},
 		{Name: "SPILO_CONFIGURATION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name + "-postgres-config"}, Key: "postgres.yaml"}}},
 	}
@@ -225,6 +242,9 @@ func (r *BGClusterReconciler) getLabelsAndAnnotations(bgCluster *bestgresv1.BGCl
 		"application":  "spilo",
 		"cluster-name": bgCluster.Name,
 	}
+	for key, value := range labelsForBGCluster(bgCluster) {
+		labels[key] = value
+	}
 
 	if bgCluster.Labels["bgcluster.bestgres.io/part-of"] != "" {
 		labels["bgcluster.bestgres.io/part-of"] = bgCluster.Labels["bgcluster.bestgres.io/part-of"]
@@ -247,5 +267,7 @@ func (r *BGClusterReconciler) updateStatefulSet(ctx context.Context, sts, foundS
 	// log := ctrl.LoggerFrom(ctx)
 	// log.Info("Updating existing StatefulSet", "StatefulSet.Namespace", foundSts.Namespace, "StatefulSet.Name", foundSts.Name)
 	sts.ResourceVersion = foundSts.ResourceVersion
+	// The selector is immutable, so StatefulSets created by older versions keep theirs
+	sts.Spec.Selector = foundSts.Spec.Selector
 	return r.Update(ctx, sts)
 }

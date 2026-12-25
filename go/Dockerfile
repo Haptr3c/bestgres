@@ -1,6 +1,6 @@
 ARG BUILDPLATFORM
 # Build the manager binary
-FROM --platform=${BUILDPLATFORM} golang:1.22 AS builder
+FROM --platform=${BUILDPLATFORM} golang:1.27 AS builder
 
 WORKDIR /app
 # Copy the go.mod and go.sum files
@@ -14,7 +14,7 @@ COPY . .
 ARG TARGETARCH
 ARG TARGETOS
 # Build
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -a -o operator cmd/main.go
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o operator ./cmd
 
 # Use a minimal image
 FROM scratch

@@ -146,7 +146,7 @@ func (r *BGClusterReconciler) createSpiloConfiguration() (string, error) {
 	baseConfig := map[string]interface{}{
 		"bootstrap": map[string]interface{}{
 			"initdb": []map[string]string{
-				{"auth-host": "md5"},
+				{"auth-host": "scram-sha-256"},
 				{"auth-local": "trust"},
 			},
 		},

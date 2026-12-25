@@ -19,11 +19,11 @@ func (r *BGClusterReconciler) reconcileHeadlessService(ctx context.Context, bgCl
         ObjectMeta: metav1.ObjectMeta{
             Name:      bgCluster.Name + "-config",
             Namespace: bgCluster.Namespace,
-            Labels:    labelsForBGCluster(bgCluster.Name),
+            Labels:    labelsForBGCluster(bgCluster),
         },
         Spec: corev1.ServiceSpec{
             ClusterIP: "None",
-            Selector:  labelsForBGCluster(bgCluster.Name),
+            Selector:  labelsForBGCluster(bgCluster),
         },
     }
     
@@ -64,14 +64,14 @@ func (r *BGClusterReconciler) reconcileService(ctx context.Context, bgCluster *b
         ObjectMeta: metav1.ObjectMeta{
             Name:      bgCluster.Name,
             Namespace: bgCluster.Namespace,
-            Labels:    labelsForBGCluster(bgCluster.Name),
+            Labels:    labelsForBGCluster(bgCluster),
         },
         Spec: corev1.ServiceSpec{
             Ports: []corev1.ServicePort{{
                 Port:       5432,
                 TargetPort: intstr.FromInt(5432),
             }},
-            Selector: labelsForBGCluster(bgCluster.Name),
+            Selector: roleSelectorForBGCluster(bgCluster, primaryRole),
             Type:     corev1.ServiceTypeClusterIP,
         },
     }
@@ -113,18 +113,14 @@ func (r *BGClusterReconciler) reconcileReplicaService(ctx context.Context, bgClu
         ObjectMeta: metav1.ObjectMeta{
             Name:      bgCluster.Name + "-repl",
             Namespace: bgCluster.Namespace,
-            Labels:    labelsForBGCluster(bgCluster.Name),
+            Labels:    labelsForBGCluster(bgCluster),
         },
         Spec: corev1.ServiceSpec{
             Ports: []corev1.ServicePort{{
                 Port:       5432,
                 TargetPort: intstr.FromInt(5432),
             }},
-            Selector: map[string]string{
-                "application":  "patroni",
-                "cluster-name": bgCluster.Name,
-                "role":         "replica",
-            },
+            Selector: roleSelectorForBGCluster(bgCluster, replicaRole),
             Type: corev1.ServiceTypeClusterIP,
         },
     }
@@ -167,7 +163,7 @@ func (r *BGClusterReconciler) reconcileReplicaService(ctx context.Context, bgClu
 //         ObjectMeta: metav1.ObjectMeta{
 //             Name:      bgCluster.Name,
 //             Namespace: bgCluster.Namespace,
-//             Labels:    labelsForBGCluster(bgCluster.Name),
+//             Labels:    labelsForBGCluster(bgCluster),
 //         },
 //         Subsets: []corev1.EndpointSubset{},
 //     }

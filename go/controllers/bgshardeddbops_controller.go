@@ -34,5 +34,7 @@ func (r *BGShardedDbOpsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		// Watch for changes to BGShardedDbOps resources
 		For(&bestgresv1.BGShardedDbOps{}).
+		// Child operations report their progress through their status
+		Owns(&bestgresv1.BGDbOps{}).
 		Complete(r)
 }

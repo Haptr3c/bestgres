@@ -2,122 +2,127 @@ package controllers
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
+	"time"
 
 	bestgresv1 "bestgres/api/v1"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
+// Values of the status field of BGDbOps and BGShardedDbOps
 const (
-	bgDbOpsPendingAnnotation    = "bgdbops.bestgres.io/pending"
-	bgDbOpsCompletedAnnotation  = "bgdbops.bestgres.io/completed"
-	bgDbOpsInProgressAnnotation = "bgdbops.bestgres.io/in-progress"
-	bgDbOpsSpecAnnotation       = "bgdbops.bestgres.io/spec"
-	bgDbOpsOpAnnotation         = "bgdbops.bestgres.io/op"
+	dbOpsInProgress = "In Progress"
+	dbOpsCompleted  = "Completed"
+	dbOpsFailed     = "Failed"
 )
 
-func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+// bgDbOpsCompletedAnnotation marked finished operations before the status field was used
+const bgDbOpsCompletedAnnotation = "bgdbops.bestgres.io/completed"
 
-	// Fetch the BGDbOps instance
+// restartPollInterval is how often a running restart checks on its pods
+const restartPollInterval = 5 * time.Second
+
+func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	bgDbOps := &bestgresv1.BGDbOps{}
-	err := r.Get(ctx, req.NamespacedName, bgDbOps)
-	if err != nil {
+	if err := r.Get(ctx, req.NamespacedName, bgDbOps); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Check if the BGDbOps is already completed
-	if bgDbOps.Annotations[bgDbOpsCompletedAnnotation] == "true" {
-		logger.Info("BGDbOps completed")
+	if isDbOpsFinished(bgDbOps.Status.Status) || bgDbOps.Annotations[bgDbOpsCompletedAnnotation] == "true" {
 		return ctrl.Result{}, nil
 	}
 
-	// Fetch the target BGCluster
+	switch bgDbOps.Spec.Op {
+	case "restart":
+		return r.reconcileRestart(ctx, bgDbOps)
+	default:
+		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, fmt.Sprintf("operation %q is not implemented yet", bgDbOps.Spec.Op))
+	}
+}
+
+func isDbOpsFinished(status string) bool {
+	return status == dbOpsCompleted || status == dbOpsFailed
+}
+
+func (r *BGDbOpsReconciler) setStatus(ctx context.Context, bgDbOps *bestgresv1.BGDbOps, status, message string) error {
+	if bgDbOps.Status.Status == status && bgDbOps.Status.Message == message {
+		return nil
+	}
+	log.FromContext(ctx).Info("BGDbOps status changed", "Status", status, "Message", message)
+	bgDbOps.Status.Status = status
+	bgDbOps.Status.Message = message
+	return r.Status().Update(ctx, bgDbOps)
+}
+
+// reconcileRestart restarts the pods of a BGCluster one at a time, replicas before the primary.
+// It only moves on when every pod it already restarted is ready again.
+func (r *BGDbOpsReconciler) reconcileRestart(ctx context.Context, bgDbOps *bestgresv1.BGDbOps) (ctrl.Result, error) {
 	bgCluster := &bestgresv1.BGCluster{}
-	err = r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
-	if err != nil {
-		logger.Error(err, "Unable to fetch BGCluster")
+	if err := r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Check if all pods that are members of the BGCluster have completed the operation
+	if bgDbOps.Status.StartedAt == nil {
+		now := metav1.Now()
+		bgDbOps.Status.StartedAt = &now
+		return ctrl.Result{RequeueAfter: time.Second}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, "restart started")
+	}
+
 	podList := &corev1.PodList{}
-	clusterLabels := make(map[string]string)
-	clusterLabels["cluster-name"] = bgCluster.Name
-	if err := r.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(clusterLabels)); err != nil {
-		logger.Error(err, "Unable to list pods")
+	if err := r.List(ctx, podList, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	allCompleted := true
-	anyInProgress := false
-	for _, pod := range podList.Items {
-		if pod.Annotations[bgDbOpsCompletedAnnotation] != "true" {
-			allCompleted = false
-			if pod.Annotations[bgDbOpsInProgressAnnotation] == bgDbOps.Name {
-				anyInProgress = true
+	next, restarted, waiting := nextPodToRestart(podList.Items, bgDbOps.Status.StartedAt.Time)
+	total := int(bgCluster.Spec.Instances)
+	progress := fmt.Sprintf("%d of %d instances restarted", restarted, total)
+
+	if waiting || len(podList.Items) < total {
+		return ctrl.Result{RequeueAfter: restartPollInterval}, r.setStatus(ctx, bgDbOps, dbOpsInProgress, progress)
+	}
+	if next == nil {
+		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsCompleted, progress)
+	}
+
+	if err := r.setStatus(ctx, bgDbOps, dbOpsInProgress, progress); err != nil {
+		return ctrl.Result{}, err
+	}
+	log.FromContext(ctx).Info("Restarting pod", "Pod.Name", next.Name)
+	// The precondition stops a stale cache from deleting the replacement pod
+	err := r.Delete(ctx, next, client.Preconditions{UID: &next.UID})
+	return ctrl.Result{RequeueAfter: restartPollInterval}, client.IgnoreNotFound(err)
+}
+
+// nextPodToRestart picks the next pod created before startedAt. waiting is true while a pod is
+// shutting down or a restarted pod is not ready yet. restarted counts restarted pods that are ready.
+func nextPodToRestart(pods []corev1.Pod, startedAt time.Time) (next *corev1.Pod, restarted int, waiting bool) {
+	for i := range pods {
+		pod := &pods[i]
+		if pod.DeletionTimestamp != nil {
+			waiting = true
+			continue
+		}
+		// Timestamps have a resolution of one second. A pod created in the starting second counts as old.
+		if pod.CreationTimestamp.Time.After(startedAt) {
+			if isPodReady(pod) {
+				restarted++
+			} else {
+				waiting = true
 			}
+			continue
+		}
+		if next == nil || (next.Labels[roleLabel] == primaryRole && pod.Labels[roleLabel] != primaryRole) {
+			next = pod
 		}
 	}
-
-	if allCompleted {
-		// Remove operation annotations and set pending to false
-		delete(bgCluster.Annotations, bgDbOpsOpAnnotation)
-		delete(bgCluster.Annotations, bgDbOpsSpecAnnotation)
-		delete(bgCluster.Annotations, bgDbOpsPendingAnnotation)
-		delete(bgCluster.Annotations, bgDbOpsInProgressAnnotation)
-
-		if err := r.Update(ctx, bgCluster); err != nil {
-			logger.Error(err, "Unable to update BGCluster annotations after completion")
-			return ctrl.Result{}, err
-		}
-		// Mark the bgdbops as completed
-		bgDbOps.Annotations[bgDbOpsCompletedAnnotation] = "true"
-		if err := r.Update(ctx, bgDbOps); err != nil {
-			logger.Error(err, "Unable to update BGDbOps annotations after completion")
-			return ctrl.Result{}, err
-		}
-		logger.Info("All pods completed the operation, BGDbOps marked as completed")
-		return ctrl.Result{}, nil
+	if waiting {
+		next = nil
 	}
-
-	// If any pod is still in progress, we don't need to start a new operation
-	if anyInProgress {
-		logger.Info("Operation still in progress on some pods")
-		return ctrl.Result{}, nil
-	}
-
-	// If we reach here, it means not all pods have completed, and no pod is currently in progress
-	// So we need to start/continue the operation
-
-	// Set annotations on BGCluster
-	if bgCluster.Annotations == nil {
-		bgCluster.Annotations = make(map[string]string)
-	}
-	logger.Info("BGDBOps continuing or starting on BGCluster", "bgCluster", bgCluster.Name)
-	bgCluster.Annotations[bgDbOpsPendingAnnotation] = "true"
-	bgCluster.Annotations[bgDbOpsOpAnnotation] = string(bgDbOps.Spec.Op)
-	bgCluster.Annotations[bgDbOpsInProgressAnnotation] = bgDbOps.Name
-
-	// Marshal other options to JSON
-	specJSON, err := json.Marshal(bgDbOps.Spec)
-	if err != nil {
-		logger.Error(err, "Unable to marshal BGDbOps spec")
-		return ctrl.Result{}, err
-	}
-	bgCluster.Annotations[bgDbOpsSpecAnnotation] = string(specJSON)
-
-	// Update BGCluster
-	if err := r.Update(ctx, bgCluster); err != nil {
-		logger.Error(err, "Unable to update BGCluster annotations")
-		return ctrl.Result{}, err
-	}
-
-	logger.Info("BGCluster annotations updated to continue/start operation")
-	return ctrl.Result{}, nil
+	return next, restarted, waiting
 }

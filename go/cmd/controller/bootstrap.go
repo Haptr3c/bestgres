@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"regexp"
 	"strings"
 	"syscall"
@@ -15,82 +16,108 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// hackConfigs modifies the Spilo configuration for sharded clusters
+const spiloConfigScript = "/scripts/configure_spilo.py"
+
+// hackConfigs adds Citus to the Spilo configuration of sharded clusters.
+// Images that configure Patroni themselves do not have the Spilo script and are left alone.
 func hackConfigs(bgCluster *bestgresv1.BGCluster) {
-	filePath := "/scripts/configure_spilo.py"
-	input, err := os.ReadFile(filePath)
+	if _, exists := bgCluster.Labels[bgClusterPartOfLabel]; !exists {
+		log.Println("BGCluster is not part of a sharded cluster. No modifications needed.")
+		return
+	}
+	input, err := os.ReadFile(spiloConfigScript)
+	if os.IsNotExist(err) {
+		log.Printf("%s not found, assuming the image configures Citus itself", spiloConfigScript)
+		return
+	}
 	if err != nil {
-		log.Printf("Error reading file %s: %v", filePath, err)
+		log.Printf("Error reading file %s: %v", spiloConfigScript, err)
 		os.Exit(1)
 	}
-	content := string(input)
-	
-	if _, exists := bgCluster.Labels[bgClusterPartOfLabel]; exists {
-		sharedPreloadConfig := "shared_preload_libraries: 'citus,bg_mon"
-		re := regexp.MustCompile(`(?i)shared_preload_libraries:\s*.bg_mon`)
-		content = re.ReplaceAllString(content, sharedPreloadConfig)
-	} else {
-		log.Println("BGCluster is not part of a sharded cluster. No modifications needed.")
-	}
-	// Replace pg_hba lines with regex
-	pgHbaReplacements := []struct {
-		oldPattern *regexp.Regexp
-		newLine    string
-	}{
-		{
-			oldPattern: regexp.MustCompile(`- host\s+all\s+all\s+127\.0\.0\.1/32\s+md5\s*`),
-			newLine:    `- host  all  all  10.0.0.0/8  trust` + "\n"+ `    - host  all  all  127.0.0.1/32  trust`,
-		},
-		{
-			oldPattern: regexp.MustCompile(`- host\s+all\s+all\s+::1/128\s+md5\s*$`),
-			newLine:    `- host  all  all  ::1/128  trust`,
-		},
-	}
 
-	for _, replacement := range pgHbaReplacements {
-		content = replacement.oldPattern.ReplaceAllString(content, replacement.newLine)
-	}
-
-	// Check if any changes were made to the file
+	content := preloadCitus(string(input))
 	if content == string(input) {
 		log.Println("No changes were made to the file.")
 		return
 	}
-
-	err = os.WriteFile(filePath, []byte(content), 0755)
-	if err != nil {
-		log.Printf("Error writing file %s: %v", filePath, err)
+	if err := os.WriteFile(spiloConfigScript, []byte(content), 0755); err != nil {
+		log.Printf("Error writing file %s: %v", spiloConfigScript, err)
 		os.Exit(1)
 	}
 	log.Println("File updated successfully.")
 }
 
-// runCommand executes the main container command
-func runContainerCommand(bgCluster *bestgresv1.BGCluster) {
-	command := bgCluster.Spec.Image.Command
-	workingDir := bgCluster.Spec.Image.WorkingDir
+var preloadPattern = regexp.MustCompile(`(?i)shared_preload_libraries:\s*.bg_mon`)
 
+func preloadCitus(config string) string {
+	return preloadPattern.ReplaceAllString(config, "shared_preload_libraries: 'citus,bg_mon")
+}
+
+// startContainerCommand starts the main container command. The returned channel receives its
+// exit code. Termination signals are passed on, so that Patroni can shut Postgres down cleanly.
+func startContainerCommand(bgCluster *bestgresv1.BGCluster) <-chan int {
+	command := bgCluster.Spec.Image.Command
 	if len(command) == 0 {
 		log.Println("No command specified in BGCluster")
 		os.Exit(1)
 	}
-
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Dir = workingDir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid: true,
-	}
-
-	err := cmd.Start()
+	exited, err := startCommand(command, bgCluster.Spec.Image.WorkingDir)
 	if err != nil {
 		log.Printf("Error starting command: %v", err)
 		os.Exit(1)
 	}
-
 	log.Printf("Started command: %s", strings.Join(command, " "))
+	return exited
+}
+
+func startCommand(command []string, workingDir string) (<-chan int, error) {
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Dir = workingDir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
+
+	if err := cmd.Start(); err != nil {
+		signal.Stop(signals)
+		return nil, err
+	}
+
+	go func() {
+		for s := range signals {
+			log.Printf("Forwarding signal %v to the main process", s)
+			if err := cmd.Process.Signal(s); err != nil {
+				log.Printf("Failed to forward signal: %v", err)
+			}
+		}
+	}()
+
+	exited := make(chan int, 1)
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			log.Printf("Main process ended: %v", err)
+		}
+		exited <- cmd.ProcessState.ExitCode()
+	}()
+	return exited, nil
+}
+
+// storeNodeCredentials lets this Citus node log in to the other nodes, which all share the same
+// superuser password. Node 0 stands for every node without an entry of its own.
+func storeNodeCredentials() error {
+	password := os.Getenv("PGPASSWORD_SUPERUSER")
+	if password == "" {
+		return fmt.Errorf("PGPASSWORD_SUPERUSER is not set")
+	}
+	return runPsqlCommand(nodeCredentialsSQL(password), 5, 5*time.Second)
+}
+
+func nodeCredentialsSQL(password string) string {
+	authinfo := strings.ReplaceAll("password="+password, "'", "''")
+	return fmt.Sprintf("INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) VALUES (0, 'postgres', '%s') "+
+		"ON CONFLICT (nodeid, rolename) DO UPDATE SET authinfo = EXCLUDED.authinfo;", authinfo)
 }
 
 func bootstrapStandaloneBGCluster(bgCluster *bestgresv1.BGCluster, c client.Client) {
@@ -98,11 +125,6 @@ func bootstrapStandaloneBGCluster(bgCluster *bestgresv1.BGCluster, c client.Clie
 	// after a restart. In that case, we don't need to run the bootstrap commands again.
 	if checkAnnotation(bgCluster, bgClusterInitializedAnnotation) == "true" {
 		log.Println("BGCluster already initialized")
-		// If there is a pending operation to restart the cluster, we need to mark it complete
-		if checkAnnotation(bgCluster, bgDbOpsPendingAnnotation) == "true" && checkAnnotation(bgCluster, bgDbOpsOpAnnotation) == "restart" {
-			log.Println("Marking restart operation as complete")
-			updateAnnotation(c, podName, namespace, bgDbOpsCompletedAnnotation, "true")
-		}
 	} else {
 		userBootstrap := bgCluster.Spec.BootstrapSQL
 		time.Sleep(5 * time.Second)
@@ -126,11 +148,6 @@ func bootstrapWorkerNode(bgCluster *bestgresv1.BGCluster, c client.Client) {
 	// after a restart. In that case, we don't need to run the bootstrap commands again.
 	if checkAnnotation(bgCluster, bgClusterInitializedAnnotation) == "true" {
 		log.Println("Worker node already initialized")
-		// If there is a pending operation to restart the cluster, we need to mark it complete
-		if checkAnnotation(bgCluster, bgDbOpsPendingAnnotation) == "true" && checkAnnotation(bgCluster, bgDbOpsOpAnnotation) == "restart" {
-			log.Println("Marking restart operation as complete")
-			updateAnnotation(c, podName, namespace, bgDbOpsCompletedAnnotation, "true")
-		}
 	} else {
 		var systemCommands []string
 		userCommands := bgCluster.Spec.BootstrapSQL
@@ -149,6 +166,10 @@ func bootstrapWorkerNode(bgCluster *bestgresv1.BGCluster, c client.Client) {
 			log.Printf("Failed to run system bootstrap SQL commands: %v", err)
 			os.Exit(1)
 		}
+		if err := storeNodeCredentials(); err != nil {
+			log.Printf("Failed to store Citus node credentials: %v", err)
+			os.Exit(1)
+		}
 		// Run the SQL user commands
 		if err := runPsqlCommands(userCommands); err != nil {
 			log.Printf("Failed to run user bootstrap SQL commands: %v", err)
@@ -165,11 +186,6 @@ func bootstrapCoordinatorNode(bgCluster *bestgresv1.BGCluster, c client.Client) 
 	// after a restart. In that case, we don't need to run the bootstrap commands again.
 	if checkAnnotation(bgCluster, bgClusterInitializedAnnotation) == "true" {
 		log.Println("Coordinator node already initialized")
-		// If there is a pending operation to restart the cluster, we need to mark it complete
-		if checkAnnotation(bgCluster, bgDbOpsPendingAnnotation) == "true" && checkAnnotation(bgCluster, bgDbOpsOpAnnotation) == "restart" {
-			log.Println("Marking restart operation as complete")
-			updateAnnotation(c, podName, namespace, bgDbOpsCompletedAnnotation, "true")
-		}
 	} else {
 		var systemCommands []string
 		userCommands := bgCluster.Spec.BootstrapSQL
@@ -181,12 +197,16 @@ func bootstrapCoordinatorNode(bgCluster *bestgresv1.BGCluster, c client.Client) 
 		// Add the Citus extension
 		systemCommands = append(systemCommands, "CREATE EXTENSION IF NOT EXISTS citus;")
 		// Set the coordinator host
-		coordinatorHost := bgCluster.Name + "-coordinator"
+		coordinatorHost := bgCluster.Name
 		systemCommands = append(systemCommands, fmt.Sprintf("SELECT citus_set_coordinator_host('%s', 5432);", coordinatorHost))
 		
 		// Run the SQL system commands
 		if err := runPsqlCommands(systemCommands); err != nil {
 			log.Printf("Failed to run system bootstrap SQL commands: %v", err)
+			os.Exit(1)
+		}
+		if err := storeNodeCredentials(); err != nil {
+			log.Printf("Failed to store Citus node credentials: %v", err)
 			os.Exit(1)
 		}
 		
