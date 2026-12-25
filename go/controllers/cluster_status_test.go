@@ -40,6 +40,8 @@ func TestClusterStatus(t *testing.T) {
 	primary := *newPod(template, "db-0", primaryRole, time.Now(), true)
 	replica := *newPod(template, "db-1", replicaRole, time.Now(), true)
 	brokenReplica := *newPod(template, "db-1", replicaRole, time.Now(), false)
+	starting := *primary.DeepCopy()
+	starting.Annotations = map[string]string{"status": `{"state":"starting","role":"primary"}`}
 	oom := waitingPod(template, "db-0", "CrashLoopBackOff")
 	oom.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}
 	pending := *newPod(template, "db-0", "", time.Now(), false)
@@ -67,6 +69,7 @@ func TestClusterStatus(t *testing.T) {
 		"setup":     {cluster(2, false), clusterState{pods: []corev1.Pod{primary, replica}}, bestgresv1.ClusterCreating, true, "finish their setup"},
 		"replica":   {cluster(2, true), clusterState{pods: []corev1.Pod{primary, brokenReplica}}, bestgresv1.ClusterDegraded, true, "db-1 (replica) is not ready"},
 		"no leader": {cluster(1, true), clusterState{pods: []corev1.Pod{replica}}, bestgresv1.ClusterUnavailable, false, "no instance is the primary"},
+		"starting":  {cluster(1, true), clusterState{pods: []corev1.Pod{starting}}, bestgresv1.ClusterUnavailable, false, "is not ready: PostgreSQL is starting"},
 		"error":     {cluster(2, true), clusterState{pods: []corev1.Pod{primary, replica}, problem: errors.New("forbidden")}, bestgresv1.ClusterError, true, "forbidden"},
 		"image": {cluster(1, false), clusterState{pods: []corev1.Pod{waitingPod(template, "db-0", "ImagePullBackOff")}},
 			bestgresv1.ClusterCreating, false, "db-0 cannot pull image registry/postgres:18"},
