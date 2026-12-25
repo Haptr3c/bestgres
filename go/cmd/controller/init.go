@@ -27,6 +27,12 @@ func RunInitController() {
 	}
 	defer sourceFile.Close()
 
+	// A binary that is still running cannot be overwritten, but it can be unlinked
+	if err := os.Remove(destinationPath); err != nil && !os.IsNotExist(err) {
+		fmt.Printf("Failed to remove old binary: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Create the destination file
 	destinationFile, err := os.Create(destinationPath)
 	if err != nil {

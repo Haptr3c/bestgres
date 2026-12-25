@@ -27,6 +27,10 @@ func init() {
 
 // RunController is the main entry point for the controller
 func RunController() {
+	if os.Getpid() == 1 {
+		superviseSelf()
+	}
+
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	

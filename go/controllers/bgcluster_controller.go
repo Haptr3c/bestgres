@@ -8,8 +8,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bestgresv1 "bestgres/api/v1"
 )
@@ -101,6 +106,24 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     return ctrl.Result{}, nil
 }
 
+// bgClusterOfPod maps a pod to the BGCluster it belongs to
+func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
+	name := pod.GetLabels()[bgClusterNameLabel]
+	if name == "" {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
+}
+
+var initializedChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.GetAnnotations()[initializedAnnotation] != e.ObjectNew.GetAnnotations()[initializedAnnotation]
+	},
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -111,5 +134,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		// Pods report that they are initialized through an annotation
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(initializedChanged)).
 		Complete(r)
 }
