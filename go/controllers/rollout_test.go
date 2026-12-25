@@ -53,6 +53,7 @@ func TestNextRolloutStep(t *testing.T) {
 		"surplus pod goes first":      {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), pod("db-2", "replica", "old", true), pod("db-3", "replica", "old", true)}},
 		"primary hands over":          {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}, switchover: "db-0"},
 		"no primary":                  {pods: []corev1.Pod{pod("db-0", "replica", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}},
+		"up to date, no primary":      {pods: []corev1.Pod{pod("db-0", "replica", "new", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}},
 		"broken old pod is replaced":  {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), broken}, replace: "db-2"},
 		"old pod that never ran":      {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), creating}, replace: "db-2"},
 		"broken new pod stops it":     {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), brokenNew}},
@@ -75,6 +76,9 @@ func TestNextRolloutStep(t *testing.T) {
 		})
 	}
 
+	if step := nextRolloutStep(nil, "new", "db", 0); !step.done {
+		t.Errorf("a stopped cluster is not done: %+v", step)
+	}
 	single := []corev1.Pod{pod("db-0", "master", "old", true)}
 	if step := nextRolloutStep(single, "new", "db", 1); step.replace == nil {
 		t.Errorf("a single instance was not replaced: %+v", step)

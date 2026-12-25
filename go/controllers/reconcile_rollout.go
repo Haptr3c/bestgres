@@ -63,6 +63,11 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 	}
 
 	if step.switchover != nil {
+		if behind, err := r.memberNotInSync(ctx, bgCluster, step.switchover.Name); err != nil {
+			return rolloutStep{}, err
+		} else if behind != "" {
+			return rolloutStep{message: "waiting for " + behind + " to be in sync", updating: step.updating}, nil
+		}
 		logger.Info("Requesting a switchover", "Leader", step.switchover.Name)
 		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name, "")
 	}
@@ -122,7 +127,8 @@ func nextRolloutStep(pods []corev1.Pod, revision, statefulSet string, instances 
 	if waitingFor == "" {
 		waitingFor = missingPod(pods, statefulSet, instances)
 	}
-	if len(outdated) == 0 && len(pods) == instances && waitingFor == "" {
+	// Without a primary it is not done, so that the operator looks again and can clear a stuck switchover
+	if len(outdated) == 0 && len(pods) == instances && waitingFor == "" && (primary != nil || instances == 0) {
 		return rolloutStep{done: true}
 	}
 	if waitingFor != "" {
