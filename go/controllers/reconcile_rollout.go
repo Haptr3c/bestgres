@@ -84,12 +84,12 @@ func rolloutStepOf(ctx context.Context, reader client.Reader, bgCluster *bestgre
 	if err := reader.List(ctx, pods, client.InNamespace(bgCluster.Namespace), client.MatchingLabels(labelsForBGCluster(bgCluster))); err != nil {
 		return rolloutStep{}, "", err
 	}
-	return nextRolloutStep(pods.Items, sts.Status.UpdateRevision, int(*sts.Spec.Replicas)), sts.Status.UpdateRevision, nil
+	return nextRolloutStep(pods.Items, sts.Status.UpdateRevision, bgCluster.Name, int(*sts.Spec.Replicas)), sts.Status.UpdateRevision, nil
 }
 
 // nextRolloutStep replaces one pod at a time, replicas before the primary, and only while all other
 // pods are ready.
-func nextRolloutStep(pods []corev1.Pod, revision string, instances int) rolloutStep {
+func nextRolloutStep(pods []corev1.Pod, revision, statefulSet string, instances int) rolloutStep {
 	var primary *corev1.Pod
 	outdated := []*corev1.Pod{}
 	waitingFor := ""
@@ -113,6 +113,9 @@ func nextRolloutStep(pods []corev1.Pod, revision string, instances int) rolloutS
 			return rolloutStep{replace: pod, message: "replacing " + pod.Name + ", which could not start"}
 		}
 	}
+	if waitingFor == "" {
+		waitingFor = missingPod(pods, statefulSet, instances)
+	}
 	if len(outdated) == 0 && len(pods) == instances && waitingFor == "" {
 		return rolloutStep{done: true}
 	}
@@ -120,7 +123,7 @@ func nextRolloutStep(pods []corev1.Pod, revision string, instances int) rolloutS
 		return rolloutStep{message: "waiting for " + waitingFor + " to be ready"}
 	}
 	if len(pods) != instances {
-		return rolloutStep{message: fmt.Sprintf("waiting for %d instances", instances)}
+		return rolloutStep{message: fmt.Sprintf("waiting for scaling down to %d instances", instances)}
 	}
 
 	if primary == nil {
@@ -138,6 +141,21 @@ func nextRolloutStep(pods []corev1.Pod, revision string, instances int) rolloutS
 		return rolloutStep{switchover: primary, message: progress + ", switching over from " + primary.Name}
 	}
 	return rolloutStep{replace: primary, message: progress + ", restarting " + primary.Name}
+}
+
+// missingPod returns the first pod that does not exist. Counting pods is not enough, because one that
+// is about to be removed by scaling down can make up for it.
+func missingPod(pods []corev1.Pod, statefulSet string, instances int) string {
+	exists := map[string]bool{}
+	for i := range pods {
+		exists[pods[i].Name] = true
+	}
+	for i := 0; i < instances; i++ {
+		if name := fmt.Sprintf("%s-%d", statefulSet, i); !exists[name] {
+			return name
+		}
+	}
+	return ""
 }
 
 // podStarted tells whether the database container is running. A pod that waits to start again after

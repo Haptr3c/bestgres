@@ -10,6 +10,7 @@ import (
 	"bestgres/topology"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -45,6 +46,8 @@ func TestNextRolloutStep(t *testing.T) {
 		"replicas go first":           {pods: []corev1.Pod{pod("db-0", "replica", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "master", "old", true)}, replace: "db-0"},
 		"one at a time":               {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), pod("db-2", "replica", "new", false)}},
 		"missing pod":                 {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true)}},
+		"surplus pod hides nothing":   {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-2", "replica", "old", true), pod("db-3", "replica", "old", true)}},
+		"surplus pod goes first":      {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), pod("db-2", "replica", "old", true), pod("db-3", "replica", "old", true)}},
 		"primary hands over":          {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}, switchover: "db-0"},
 		"no primary":                  {pods: []corev1.Pod{pod("db-0", "replica", "old", true), pod("db-1", "replica", "new", true), pod("db-2", "replica", "new", true)}},
 		"broken old pod is replaced":  {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), broken}, replace: "db-2"},
@@ -52,7 +55,7 @@ func TestNextRolloutStep(t *testing.T) {
 		"copying pod is not replaced": {pods: []corev1.Pod{pod("db-0", "master", "old", true), pod("db-1", "replica", "old", true), pod("db-2", "replica", "old", false)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			step := nextRolloutStep(test.pods, "new", 3)
+			step := nextRolloutStep(test.pods, "new", "db", 3)
 			nameOf := func(pod *corev1.Pod) string {
 				if pod == nil {
 					return ""
@@ -69,7 +72,7 @@ func TestNextRolloutStep(t *testing.T) {
 	}
 
 	single := []corev1.Pod{pod("db-0", "master", "old", true)}
-	if step := nextRolloutStep(single, "new", 1); step.replace == nil {
+	if step := nextRolloutStep(single, "new", "db", 1); step.replace == nil {
 		t.Errorf("a single instance was not replaced: %+v", step)
 	}
 }
@@ -183,6 +186,32 @@ func TestRestartOperation(t *testing.T) {
 	}
 	if got := reconcileOperation(t, r, "op").Status.Status; got != dbOpsCompleted {
 		t.Errorf("after the restart: %q", got)
+	}
+}
+
+// An operation that failed because of a stale cache would not continue, although its work goes on
+func TestStaleCacheDoesNotEndOperations(t *testing.T) {
+	cluster := newCluster("db", 1)
+	started := metav1.Now()
+	restart, vacuum := newOperation("a", "db", "restart", time.Now()), newOperation("b", "db", "vacuum", time.Now())
+	restart.Status = bestgresv1.BGDbOpsStatus{Status: dbOpsInProgress, StartedAt: &started}
+	vacuum.Status = bestgresv1.BGDbOpsStatus{Status: dbOpsInProgress, StartedAt: &started, Job: uniqueName(vacuum)}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: uniqueName(vacuum), Namespace: testNamespace}}
+	current, _ := newFakeClient(t, cluster, job, restart)
+
+	// Neither the cluster, nor the Job, nor the restart is in the cache
+	c, scheme := newFakeClient(t, vacuum)
+	r := &BGDbOpsReconciler{Client: c, Scheme: scheme, APIReader: current}
+	if got := reconcileOperation(t, r, "b").Status; got.Status != dbOpsInProgress {
+		t.Errorf("running operation: %+v", got)
+	}
+	waiting := newOperation("c", "db", "restart", time.Now())
+	if before, err := r.operationBefore(context.Background(), waiting); err != nil || before != "a" {
+		t.Errorf("waits for %q, %v", before, err)
+	}
+	r.APIReader = nil
+	if got := reconcileOperation(t, r, "b").Status; got.Status != dbOpsFailed {
+		t.Errorf("the cache alone should not have shown the cluster: %+v", got)
 	}
 }
 

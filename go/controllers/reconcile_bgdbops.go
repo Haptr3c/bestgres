@@ -42,7 +42,7 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	bgCluster := &bestgresv1.BGCluster{}
-	err := r.Get(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
+	err := r.getCurrent(ctx, types.NamespacedName{Name: bgDbOps.Spec.BGCluster, Namespace: bgDbOps.Namespace}, bgCluster)
 	if errors.IsNotFound(err) && bgDbOps.Status.StartedAt != nil {
 		return ctrl.Result{}, r.setStatus(ctx, bgDbOps, dbOpsFailed, "the BGCluster was deleted")
 	} else if errors.IsNotFound(err) {
@@ -72,7 +72,8 @@ func (r *BGDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // operationBefore returns the name of an operation on the same cluster that has to finish first
 func (r *BGDbOpsReconciler) operationBefore(ctx context.Context, bgDbOps *bestgresv1.BGDbOps) (string, error) {
 	all := &bestgresv1.BGDbOpsList{}
-	if err := r.List(ctx, all, client.InNamespace(bgDbOps.Namespace)); err != nil {
+	// The cache may not show yet that another operation has started
+	if err := r.uncached().List(ctx, all, client.InNamespace(bgDbOps.Namespace)); err != nil {
 		return "", err
 	}
 	for i := range all.Items {
