@@ -122,7 +122,10 @@ func TestStandbyReportsProgress(t *testing.T) {
 
 func TestStandbyPromotion(t *testing.T) {
 	f := newStandby(t, true)
-	if status := f.after(t, 0, false); status.Phase != bestgresv1.StandbyPromoting || f.promotions != 1 {
+	if status := f.after(t, 0, false); !strings.Contains(status.Message, "to be sure") || f.promotions != 0 {
+		t.Errorf("after %d promotions got %+v", f.promotions, status)
+	}
+	if status := f.after(t, standbyRetriedAfter, false); status.Phase != bestgresv1.StandbyPromoting || f.promotions != 1 {
 		t.Errorf("after %d promotions got %+v", f.promotions, status)
 	}
 	f.role = "/primary"
@@ -153,11 +156,22 @@ func TestPromotionWaitsForAllChanges(t *testing.T) {
 	f.newest, f.busy = "000000010000000000000004", true
 	waits("until all changes")
 	f.busy, f.behind = false, 1
+	waits("to be sure")
+	f.clock = f.clock.Add(standbyRetriedAfter)
 	waits("1 replicas")
 	f.behind = 0
-	// It is somewhere in the newest segment and has read that completely
-	f.newest, f.offset = "000000010000000000000005", 100
-	if status := f.after(t, time.Second, false); f.promotions != 1 || status.Message != "" {
+	// It is somewhere in the newest segment, and gets the rest of that only after an outage
+	f.newest, f.lsn, f.offset = "000000010000000000000005", "0/5000100", 0x100
+	waits("to be sure")
+	f.repository = errors.New("no route to host")
+	f.clock = f.clock.Add(standbyRetriedAfter)
+	waits("no route to host")
+	f.repository = nil
+	waits("to be sure")
+	f.lsn, f.offset = "0/5000200", 0x200
+	f.clock = f.clock.Add(standbyRetriedAfter)
+	waits("to be sure")
+	if status := f.after(t, standbyRetriedAfter, false); f.promotions != 1 || status.Message != "" {
 		t.Errorf("after %d promotions got %+v", f.promotions, status)
 	}
 	f.busy = true

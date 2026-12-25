@@ -80,9 +80,12 @@ then, and the standby already had them. `message` shows both.
 kubectl --context region-b patch bgcluster shop --type merge -p '{"spec": {"standby": {"promote": true}}}'
 ```
 
+Check first that all its pods are ready. A replica that is not connected may lack changes, and they are lost if that one
+has to take over during the promotion.
+
 The standby applies what is left in the bucket, and accepts writes when `phase` is `Promoted`. Until then `message` says
-what it waits for. Its Services stay the same. Then point your applications to it. A promotion cannot be undone. If your manifests are in Git, set `promote` there
-too. You can remove the `standby` section after the promotion.
+what it waits for. Its Services stay the same. Then point your applications to it. A promotion cannot be undone. If your
+manifests are in Git, set `promote` there too. You can remove the `standby` section after the promotion.
 
 If the bucket is lost too, or its changes cannot be applied, the promotion waits forever. Set `force: true` next to
 `promote: true` to go on without them. `message` then says that changes are missing.

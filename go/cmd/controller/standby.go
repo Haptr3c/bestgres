@@ -26,6 +26,9 @@ const (
 	standbyStatusInterval = 30 * time.Second
 	// standbyStuckAfter is how long WAL may wait in the repository without any progress
 	standbyStuckAfter = 5 * time.Minute
+	// standbyRetriedAfter is long enough for the startup process to try again to get more WAL. It does
+	// that every 5 seconds (wal_retrieve_retry_interval).
+	standbyRetriedAfter = 12 * time.Second
 )
 
 // standbyRunner reports how far a standby cluster is and promotes it when asked. Every pod of the
@@ -37,6 +40,10 @@ type standbyRunner struct {
 	// replayed is the last position seen, and since is when it was first seen
 	replayed string
 	since    time.Time
+	// complete is the position at which nothing was missing in the repository, and completeSince is when
+	// that was first seen
+	complete      string
+	completeSince time.Time
 	// left is set once Patroni was told to promote the cluster
 	left bool
 
@@ -163,10 +170,12 @@ func (r *standbyRunner) missing(position *standbyPosition) (string, error) {
 	if r.now().Sub(r.since) >= standbyStuckAfter {
 		stuck = ". There is no progress; the database log has the cause. To promote without these changes, set standby.force"
 	}
+	complete, since := r.complete, r.completeSince
+	r.complete = "" // unless the checks below succeed
 	if !position.Waiting {
 		return "the promotion waits until all changes in the backup repository are applied" + stuck, nil
 	}
-	// The segment that has the replay position was read completely, unless the position is at its start
+	// The segment that has the replay position is read again on every try, unless the position is at its start
 	next := position.Segment
 	if position.Offset > 0 {
 		next++
@@ -177,6 +186,15 @@ func (r *standbyRunner) missing(position *standbyPosition) (string, error) {
 	}
 	if found {
 		return "the promotion waits until all changes in the backup repository are applied" + stuck, nil
+	}
+	// A leader that was a replica until now may have only a part of the current segment. If it could not
+	// read the rest, for example because the repository was unreachable, it has to try that again first.
+	if complete != position.LSN {
+		since = r.now()
+	}
+	r.complete, r.completeSince = position.LSN, since
+	if r.now().Sub(r.completeSince) < standbyRetriedAfter {
+		return "the promotion waits a few seconds to be sure that all changes are applied", nil
 	}
 	if position.Behind > 0 {
 		return fmt.Sprintf("the promotion waits for %d replicas to catch up", position.Behind) + stuck, nil
