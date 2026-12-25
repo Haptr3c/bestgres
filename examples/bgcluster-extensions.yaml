@@ -1,0 +1,22 @@
+---
+# Needs Kubernetes 1.35 or later, see docs/extensions.md
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: bgcluster-extensions
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: "1Gi"
+    storageClass: "hostpath"
+  image:
+    tag: bestgres/postgres:18
+  extensions:
+    - name: pgvector
+      image: ghcr.io/haptr3c/bestgres/pgvector:18
+      create: [vector]
+    - name: postgis
+      image: ghcr.io/haptr3c/bestgres/postgis:18
+      create: [postgis]
+  bootstrapSQL:
+    - "CREATE TABLE items (id bigserial PRIMARY KEY, embedding vector(3))"

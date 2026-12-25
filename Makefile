@@ -120,6 +120,10 @@ docker-build: build
 postgres-image:
 	docker build -t bestgres/postgres:18 images/postgres
 
+# Build the images of pgvector and PostGIS
+extension-images:
+	docker buildx bake -f images/docker-bake.hcl --load
+
 # Help message
 help:
 	@echo "Usage: make [target]"
@@ -134,6 +138,7 @@ help:
 	@echo "  download           Download dependencies"
 	@echo "  docker-build       Build the Docker image"
 	@echo "  postgres-image     Build the database image"
+	@echo "  extension-images   Build the pgvector and PostGIS images"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test test-alerts vulncheck clean docker-build postgres-image help
+.PHONY: all build build-linux test test-alerts vulncheck clean docker-build postgres-image extension-images help

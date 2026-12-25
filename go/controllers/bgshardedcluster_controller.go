@@ -205,6 +205,11 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		if !meta.IsStatusConditionTrue(member.Status.Conditions, bestgresv1.ConditionAvailable) {
 			available = false
 		}
+		for _, extension := range member.Status.Extensions {
+			if !extension.Ready && status.Message == "" {
+				status.Message = "extension " + extension.Name + ": " + extension.Message
+			}
+		}
 	}
 
 	if report == nil {

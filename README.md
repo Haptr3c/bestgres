@@ -57,6 +57,10 @@ Sharded clusters from before Patroni managed Citus cannot be converted. The oper
 
 `kubectl get bgclusters` shows the state of every cluster and what is wrong with it. See [Monitoring clusters](./docs/monitoring.md).
 
+## Extensions
+
+Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
+
 ## Testing
 
 `make test` runs the unit tests and a part of the [recovery tests](./docs/recovery-tests.md). Those run the operator against a simulated cluster where it crashes, reads old data and loses requests at random, and check that no data is lost and that everything recovers. `test/e2e` has the tests for a real cluster.
@@ -107,7 +111,7 @@ The steps that can lose data, such as deleting a drained worker, are modelled in
 - [x] restore a sharded cluster to one consistent point
 - [ ] add support for pgupgrades
 - [x] add controller handling for replicas of sharded clusters
-- [ ] (maybe) add support for arbitrary pg extensions via oci image
+- [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 
 Prompt:
 
