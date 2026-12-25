@@ -6,6 +6,7 @@
 (*   PostInit                   images/postgres/.../post_init.py             *)
 (*   Adopt                      Patroni 4.1 ha.py: "bootstrap, but data       *)
 (*                              directory is not empty"                      *)
+(*   Prepare, Complete          go/cmd/controller/datadir.go                 *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -13,8 +14,9 @@ CONSTANTS
   Target,    \* how many WAL steps after the backup the restore has to stop
   MaxKills,
   \* What the start of a container does when it finds the marker of an unfinished restore:
-  \* "nothing" (what the code did when this was written), "wipe" the data directory, or
-  \* "wipe_and_unlock", which also removes the empty initialize key from Patroni's ConfigMap
+  \* "nothing" (the code before PR 6), "wipe" the data directory, "wipe_and_unlock", which also
+  \* removes the empty initialize key from Patroni's ConfigMap, or "datadir", which is PR 6: like
+  \* "wipe_and_unlock", but the marker stays until Patroni has set the key
   OnRestart
 
 VARIABLES
@@ -22,7 +24,7 @@ VARIABLES
   data,      \* "none", "partial" while files are copied, "complete"
   position,  \* WAL steps that are replayed
   key,       \* Patroni's initialize key: "none", "empty" while somebody bootstraps, "set"
-  marker,    \* a file on the volume, from before the restore until post_init has ended
+  marker,    \* a file on the volume, from before the restore until post_init has ended, or later
   ready,     \* Patroni reports a healthy primary
   finished,  \* post_init ran: new passwords, and the source cluster forgotten
   kills
@@ -34,7 +36,7 @@ Init == /\ running = "start" /\ data = "none" /\ position = 0 /\ key = "none" /\
 
 \* A kill can come between these steps too, so the marker goes last
 Start ==
-  /\ running = "start"
+  /\ running = "start" /\ OnRestart # "datadir"
   /\ IF ~marker \/ OnRestart = "nothing"
      THEN running' = "patroni" /\ UNCHANGED <<data, position, key, marker, finished>>
      ELSE IF OnRestart = "wipe_and_unlock" /\ key = "empty"
@@ -43,6 +45,20 @@ Start ==
      THEN data' = "none" /\ position' = 0 /\ finished' = FALSE /\ UNCHANGED <<running, key, marker>>
      ELSE marker' = FALSE /\ UNCHANGED <<running, data, position, key, finished>>
   /\ UNCHANGED <<ready, kills>>
+
+Prepare ==
+  /\ running = "start" /\ OnRestart = "datadir"
+  /\ IF ~marker /\ data = "none"
+     THEN marker' = TRUE /\ UNCHANGED <<running, data, position, key, finished>>
+     ELSE IF ~marker \/ key = "set"
+     THEN running' = "patroni" /\ UNCHANGED <<data, position, key, marker, finished>>
+     ELSE IF data # "none"
+     THEN data' = "none" /\ position' = 0 /\ finished' = FALSE /\ UNCHANGED <<running, key, marker>>
+     ELSE key' = "none" /\ running' = "patroni" /\ UNCHANGED <<data, position, marker, finished>>
+  /\ UNCHANGED <<ready, kills>>
+Complete ==
+  /\ OnRestart = "datadir" /\ ready /\ marker /\ key = "set" /\ marker' = FALSE
+  /\ UNCHANGED <<running, data, position, key, ready, finished, kills>>
 
 \* Only without a key. With an empty one Patroni waits for whoever is bootstrapping.
 Bootstrap ==
@@ -57,7 +73,7 @@ Replay ==
   /\ UNCHANGED <<running, data, key, marker, ready, finished, kills>>
 PostInit ==
   /\ running = "restoring" /\ data = "complete" /\ position = Target /\ ~finished
-  /\ finished' = TRUE /\ marker' = FALSE
+  /\ finished' = TRUE /\ marker' = (OnRestart = "datadir")
   /\ UNCHANGED <<running, data, position, key, ready, kills>>
 Finish ==
   /\ running = "restoring" /\ finished
@@ -76,8 +92,14 @@ Kill ==
   /\ running' = "start" /\ ready' = FALSE
   /\ UNCHANGED <<data, position, key, marker, finished>>
 
-Work == Start \/ Bootstrap \/ Restore \/ Replay \/ PostInit \/ Finish \/ Adopt
-Next == Work \/ Kill
+\* Patroni notices that the restore failed. It moves the data away, removes the key and exits.
+Fail ==
+  /\ running = "restoring" /\ kills < MaxKills /\ kills' = kills + 1
+  /\ running' = "start" /\ data' = "none" /\ position' = 0 /\ key' = "none" /\ finished' = FALSE
+  /\ UNCHANGED <<marker, ready>>
+
+Work == Start \/ Prepare \/ Complete \/ Bootstrap \/ Restore \/ Replay \/ PostInit \/ Finish \/ Adopt
+Next == Work \/ Kill \/ Fail
 Spec == Init /\ [][Next]_vars /\ WF_vars(Work)
 
 ----------------------------------------------------------------------------
