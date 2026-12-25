@@ -148,6 +148,9 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
 	if spec.TargetTime != nil || spec.TargetName != "" || spec.TargetLSN != "" {
 		args = append(args, "--target-action=promote")
 	}
+	if spec.TargetTimeline != 0 {
+		args = append(args, fmt.Sprintf("--target-timeline=%d", spec.TargetTimeline))
+	}
 	return strings.Join(append(args, "restore"), " ")
 }
 
