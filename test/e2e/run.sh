@@ -127,4 +127,48 @@ YAML
 wait_for 420 Completed field bgshardeddbops restart-sh '{.status.status}'
 wait_for 60 1000 sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM d"
 
+# The status and the workers it lists, to not mistake the status from before a change for the new one
+sharded_state() { field bgshardedcluster sh '{.status.status} {.status.shards[*].name}'; }
+worker_hosts() { sql sh-coordinator "$SH_PASSWORD" "SELECT count(DISTINCT nodename) FROM citus_shards"; }
+rows() { sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM d"; }
+
+step "A new worker joins and gets shards"
+kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"shards": 3}}'
+wait_for 420 "Ready sh-worker-0 sh-worker-1 sh-worker-2" sharded_state
+wait_for 180 3 worker_hosts
+[[ "$(rows)" == 1000 ]] || fail "wrong row count after growing"
+
+step "Without automatic rebalancing, shards move only on request"
+kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"shards": 4, "rebalance": {"auto": false}}}'
+wait_for 420 "Ready sh-worker-0 sh-worker-1 sh-worker-2 sh-worker-3" sharded_state
+sleep 15
+[[ "$(worker_hosts)" == 3 ]] || fail "shards moved without a request"
+kubectl apply -f - <<YAML
+apiVersion: bestgres.io/v1
+kind: BGShardedDbOps
+metadata: {name: rebalance-sh}
+spec:
+  bgShardedCluster: sh
+  bgDbOpsSpec: {op: rebalance}
+YAML
+wait_for 300 Completed field bgshardeddbops rebalance-sh '{.status.status}'
+[[ "$(worker_hosts)" == 4 ]] || fail "the new worker has no shards after the rebalance"
+
+step "Removed workers are drained and deleted with their volumes"
+kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"shards": 1}}'
+wait_for 600 "Ready sh-worker-0" sharded_state
+[[ "$(worker_hosts)" == 1 ]] || fail "shards are not on the last worker"
+[[ "$(rows)" == 1000 ]] || fail "wrong row count after shrinking"
+[[ "$(sql sh-coordinator "$SH_PASSWORD" "SELECT count(*) FROM pg_dist_node WHERE groupid > 0")" == 1 ]] || fail "a removed worker is still registered"
+wait_for 60 "" kubectl get bgclusters,pods,pvc -l 'bgcluster.bestgres.io/name in (sh-worker-1, sh-worker-2, sh-worker-3)' -o name
+
+step "A worker with a replica survives losing its primary"
+kubectl patch bgshardedcluster sh --type merge -p '{"spec": {"workers": {"instances": 2}}}'
+wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'
+wait_for 60 "Ready sh-worker-0" sharded_state
+kubectl delete pod -l bgcluster.bestgres.io/name=sh-worker-0,role=master --wait=false
+sleep 5
+wait_for 180 ok sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d VALUES (1001) RETURNING 'ok'"
+[[ "$(rows)" == 1001 ]] || fail "wrong row count after the failover"
+
 echo; echo "All end-to-end checks passed"

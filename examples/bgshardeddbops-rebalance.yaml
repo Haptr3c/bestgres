@@ -1,0 +1,8 @@
+apiVersion: bestgres.io/v1
+kind: BGShardedDbOps
+metadata:
+  name: bgshardeddbops-rebalance
+spec:
+  bgShardedCluster: bgshardedcluster     # Name of the BGShardedCluster resource
+  bgDbOpsSpec:
+    op: rebalance                        # Spread the shards evenly over the workers

@@ -16,7 +16,20 @@ spec:
     singular: bgshardedcluster
   scope: Namespaced
   versions:
-  - name: v1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.shards
+      name: Shards
+      type: integer
+    - jsonPath: .status.status
+      name: Status
+      type: string
+    - jsonPath: .status.rebalance.state
+      name: Rebalance
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1
     schema:
       openAPIV3Schema:
         description: BGShardedCluster is the Schema for the bgshardedclusters API
@@ -305,9 +318,43 @@ spec:
                 - instances
                 - volumeSpec
                 type: object
+              database:
+                default: postgres
+                description: Database that Citus runs in. It is created if needed
+                  and cannot be changed later.
+                maxLength: 63
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: the database cannot be changed
+                  rule: self == oldSelf
+              rebalance:
+                description: How shards are spread over the workers
+                properties:
+                  auto:
+                    default: true
+                    description: |-
+                      Move shards onto new workers as soon as they have joined. When disabled, use a
+                      BGShardedDbOps with the rebalance operation instead.
+                    type: boolean
+                  transferMode:
+                    default: auto
+                    description: |-
+                      How Citus copies shards. auto and force_logical keep tables writable, but auto refuses tables
+                      without a primary key or replica identity. block_writes works for every table.
+                    enum:
+                    - auto
+                    - force_logical
+                    - block_writes
+                    type: string
+                type: object
               shards:
-                description: Number of shards in the cluster
+                description: |-
+                  Number of shards (worker clusters). New workers join Citus on their own. When this is lowered,
+                  the workers with the highest numbers hand their shards to the others and are then deleted
+                  together with their volumes.
                 format: int32
+                minimum: 1
                 type: integer
               workers:
                 description: Worker nodes configuration
@@ -584,6 +631,59 @@ spec:
               coordinatorCluster:
                 description: Names of the coordinator and worker BGClusters
                 type: string
+              message:
+                description: Explanation of the status
+                type: string
+              rebalance:
+                description: Latest movement of shards between workers
+                properties:
+                  done:
+                    description: Number of completed shard moves
+                    format: int32
+                    type: integer
+                  message:
+                    description: Error of a shard move that failed or is being retried
+                    type: string
+                  state:
+                    description: State of the Citus background job, such as running,
+                      finished or failed
+                    type: string
+                  total:
+                    description: Number of planned shard moves
+                    format: int32
+                    type: integer
+                required:
+                - done
+                - state
+                - total
+                type: object
+              shards:
+                description: State of every worker, including workers that are being
+                  removed
+                items:
+                  description: ShardStatus describes one worker
+                  properties:
+                    group:
+                      description: Citus group of the worker
+                      format: int32
+                      type: integer
+                    name:
+                      description: Name of the worker BGCluster
+                      type: string
+                    placements:
+                      description: Number of table shards on the worker
+                      format: int32
+                      type: integer
+                    state:
+                      description: Joining, Active, Draining, Removing
+                      type: string
+                  required:
+                  - group
+                  - name
+                  - placements
+                  - state
+                  type: object
+                type: array
               status:
                 description: Status of the sharded cluster
                 type: string

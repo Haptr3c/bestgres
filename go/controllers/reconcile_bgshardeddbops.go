@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,6 +49,10 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: restartPollInterval}, nil
 	}
 
+	if bgShardedDbOps.Spec.BGDbOpsClusterSpec.Op == "rebalance" {
+		return r.reconcileRebalance(ctx, bgShardedDbOps)
+	}
+
 	// Create a BGDbOps for every member cluster and combine their results
 	members := append([]string{bgShardedCluster.Status.CoordinatorCluster}, bgShardedCluster.Status.WorkerClusters...)
 	completed := 0
@@ -72,13 +77,79 @@ func (r *BGShardedDbOpsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	} else if completed == len(members) {
 		status = dbOpsCompleted
 	}
+	return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, status, message)
+}
+
+func (r *BGShardedDbOpsReconciler) setStatus(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, status, message string) error {
 	if bgShardedDbOps.Status.Status == status && bgShardedDbOps.Status.Message == message {
-		return ctrl.Result{}, nil
+		return nil
 	}
 	bgShardedDbOps.Status.Status = status
 	bgShardedDbOps.Status.Message = message
-	logger.Info("BGShardedDbOps status changed", "Status", status, "Message", message)
-	return ctrl.Result{}, r.Status().Update(ctx, bgShardedDbOps)
+	log.FromContext(ctx).Info("BGShardedDbOps status changed", "Status", status, "Message", message)
+	return r.Status().Update(ctx, bgShardedDbOps)
+}
+
+// reconcileRebalance asks the coordinator pod for a rebalance and follows its progress. Requests
+// are handled one after the other.
+func (r *BGShardedDbOpsReconciler) reconcileRebalance(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps) (ctrl.Result, error) {
+	shardedName := bgShardedDbOps.Spec.BGShardedCluster
+	poll := ctrl.Result{RequeueAfter: restartPollInterval}
+	coordinator := &bestgresv1.BGCluster{}
+	if err := r.Get(ctx, types.NamespacedName{Name: topology.CoordinatorName(shardedName), Namespace: bgShardedDbOps.Namespace}, coordinator); err != nil {
+		return ctrl.Result{}, err
+	}
+	report, err := readReport(ctx, r.Client, bgShardedDbOps.Namespace, shardedName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	id := string(bgShardedDbOps.UID)
+	current := coordinator.Annotations[topology.RebalanceRequestAnnotation]
+	if current != id {
+		if busy, err := r.isRebalancePending(ctx, bgShardedDbOps, current); err != nil {
+			return ctrl.Result{}, err
+		} else if busy {
+			return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, "waiting for another rebalance operation")
+		}
+		if coordinator.Annotations == nil {
+			coordinator.Annotations = map[string]string{}
+		}
+		coordinator.Annotations[topology.RebalanceRequestAnnotation] = id
+		if err := r.Update(ctx, coordinator); err != nil {
+			return ctrl.Result{}, err
+		}
+		return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, "rebalance requested")
+	}
+
+	if report == nil || report.Request == nil || report.Request.ID != id {
+		return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, "waiting for the coordinator to start the rebalance")
+	}
+	switch report.Request.State {
+	case topology.RequestFinished:
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, dbOpsCompleted, report.Request.Message)
+	case topology.RequestFailed:
+		return ctrl.Result{}, r.setStatus(ctx, bgShardedDbOps, dbOpsFailed, report.Request.Message)
+	}
+	message := "rebalance is running"
+	if report.Rebalance != nil {
+		message = fmt.Sprintf("%d of %d shard moves completed", report.Rebalance.Done, report.Rebalance.Total)
+	}
+	return poll, r.setStatus(ctx, bgShardedDbOps, dbOpsInProgress, message)
+}
+
+// isRebalancePending tells whether the operation with the given UID exists and has not finished
+func (r *BGShardedDbOpsReconciler) isRebalancePending(ctx context.Context, bgShardedDbOps *bestgresv1.BGShardedDbOps, uid string) (bool, error) {
+	all := &bestgresv1.BGShardedDbOpsList{}
+	if err := r.List(ctx, all, client.InNamespace(bgShardedDbOps.Namespace)); err != nil {
+		return false, err
+	}
+	for _, other := range all.Items {
+		if string(other.UID) == uid {
+			return !isDbOpsFinished(other.Status.Status), nil
+		}
+	}
+	return false, nil
 }
 
 // ensureBGDbOps gets or creates the BGDbOps resource for a specific BGCluster within the sharded setup

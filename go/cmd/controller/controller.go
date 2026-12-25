@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"time"
-
 )
 
 const (
@@ -14,7 +13,6 @@ const (
 	bgClusterNameLabel                = "bgcluster.bestgres.io/name"
 	bgClusterPartOfLabel   		      = "bgcluster.bestgres.io/part-of"
 	bgClusterInitializedAnnotation 	  = "bgcluster.bestgres.io/initialized"
-	bgShardedClusterWorkersAnnotation = "bgshardedcluster.bestgres.io/workers"
 )
 
 var podName = os.Getenv("POD_NAME")
@@ -34,9 +32,7 @@ func RunController() {
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
-	// first we need to modify the spilo configuration
-	hackConfigs(bgCluster)
-	// then we run the main container command
+	// first we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {
 		code := <-exited
@@ -47,26 +43,22 @@ func RunController() {
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But
 	// without Patroni nothing happens any more, and Spilo gives up on it after a few crashes.
-	for waitForDatabase(5*time.Minute) != nil {
-		if _, err := checkPatroniStatus(); err != nil {
-			log.Printf("Patroni is not running, stopping: %v", err)
+	primary, err := waitForDatabase(5 * time.Minute)
+	for err != nil {
+		if !patroniAnswersOK("/patroni") {
+			log.Println("Patroni is not running, stopping")
 			os.Exit(1)
 		}
 		log.Println("The database is still not ready")
+		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
-	// run the appropriate bootstrap commands based on the BGCluster type
-	switch {
-	case !isPartOfShardedCluster(bgCluster):
-		bootstrapStandaloneBGCluster(bgCluster, c)
-	case isWorkerNode(bgCluster):
-		bootstrapWorkerNode(bgCluster, c)
-	case isCoordinatorNode(bgCluster):
-		bootstrapCoordinatorNode(bgCluster, c)
-	default:
-		log.Println("Cannot determine BGCluster type. Exiting.")
-		os.Exit(1)
+	// The coordinator adds and removes workers. This must not wait for the bootstrap SQL, which
+	// can depend on the workers.
+	if isPartOfShardedCluster(bgCluster) && isCoordinatorNode(bgCluster) {
+		go newCitusManager(bgCluster, c).run()
 	}
+	bootstrapBGCluster(bgCluster, c, primary)
 
 	go runBackupLoop(c, bgCluster.Name)
 

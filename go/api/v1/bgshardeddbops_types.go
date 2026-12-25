@@ -38,9 +38,10 @@ type BGShardedDbOpsSpec struct {
 // BGDbOpsClusterSpec defines the desired state of a database operation on a sharded cluster
 // This is separate from BGDbOpsSpec to allow for potential differences in sharded operations
 type BGDbOpsClusterSpec struct {
-	// Op specifies the operation to perform (e.g., benchmark, repack, restart, vacuum)
+	// Op specifies the operation to perform. rebalance spreads the shards evenly over the workers,
+	// the other operations run on every member cluster
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=benchmark;repack;restart;vacuum
+	// +kubebuilder:validation:Enum=benchmark;rebalance;repack;restart;vacuum
 	Op string `json:"op"`
 
 	// MaxRetries specifies the maximum number of retries for the operation
