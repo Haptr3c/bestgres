@@ -64,7 +64,7 @@ sleep 10
 [[ "$(field bgcluster roll '{.status.message}')" == "cannot grow volume"* ]] || fail "no message about a storage class that cannot grow volumes"
 kubectl patch storageclass "$STORAGE_CLASS" -p '{"allowVolumeExpansion": true}'
 sizes() { kubectl get pvc pgdata-roll-0 pgdata-roll-1 pgdata-roll-2 -o 'jsonpath={.items[*].spec.resources.requests.storage}'; }
-wait_for 60 "2Gi 2Gi 2Gi" sizes
+wait_for 120 "2Gi 2Gi 2Gi" sizes
 wait_for 60 2Gi field statefulset roll '{.spec.volumeClaimTemplates[0].spec.resources.requests.storage}'
 wait_for 60 3 field bgcluster roll '{.status.readyInstances}'
 sleep 10

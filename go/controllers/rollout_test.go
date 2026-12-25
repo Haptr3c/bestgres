@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func revisionPod(cluster *bestgresv1.BGCluster, name, role, revision string, ready bool) corev1.Pod {
@@ -225,6 +228,48 @@ func TestVolumesGrow(t *testing.T) {
 	cluster.Spec.VolumeSpec.PersistentVolumeSize = "1Gi"
 	if problem := reconcile(); problem == "" || size("pgdata-db-0") != "2Gi" {
 		t.Errorf("shrinking was not refused: problem %q, size %s", problem, size("pgdata-db-0"))
+	}
+}
+
+// Allowing the StorageClass to grow volumes does not trigger the operator, so it has to try again
+func TestRefusedVolumeGrowthIsRetried(t *testing.T) {
+	ctx := context.Background()
+	cluster := newCluster("db", 1)
+	c, scheme := newFakeClient(t, cluster, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pgdata-db-0", Namespace: testNamespace, Labels: labelsForBGCluster(cluster)},
+		Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	})
+	refuse := true
+	r := &BGClusterReconciler{Scheme: scheme, Client: interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, object client.Object, patch client.Patch, options ...client.PatchOption) error {
+			if _, ok := object.(*corev1.PersistentVolumeClaim); ok && refuse {
+				return errors.NewForbidden(corev1.Resource("persistentvolumeclaims"), object.GetName(), nil)
+			}
+			return c.Patch(ctx, object, patch, options...)
+		},
+	})}
+	startRollout(t, r, cluster, "master")
+	sts := get(t, c, "db", &appsv1.StatefulSet{})
+	sts.Status.UpdateRevision = "old" // nothing left to roll out
+	if err := c.Status().Update(ctx, sts); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() (ctrl.Result, string) {
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result, get(t, c, "db", &bestgresv1.BGCluster{}).Status.Message
+	}
+
+	if result, message := reconcile(); result.RequeueAfter != volumeRetryInterval || !strings.HasPrefix(message, "cannot grow volume") {
+		t.Errorf("result %+v, message %q", result, message)
+	}
+	refuse = false
+	if _, message := reconcile(); strings.HasPrefix(message, "cannot grow volume") {
+		t.Errorf("message %q after the volume grew", message)
 	}
 }
 

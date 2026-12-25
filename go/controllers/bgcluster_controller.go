@@ -145,6 +145,10 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !rollout.done {
 		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
 	}
+	if volumeProblem != "" {
+		// The solution can be outside the cluster, such as in the StorageClass
+		return ctrl.Result{RequeueAfter: volumeRetryInterval}, nil
+	}
     return ctrl.Result{}, nil
 }
 

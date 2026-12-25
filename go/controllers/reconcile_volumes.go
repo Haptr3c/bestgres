@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	bestgresv1 "bestgres/api/v1"
 
@@ -15,7 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const dataVolume = "pgdata"
+const (
+	dataVolume = "pgdata"
+	// volumeRetryInterval is how often growing a volume is tried again after Kubernetes refused it
+	volumeRetryInterval = 30 * time.Second
+)
 
 // reconcileVolumes grows the data volumes when persistentVolumeSize was raised. The storage driver
 // does the rest while the database keeps running. It returns a problem that the user has to solve.
