@@ -51,7 +51,7 @@ password() { kubectl get secret "$1-credentials" -o 'jsonpath={.data.superuser-p
 client() {
   local cluster="$1"
   shift
-  kubectl exec -i client -- env PGHOST="$cluster-coordinator" PGUSER=postgres PGDATABASE=postgres PGCONNECT_TIMEOUT=10 PGPASSWORD="$(password "$cluster")" "$@"
+  kubectl exec -i client -- env PGHOST="$cluster-coordinator" PGUSER=postgres PGDATABASE=app PGCONNECT_TIMEOUT=10 PGPASSWORD="$(password "$cluster")" "$@"
 }
 sql() { client "$1" psql -v ON_ERROR_STOP=1 -Atqc "$2"; }
 
@@ -101,7 +101,7 @@ sharded() {
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
 metadata: {name: $1}
-spec: {shards: $2, coordinator: $(member "$COORDINATOR_INSTANCES" "$COORDINATOR_MEMORY" "$backup"), workers: $(member "$WORKER_INSTANCES" "$WORKER_MEMORY" "$backup")${4:+, $4}}
+spec: {shards: $2, database: app, coordinator: $(member "$COORDINATOR_INSTANCES" "$COORDINATOR_MEMORY" "$backup"), workers: $(member "$WORKER_INSTANCES" "$WORKER_MEMORY" "$backup")${4:+, $4}}
 YAML
 }
 # state <cluster>: status and number of active workers, such as "Ready 2"
