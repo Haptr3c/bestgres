@@ -112,6 +112,27 @@ wait_for "$TIMEOUT" Completed backups_done initial
 wait_ready 900 "$NAME" "$SHARDS"
 record_backup backup_full
 
+step "Write with archiving on, and wait until all WAL is in the repository"
+# The large load above ran before there were backups. Here every segment also has to be sent away.
+# Turning on backups restarted the members, and until Citus knows them again it refuses new distributed tables
+wait_for 600 t sql "$NAME" "SELECT bool_and(metadatasynced) FROM pg_dist_node WHERE noderole = 'primary'"
+sql "$NAME" "CREATE TABLE archived (LIKE events INCLUDING ALL); ALTER TABLE archived ALTER payload SET STORAGE EXTERNAL"
+sql "$NAME" "SELECT create_distributed_table('archived', 'id', colocate_with => 'events')" >/dev/null
+wal_positions() { sql "$NAME" "SELECT string_agg(nodeid || ' ' || result, E'\n' ORDER BY nodeid) FROM run_command_on_all_nodes('SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), ''0/0'')')"; }
+wal_total() { wal_positions | awk '{ sum += $2 } END { printf "%.0f", sum }'; }
+before="$(wal_total)"
+start="$(now)"
+sql "$NAME" "INSERT INTO archived SELECT * FROM events WHERE id <= $((STREAM_ROWS * STREAMS / 20))"
+written="$(since "$start")"
+wal=$(($(wal_total) - before))
+sql "$NAME" "SELECT run_command_on_all_nodes('SELECT pg_walfile_name(pg_switch_wal())')" >/dev/null
+# The archiver goes from old to new, so nothing older than now is left when it has sent the last finished segment
+segments="$(sql "$NAME" "SELECT json_object_agg(nodeid, result) FROM run_command_on_all_nodes('SELECT pg_walfile_name(pg_current_wal_lsn() - 16777216)')")"
+all_archived() { sql "$NAME" "SELECT bool_and(right(r.result, 16) >= right('$segments'::json ->> r.nodeid::text, 16)) FROM run_command_on_all_nodes('SELECT last_archived_wal FROM pg_stat_archiver') r"; }
+wait_for "$TIMEOUT" t all_archived
+seconds="$(since "$start")"
+record archive gigabytes_of_wal="$(awk -v b="$wal" 'BEGIN { printf "%.1f", b / 1e9 }')" write_seconds="$written" archived_seconds="$seconds" wal_mb_per_second="$(mb_per_second "$wal" "$seconds")"
+
 step "Take an incremental backup after a small change"
 sql "$NAME" "UPDATE events SET amount = amount + 1 WHERE id <= 10000"
 for member in "${members[@]}"; do
@@ -156,6 +177,7 @@ record restore gigabytes="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }'
 crashed="$NAME-copy-worker-$((SHARDS - 1))"
 pod="$(primary "$crashed")"
 changed=$((STREAM_ROWS * STREAMS / 20))
+((changed <= 20000000)) || changed=20000000
 changed_sum() { sql "$NAME-copy" "SELECT sum(amount) FROM events WHERE id <= $changed"; }
 answers() { client "$NAME-copy" psql -h "$crashed" -Atqc "SELECT NOT pg_is_in_recovery()"; }
 crash_progress() { kubectl get pod "$pod"; processes "$pod" "$crashed" no; kubectl logs "$pod" -c "$crashed" --tail=5; }

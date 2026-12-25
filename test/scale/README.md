@@ -1,7 +1,7 @@
 # Scale test
 
-`run.sh` loads a sharded cluster, reads every row, adds a worker while the cluster is written to, takes a full and an
-incremental backup, restores everything to a restore point in a new cluster, kills the processes of a worker, and deletes
+`run.sh` loads a sharded cluster, reads every row, adds a worker while the cluster is written to, takes a full
+backup, writes with archiving on, takes an incremental backup, restores everything to a restore point in a new cluster, kills the processes of a worker, and deletes
 a pod by force. After each step it checks row counts and checksums, and it writes one line per step to `results/results.jsonl`.
 
 It uses the cluster of the current `kubectl` context, with the operator installed and the images available to the nodes:
