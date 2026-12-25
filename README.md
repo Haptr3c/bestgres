@@ -39,7 +39,6 @@ Change `spec.shards` to add or remove workers while the cluster is in use:
 spec:
   shards: 4
   database: postgres      # the database Citus runs in, cannot be changed later
-  synchronousReplication: true  # commits wait for a replica, cannot be changed later
   rebalance:
     auto: true            # move shards to new workers without being asked
     transferMode: auto    # auto, force_logical or block_writes
@@ -48,8 +47,6 @@ spec:
 Shards move with logical replication, so reads and writes continue. This needs a primary key or replica identity on every distributed table. If one has neither, the status shows the error and nothing is moved. Add a key, or set `transferMode` to `block_writes`, which blocks writes to a shard while it moves.
 
 To rebalance on request, create a `BGShardedDbOps` with `op: rebalance`, see [the example](examples/bgshardeddbops-rebalance.yaml). `kubectl get bgshardedcluster` shows the progress, and `status.shards` lists the state of every worker.
-
-Each member replicates synchronously (Patroni's `synchronous_mode`): a commit waits for one replica, and only a replica that has every confirmed write becomes primary. Without this, a failover soon after a shard has moved can lose the whole shard. It makes every commit a little slower. If the only replica goes away, commits wait until the primary notices, and then continue without a replica until it is back. That took 3 seconds in a test where the replica crashed, and 67 seconds where its whole node vanished. If the primary fails too in that time, nothing takes over until it returns. Members with one instance do not wait. To choose speed over safety, create the cluster with `synchronousReplication: false`.
 
 The operator sets the `shouldhaveshards` property of the workers, so do not change it by hand.
 

@@ -179,10 +179,7 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 					bgClusterRoleLabel:   role,
 					topology.GroupLabel:  strconv.Itoa(group),
 				},
-				Annotations: map[string]string{
-					topology.DatabaseAnnotation:    sharded.Spec.GetDatabase(),
-					topology.SynchronousAnnotation: strconv.FormatBool(sharded.Spec.IsSynchronous()),
-				},
+				Annotations: map[string]string{topology.DatabaseAnnotation: sharded.Spec.GetDatabase()},
 			},
 			Spec: spec,
 		}

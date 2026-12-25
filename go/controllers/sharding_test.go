@@ -87,27 +87,6 @@ func TestShardedMembersShareScopeAndDifferInGroup(t *testing.T) {
 		if !strings.Contains(config, fmt.Sprintf("citus:\n  database: app\n  group: %d\n", group)) {
 			t.Errorf("%s: no Citus settings in\n%s", name, config)
 		}
-		if !strings.Contains(config, "synchronous_mode: true\n") {
-			t.Errorf("%s: replication is not synchronous in\n%s", name, config)
-		}
-	}
-}
-
-func TestSynchronousReplicationCanBeSwitchedOff(t *testing.T) {
-	ctx := context.Background()
-	sharded := newShardedCluster(1)
-	off := false
-	sharded.Spec.SynchronousReplication = &off
-	c, scheme := newFakeClient(t, sharded)
-	if _, err := (&BGShardedClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (&BGClusterReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, request("sh-worker-0")); err != nil {
-		t.Fatal(err)
-	}
-	config := get(t, c, "sh-worker-0-postgres-config", &corev1.ConfigMap{}).Data["postgres.yaml"]
-	if !strings.Contains(config, "synchronous_mode: false\n") {
-		t.Errorf("replication is synchronous in\n%s", config)
 	}
 }
 

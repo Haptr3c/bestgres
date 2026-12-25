@@ -218,12 +218,8 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 			"group":    group,
 			"database": bgCluster.Annotations[topology.DatabaseAnnotation],
 		}
+		// Citus moves shards with logical replication
 		bootstrap["dcs"] = map[string]interface{}{
-			// Only a replica that has every confirmed write may become primary. Citus deletes the old
-			// copy of a shard after a move, so a replica that lags could lose the whole shard. Without
-			// a replica Patroni switches this off by itself.
-			"synchronous_mode": bgCluster.Annotations[topology.SynchronousAnnotation] == "true",
-			// Citus moves shards with logical replication
 			"postgresql": map[string]interface{}{
 				"parameters": map[string]string{"wal_level": "logical"},
 			},

@@ -38,12 +38,6 @@ type BGShardedClusterSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the database cannot be changed"
 	Database string `json:"database,omitempty"`
-	// Commit only when a replica of the same member has the write too, and let only such a replica
-	// take over. Without this, a failover can lose recent writes, and a whole shard if it was moved
-	// shortly before. Members with one instance never wait. Cannot be changed later.
-	// +kubebuilder:default=true
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="synchronousReplication cannot be changed"
-	SynchronousReplication *bool `json:"synchronousReplication,omitempty"`
 	// How shards are spread over the workers
 	// +kubebuilder:validation:Optional
 	Rebalance *ShardRebalanceSpec `json:"rebalance,omitempty"`
@@ -53,11 +47,6 @@ type BGShardedClusterSpec struct {
 	// +kubebuilder:validation:Required
 	// Worker nodes configuration
 	Workers BGClusterSpec `json:"workers"`
-}
-
-// IsSynchronous tells whether commits wait for a replica
-func (in *BGShardedClusterSpec) IsSynchronous() bool {
-	return in.SynchronousReplication == nil || *in.SynchronousReplication
 }
 
 // ShardRebalanceSpec defines when and how shards move between workers
@@ -142,10 +131,6 @@ func (in *BGShardedClusterSpec) DeepCopyInto(out *BGShardedClusterSpec) {
 	*out = *in
 	in.Coordinator.DeepCopyInto(&out.Coordinator)
 	in.Workers.DeepCopyInto(&out.Workers)
-	if in.SynchronousReplication != nil {
-		synchronous := *in.SynchronousReplication
-		out.SynchronousReplication = &synchronous
-	}
 	if in.Rebalance != nil {
 		rebalance := *in.Rebalance
 		if rebalance.Auto != nil {
