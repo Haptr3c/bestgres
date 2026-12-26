@@ -6,6 +6,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 
 - **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Encrypted connections.** Plaintext is refused, and clients, replicas and shards can verify every server. Certificates come from the operator, from cert-manager or from you. See [TLS](docs/tls.md).
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
@@ -142,6 +143,10 @@ List the database users of a cluster in `spec.users`. Bestgres creates them with
 ## Single sign-on
 
 Let people and applications log in with tokens from your identity provider or with client certificates, instead of shared passwords. See [Single sign-on](./docs/single-sign-on.md).
+
+## Encryption
+
+Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
 
 ## Extensions
 

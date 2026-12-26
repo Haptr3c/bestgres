@@ -112,24 +112,27 @@ def build_config(env):
                 "ssl_key_file": env.get("SSL_PRIVATE_KEY_FILE", f"{RUN_DIR}/server.key"),
                 "oauth_validator_libraries": "bestgres_oauth",
             },
+            # The operator sets the same rules in reconcile_tls.go
             "pg_hba": [
                 # The controller writes the rules for users with single sign-on. They come first,
                 # because PostgreSQL only uses the first rule that fits.
                 f"include_if_exists {RUN_DIR}/sso_hba.conf",
                 "local all postgres peer",
                 "local all all scram-sha-256",
-                "host all all all scram-sha-256",
-                "host replication all all scram-sha-256",
+                "hostssl all all all scram-sha-256",
+                "hostssl replication all all scram-sha-256",
             ],
             "pg_ident": [f"include_if_exists {RUN_DIR}/sso_ident.conf"],
             "authentication": {
                 "superuser": {
                     "username": env.get("PGUSER_SUPERUSER", "postgres"),
                     "password": env["PGPASSWORD_SUPERUSER"],
+                    "sslmode": "require",
                 },
                 "replication": {
                     "username": env.get("PGUSER_STANDBY", "standby"),
                     "password": env["PGPASSWORD_STANDBY"],
+                    "sslmode": "require",
                 },
             },
         },

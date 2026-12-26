@@ -879,6 +879,63 @@ spec:
                       rule: '!oldSelf.promote || self.promote'
                     - message: force only works together with promote
                       rule: '!has(self.force) || !self.force || self.promote'
+                  tls:
+                    description: |-
+                      Encryption and certificates. Without this, the operator creates the certificates, and clients
+                      have to encrypt their connections.
+                    properties:
+                      dnsNames:
+                        description: More names for the certificates, for example
+                          those of a load balancer
+                        items:
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        maxItems: 50
+                        type: array
+                      issuerRef:
+                        description: |-
+                          Get the certificates from this cert-manager issuer. It has to add the certificate of its CA to
+                          the Secrets as ca.crt, which public issuers such as Let's Encrypt do not. Use a CA that is only
+                          for databases, because the members of a cluster trust each server with a certificate from it.
+                        properties:
+                          group:
+                            default: cert-manager.io
+                            type: string
+                          kind:
+                            default: Issuer
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      mode:
+                        default: required
+                        description: |-
+                          required refuses clients that do not encrypt their connection. optional also accepts those, and
+                          they then send queries and data in plain text. The members of a cluster and the pooler always
+                          encrypt their own connections. Changing this restarts the instances one after the other.
+                        enum:
+                        - required
+                        - optional
+                        type: string
+                      secretName:
+                        description: |-
+                          Use the certificate in this Secret, with the keys tls.crt, tls.key and ca.crt. It has to be valid
+                          for <name>.<namespace>.svc and <name>-repl.<namespace>.svc, and with a pooler also for
+                          <name>-pooler.<namespace>.svc. The operator notices when it changes.
+                        minLength: 1
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set secretName or issuerRef, not both
+                      rule: '!has(self.secretName) || !has(self.issuerRef)'
+                    - message: dnsNames has no effect with secretName, because that
+                        certificate already has its names
+                      rule: '!has(self.secretName) || !has(self.dnsNames)'
                   users:
                     description: Database users. A user that is removed here can no
                       longer log in, but keeps its tables and rights.
@@ -1520,6 +1577,63 @@ spec:
                 - message: a promoted cluster cannot become a standby again. Create
                     a new standby instead
                   rule: '!oldSelf.promote || self.promote'
+              tls:
+                description: |-
+                  Encryption and certificates of the coordinator and all workers. A certificate from secretName has
+                  to be valid for the names of every member, for example with *.<namespace>.svc.
+                properties:
+                  dnsNames:
+                    description: More names for the certificates, for example those
+                      of a load balancer
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    maxItems: 50
+                    type: array
+                  issuerRef:
+                    description: |-
+                      Get the certificates from this cert-manager issuer. It has to add the certificate of its CA to
+                      the Secrets as ca.crt, which public issuers such as Let's Encrypt do not. Use a CA that is only
+                      for databases, because the members of a cluster trust each server with a certificate from it.
+                    properties:
+                      group:
+                        default: cert-manager.io
+                        type: string
+                      kind:
+                        default: Issuer
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  mode:
+                    default: required
+                    description: |-
+                      required refuses clients that do not encrypt their connection. optional also accepts those, and
+                      they then send queries and data in plain text. The members of a cluster and the pooler always
+                      encrypt their own connections. Changing this restarts the instances one after the other.
+                    enum:
+                    - required
+                    - optional
+                    type: string
+                  secretName:
+                    description: |-
+                      Use the certificate in this Secret, with the keys tls.crt, tls.key and ca.crt. It has to be valid
+                      for <name>.<namespace>.svc and <name>-repl.<namespace>.svc, and with a pooler also for
+                      <name>-pooler.<namespace>.svc. The operator notices when it changes.
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: set secretName or issuerRef, not both
+                  rule: '!has(self.secretName) || !has(self.issuerRef)'
+                - message: dnsNames has no effect with secretName, because that certificate
+                    already has its names
+                  rule: '!has(self.secretName) || !has(self.dnsNames)'
               users:
                 description: |-
                   Database users, on the coordinator and all workers. A user that is removed here can no longer log
@@ -2369,6 +2483,63 @@ spec:
                       rule: '!oldSelf.promote || self.promote'
                     - message: force only works together with promote
                       rule: '!has(self.force) || !self.force || self.promote'
+                  tls:
+                    description: |-
+                      Encryption and certificates. Without this, the operator creates the certificates, and clients
+                      have to encrypt their connections.
+                    properties:
+                      dnsNames:
+                        description: More names for the certificates, for example
+                          those of a load balancer
+                        items:
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        maxItems: 50
+                        type: array
+                      issuerRef:
+                        description: |-
+                          Get the certificates from this cert-manager issuer. It has to add the certificate of its CA to
+                          the Secrets as ca.crt, which public issuers such as Let's Encrypt do not. Use a CA that is only
+                          for databases, because the members of a cluster trust each server with a certificate from it.
+                        properties:
+                          group:
+                            default: cert-manager.io
+                            type: string
+                          kind:
+                            default: Issuer
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      mode:
+                        default: required
+                        description: |-
+                          required refuses clients that do not encrypt their connection. optional also accepts those, and
+                          they then send queries and data in plain text. The members of a cluster and the pooler always
+                          encrypt their own connections. Changing this restarts the instances one after the other.
+                        enum:
+                        - required
+                        - optional
+                        type: string
+                      secretName:
+                        description: |-
+                          Use the certificate in this Secret, with the keys tls.crt, tls.key and ca.crt. It has to be valid
+                          for <name>.<namespace>.svc and <name>-repl.<namespace>.svc, and with a pooler also for
+                          <name>-pooler.<namespace>.svc. The operator notices when it changes.
+                        minLength: 1
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set secretName or issuerRef, not both
+                      rule: '!has(self.secretName) || !has(self.issuerRef)'
+                    - message: dnsNames has no effect with secretName, because that
+                        certificate already has its names
+                      rule: '!has(self.secretName) || !has(self.dnsNames)'
                   users:
                     description: Database users. A user that is removed here can no
                       longer log in, but keeps its tables and rights.
@@ -2573,6 +2744,8 @@ spec:
               rule: '!has(self.coordinator.users) && !has(self.workers.users)'
             - message: use spec.credentials, because all members share their passwords
               rule: '!has(self.coordinator.credentials) && !has(self.workers.credentials)'
+            - message: use spec.tls, because all members have to trust each other
+              rule: '!has(self.coordinator.tls) && !has(self.workers.tls)'
           status:
             description: BGShardedClusterStatus defines the observed state of BGShardedCluster
             properties:

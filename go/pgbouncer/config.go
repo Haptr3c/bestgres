@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 	"bestgres/sso"
 )
 
@@ -35,10 +36,8 @@ const (
 	ClientCertificateKey = "client.crt" // for logging in to the database
 	ClientKeyKey         = "client.key"
 
-	// RunDir holds the socket of the admin console and the certificate
-	RunDir          = "/run/pgbouncer"
-	CertificateFile = RunDir + "/server.crt"
-	KeyFile         = RunDir + "/server.key"
+	// RunDir holds the socket of the admin console
+	RunDir = "/run/pgbouncer"
 )
 
 // Name returns the name of everything that belongs to the pooler of a BGCluster
@@ -52,10 +51,28 @@ func OtherUser(user string) string {
 	return User
 }
 
-// Config returns pgbouncer.ini. host is the Service of the primary, user is User or SecondUser.
-func Config(pooler *bestgresv1.PoolerSpec, host, user string, singleSignOn bool) string {
+// Options are settings that do not come from the PoolerSpec
+type Options struct {
+	// User is User or SecondUser
+	User         string
+	SingleSignOn bool
+	// PlaintextAllowed lets clients connect without TLS
+	PlaintextAllowed bool
+	// VerifyServer is false as long as not all instances have a certificate that can be verified
+	VerifyServer bool
+}
+
+// Config returns pgbouncer.ini. host is the Service of the primary.
+func Config(pooler *bestgresv1.PoolerSpec, host string, options Options) string {
+	clientMode, serverMode := "require", "require"
+	if options.PlaintextAllowed {
+		clientMode = "prefer"
+	}
+	if options.VerifyServer {
+		serverMode = "verify-full\nserver_tls_ca_file = " + certs.TrustFile
+	}
 	authentication := "auth_type = scram-sha-256"
-	if singleSignOn {
+	if options.SingleSignOn {
 		// Without verify-full, PgBouncer does not ask for a certificate, but it checks the ones it gets.
 		// The rules then refuse users that need one.
 		authentication = fmt.Sprintf(`auth_type = hba
@@ -87,11 +104,10 @@ auth_file = %s/%s
 auth_dbname = %s
 auth_query = SELECT username, password FROM %s.user_lookup($1)
 
-; Like the database itself: encrypted if the client wants it, with a self-signed certificate
-client_tls_sslmode = prefer
+client_tls_sslmode = %s
 client_tls_cert_file = %s
 client_tls_key_file = %s
-server_tls_sslmode = require
+server_tls_sslmode = %s
 
 ; Find the new primary soon after a failover. Clients wait in the meantime.
 server_login_retry = 2
@@ -104,8 +120,8 @@ tcp_user_timeout = 25000
 
 log_connections = 0
 log_disconnections = 0
-`, host, Port, user, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections, authentication,
-		ConfigDir, UsersKey, AuthDatabase, User, CertificateFile, KeyFile)
+`, host, Port, options.User, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections, authentication,
+		ConfigDir, UsersKey, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode)
 }
 
 // Rules returns the rules and the identities for users without a password. PgBouncer has no OAuth, so

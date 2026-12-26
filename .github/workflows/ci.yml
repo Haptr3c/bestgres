@@ -97,6 +97,7 @@ jobs:
           - {test: pooler}
           - {test: sso}
           - {test: users}
+          - {test: tls}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}

@@ -39,7 +39,7 @@ func TestPatroniConfigMapsOutliveTheStatefulSetAndRole(t *testing.T) {
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "bestgres.io/v1", Kind: "BGCluster", Name: "db", UID: "old", Controller: ptr.To(true)}}}}
 	c, scheme := newFakeClient(t, cluster, set, role, state)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
-	if err := r.reconcileConfigMaps(t.Context(), cluster); err != nil {
+	if err := r.reconcileConfigMaps(t.Context(), cluster, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(state), state); err != nil {
@@ -97,7 +97,7 @@ func TestPatroniStateStaysAsLongAsTheData(t *testing.T) {
 			}
 			c, scheme := newFakeClient(t, objects...)
 			r := &BGClusterReconciler{Client: c, Scheme: scheme}
-			if err := r.reconcileConfigMaps(t.Context(), cluster); err != nil {
+			if err := r.reconcileConfigMaps(t.Context(), cluster, true); err != nil {
 				t.Fatal(err)
 			}
 

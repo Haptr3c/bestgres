@@ -17,6 +17,7 @@ Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with th
 - **Users** need no setup. PgBouncer looks up each user in the database, so new users and passwords work at once. Let Bestgres create them with [`spec.users`](users.md).
 - **[Single sign-on](./single-sign-on.md)** works with client certificates, but not with OAuth, which PgBouncer does not support. OAuth users have to connect to the Service `<name>`.
 - **Superusers and replication users** cannot log in through the pooler. Use the Service `<name>` for administration.
+- **Encryption** is required, as for the database. See [TLS](./tls.md).
 - **Failover:** the pooler follows the primary, and clients wait in the meantime. Transactions that were running are lost, as without a pooler.
 - **Placement** follows `scheduling` of the cluster, but `spread` is only a preference.
 - **Changes** to `pooler` replace the pods one by one. A pod that stops lets running transactions finish for up to a minute, and then closes its connections, so clients have to be able to reconnect.

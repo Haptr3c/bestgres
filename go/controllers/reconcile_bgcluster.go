@@ -37,6 +37,7 @@ func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, s
 	spec.Extensions = sharded.Spec.Extensions
 	spec.Authentication = sharded.Spec.Authentication
 	spec.Users = sharded.Spec.Users
+	spec.TLS = sharded.Spec.TLS
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
 	}
@@ -68,6 +69,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 		spec.Extensions = sharded.Spec.Extensions
 		spec.Authentication = sharded.Spec.Authentication
 		spec.Users = sharded.Spec.Users
+		spec.TLS = sharded.Spec.TLS
 		// More workers than the source had start empty
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
 			spec.Restore = &sharded.Spec.Restore.Workers[index]

@@ -25,10 +25,12 @@ spec:
     identities: [reports.finance.example.com]
 ```
 
-- `users` says who may log in as which database user. `identities` are values of the token's claim, or common names of certificates. Without them, the identity has to be the name of the user. Several people can share a database user, and the log still shows who it was.
-- These users have no password, and the server refuses one, also over an unencrypted connection.
+- `users` are the database users, which Bestgres creates, and who may log in as them. `identities` are values of the token's claim, or common names of certificates. Without them, the identity has to be the name of the user. Several people can share a database user, and the log still shows who it was.
+- These users have no password, and the server refuses one. They have the other settings of [`users`](users.md), such as `memberOf`, except for `replication`.
 - Changes of `users` work within seconds and without a restart. Adding `authentication` for the first time, or removing it, restarts the instances one after the other.
 - For a sharded cluster, set `authentication` and `users` in the spec of the `BGShardedCluster`, not in its members.
+
+The examples below use `sslmode=verify-full`, which needs the CA of the database in `sslrootcert`. See [Encrypted connections](tls.md). That CA has nothing to do with the one for client certificates.
 
 ## Log in with OAuth
 
@@ -81,7 +83,7 @@ Everybody with a certificate from this CA can try to log in, and only the common
 
 ## Know the limits
 
-- **A login is checked once.** An open connection goes on after the token or certificate has expired, and after the user was removed from `users`. To end it, run `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'alice'`.
+- **A login is checked once.** An open connection goes on after the token or certificate has expired, and after an identity was removed from a user. Only removing the whole user from `users` ends its sessions. Otherwise, run `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'alice'`.
 - **Revoked certificates still work.** There is no support for revocation lists, so use short lifetimes, or remove the identity from `users`.
 - **Tokens cannot be called back** before they expire, unless you remove the identity from `users`. Use short lifetimes for them too.
 - **A standby in another region** needs its own `authentication` and `users`. They are not copied from the source.

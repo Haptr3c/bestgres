@@ -39,6 +39,13 @@ class BuildConfig(unittest.TestCase):
         self.assertNotIn("ssl_ca_file", config["parameters"])
         self.assertEqual(self.build(SSL_CA_FILE="/ca.crt")["postgresql"]["parameters"]["ssl_ca_file"], "/ca.crt")
 
+    def test_network_connections_are_always_encrypted(self):
+        postgresql = self.build()["postgresql"]
+        for rule in postgresql["pg_hba"]:
+            self.assertIn(rule.split()[0], ("local", "hostssl"), rule)
+        for login in postgresql["authentication"].values():
+            self.assertEqual(login["sslmode"], "require")
+
     def test_unsafe_api_calls_are_limited_to_members(self):
         restapi = self.build()["restapi"]
         self.assertTrue(restapi["allowlist_include_members"])

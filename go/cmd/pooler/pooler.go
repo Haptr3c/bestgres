@@ -2,23 +2,15 @@
 package pooler
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"fmt"
+	"context"
 	"log"
-	"math/big"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
+	"bestgres/certs"
 	"bestgres/pgbouncer"
 )
 
@@ -26,17 +18,9 @@ import (
 // the Service needs a moment to stop sending them here
 const drainDelay = 5 * time.Second
 
-// filesInterval is how often the files with users and certificates are checked for changes
-const filesInterval = 5 * time.Second
-
 // RunPooler runs PgBouncer until it ends
 func RunPooler() {
 	log.SetOutput(os.Stdout)
-	hostname, _ := os.Hostname()
-	if err := writeCertificate(hostname, pgbouncer.CertificateFile, pgbouncer.KeyFile); err != nil {
-		log.Fatalf("Failed to create a certificate: %v", err)
-	}
-
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 
@@ -57,7 +41,10 @@ func RunPooler() {
 		}
 	}()
 	go serveMetrics()
-	go watchFiles(func() error { return cmd.Process.Signal(syscall.SIGHUP) })
+	go watchFiles(func() error {
+		log.Println("Reloading PgBouncer, because its configuration, users or certificates changed")
+		return cmd.Process.Signal(syscall.SIGHUP)
+	})
 
 	err := cmd.Wait()
 	if err != nil {
@@ -66,64 +53,12 @@ func RunPooler() {
 	os.Exit(max(cmd.ProcessState.ExitCode(), 0))
 }
 
-// watchFiles tells PgBouncer to read its files again when one of them has changed. That can be a rule
-// for a user, or a certificate. A change of the other settings also
-// replaces the pods.
+// watchFiles tells PgBouncer to read its files again when one of them changes. Connections stay open.
 func watchFiles(reload func() error) {
-	for loaded := hashFiles(pgbouncer.ConfigDir); ; time.Sleep(filesInterval) {
-		current := hashFiles(pgbouncer.ConfigDir)
-		if current == loaded {
-			continue
-		}
-		log.Println("The files have changed, reloading PgBouncer")
-		if err := reload(); err != nil {
-			log.Printf("Failed to reload PgBouncer: %v", err)
-			continue
-		}
-		loaded = current
+	files := []string{certs.CertificateFile, certs.PrivateKeyFile, certs.TrustFile}
+	for _, key := range []string{pgbouncer.ConfigKey, pgbouncer.UsersKey, pgbouncer.RulesKey, pgbouncer.IdentitiesKey,
+		pgbouncer.UserCAKey, pgbouncer.ClientCertificateKey, pgbouncer.ClientKeyKey} {
+		files = append(files, pgbouncer.ConfigDir+"/"+key)
 	}
-}
-
-func hashFiles(directory string) string {
-	hash := sha256.New()
-	files, _ := filepath.Glob(filepath.Join(directory, "*"))
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(hash, "%q%q", file, data)
-	}
-	return string(hash.Sum(nil))
-}
-
-// writeCertificate creates a self-signed certificate. It encrypts traffic, but does not prove the
-// identity of the server.
-func writeCertificate(name, certificateFile, keyFile string) error {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return err
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	if err != nil {
-		return err
-	}
-	template := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: name},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-	}
-	certificate, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		return err
-	}
-	encodedKey, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey}), 0o600); err != nil {
-		return fmt.Errorf("writing the key: %w", err)
-	}
-	return os.WriteFile(certificateFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), 0o644)
+	certs.Watch(context.Background(), files, reload)
 }

@@ -148,8 +148,8 @@ spec:
   users: $USERS
 YAML
 kubectl wait --for=condition=Ready bgcluster/db --timeout=420s
-create_roles() { sql "$1" postgres "$2" "CREATE ROLE carol LOGIN; CREATE ROLE alice LOGIN"; }
-create_roles db "$(password db superuser)"
+users_ready() { field "$1" "$2" '{.status.users[*].ready}'; }
+wait_for 60 "true true" users_ready bgcluster db
 
 step "The right token and the right certificate work, on the primary and on a replica"
 [[ "$(with_token db alice "$ALICE" "$IDENTITY")" == "alice oauth:alice@example.com" ]] || fail "no login with a token"
@@ -227,7 +227,7 @@ kubectl wait --for=condition=Ready pod/dex --timeout=60s
 ALICE="$(token alice@example.com)"
 kubectl wait --for=condition=Ready bgshardedcluster/sh --timeout=600s
 SUPERUSER="$(password sh-credentials superuser)"
-create_roles sh-coordinator "$SUPERUSER"
+wait_for 60 "true true" users_ready bgcluster sh-coordinator
 sql sh-coordinator postgres "$SUPERUSER" "GRANT CREATE ON SCHEMA public TO carol, alice"
 
 for user in alice carol; do

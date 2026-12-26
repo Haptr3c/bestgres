@@ -26,7 +26,7 @@ func TestNewClusterStartsWithItsReplicationMode(t *testing.T) {
 	for _, test := range tests {
 		cluster := newCluster("db", 2)
 		cluster.Spec.ReplicationMode = test.mode
-		text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+		text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster, true)
 		if err != nil {
 			t.Fatal(err)
 		}
