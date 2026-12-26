@@ -93,7 +93,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [tamper-proof backups](docs/backup-protection.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 

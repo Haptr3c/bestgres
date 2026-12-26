@@ -26,6 +26,7 @@ var (
 	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters that make backups.", "bgcluster")
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
+	backupLockedDesc     = operatorDesc("cluster_backup_locked", "Whether Object Lock protects the backups as asked. Only with spec.backup.objectLock, once there is a backup.", "bgcluster")
 
 	shardedReadyDesc     = operatorDesc("sharded_cluster_ready", "Whether all members are ready and no shard waits to be moved", "bgshardedcluster")
 	shardedAvailableDesc = operatorDesc("sharded_cluster_available", "Whether the coordinator and all workers accept writes", "bgshardedcluster")
@@ -43,7 +44,7 @@ type ClusterCollector struct {
 
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, backupLockedDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 	} {
 		descs <- desc
@@ -103,6 +104,9 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 			send(backupTimeDesc, float64(newest.Unix()), cluster.Name)
 		}
 		send(backupFailedDesc, boolValue(failed), cluster.Name)
+		if status := cluster.Status.Backup; cluster.Spec.Backup.ObjectLock != nil && status != nil && status.ObjectLock != nil {
+			send(backupLockedDesc, boolValue(status.ObjectLock.Locked), cluster.Name)
+		}
 	}
 
 	for i := range shardedClusters.Items {
