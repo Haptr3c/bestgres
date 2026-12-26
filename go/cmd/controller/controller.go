@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"bestgres/certs"
 	"bestgres/volumelock"
 	"context"
 	"log"
@@ -60,6 +61,14 @@ func RunController() {
 	}
 	go serveMetrics(newPgCollector(bgCluster.Name))
 	go runFence()
+	if file := os.Getenv("SSL_CERTIFICATE_FILE"); file != "" {
+		// PostgreSQL reads the CAs for its own connections each time
+		go certs.Watch(context.Background(), []string{file, os.Getenv("SSL_PRIVATE_KEY_FILE")}, func() error {
+			log.Println("Reloading PostgreSQL, because its certificate changed")
+			_, err := queryPsql(context.Background(), "postgres", "SELECT pg_reload_conf()")
+			return err
+		})
+	}
 
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is
 	// restored or copied from the primary, and stopping the container would start that over. But

@@ -53,6 +53,7 @@ Without the Prometheus operator, scrape the ports above and use [alerts.yaml](..
 | Metrics | What they show |
 |---|---|
 | `bestgres_cluster_*` | Phase, instances, and whether archiving, backups and following a source work, for every `BGCluster` |
+| `bestgres_cluster_certificate_*` | From when until when the server [certificates](./tls.md) are valid |
 | `bestgres_sharded_cluster_*` | Whether all members are ready, shards per worker, failed rebalances, and how far a standby is |
 | `bestgres_pg_*` | Connections, replication lag and slots, WAL, database sizes, rows, locks and transaction age, for every instance |
 | `bestgres_pooler_*` | Client and server connections, queues and traffic, for every [pooler](./pooling.md) pod |

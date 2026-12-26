@@ -23,11 +23,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster, verify bool) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	// Create or update the Spilo configuration ConfigMap
-	if err := r.reconcileSpiloConfigMap(ctx, bgCluster); err != nil {
+	if err := r.reconcileSpiloConfigMap(ctx, bgCluster, verify); err != nil {
 		return err
 	}
 	if err := r.reconcileSharedParameters(ctx, bgCluster); err != nil {
@@ -259,11 +259,11 @@ func (r *BGClusterReconciler) cleanUpPredecessor(ctx context.Context, bgCluster 
 	return true, nil
 }
 
-func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgCluster *bestgresv1.BGCluster, verify bool) error {
 	log := ctrl.LoggerFrom(ctx)
 	configMapKey := "postgres.yaml"
 
-	spiloConfig, err := r.createSpiloConfiguration(bgCluster)
+	spiloConfig, err := r.createSpiloConfiguration(bgCluster, verify)
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,7 @@ func (r *BGClusterReconciler) reconcileSpiloConfigMap(ctx context.Context, bgClu
 // of the script uses the setting.
 const spiloRoleChange = `env "PGOPTIONS=-c citus.enable_ddl_propagation=off" /scripts/on_role_change.sh zalandos true`
 
-func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster) (string, error) {
+func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGCluster, verify bool) (string, error) {
 	bootstrap := map[string]interface{}{
 		"initdb": []map[string]string{
 			{"auth-host": "scram-sha-256"},
@@ -355,6 +355,7 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 	addReplicationMode(baseConfig, bgCluster)
 	addBackupConfiguration(baseConfig, bgCluster)
 	addParameters(baseConfig, bgCluster)
+	addTLS(baseConfig, bgCluster, verify)
 	if _, sharded := citusGroup(bgCluster); sharded && bgCluster.Spec.Image.RunAsRoot {
 		section(section(baseConfig, "postgresql"), "callbacks")["on_role_change"] = spiloRoleChange
 	}

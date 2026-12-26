@@ -94,19 +94,26 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// The solution can be outside the cluster, such as in the StorageClass
 		return ctrl.Result{RequeueAfter: volumeRetryInterval}, nil
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: state.tls.wait}, nil
 }
 
 // reconcileResources creates and updates everything that belongs to the cluster, and replaces
 // outdated pods
 func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster *bestgresv1.BGCluster) (state clusterState) {
+	configMaps := func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+		return r.reconcileConfigMaps(ctx, bgCluster, state.tls.verify)
+	}
 	for _, step := range []struct {
 		name      string
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
 	}{
 		{"headless Service", r.reconcileHeadlessService},
+		{"TLS certificates", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
+			state.tls, err = r.reconcileTLS(ctx, bgCluster)
+			return err
+		}},
 		// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
-		{"ConfigMaps", r.reconcileConfigMaps},
+		{"ConfigMaps", configMaps},
 		{"database image", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 			message, err := r.reconcileUpgrade(ctx, bgCluster)
 			if upgrade := bgCluster.Status.Upgrade; upgrade != nil && upgrade.Phase != bestgresv1.UpgradeCompleted {
@@ -125,17 +132,22 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
-		{"ConfigMaps", r.reconcileConfigMaps}, // after the Role, which becomes an owner of some of them
+		{"ConfigMaps", configMaps}, // after the Role, which becomes an owner of some of them
 		{"end of a stuck switchover", r.clearStuckSwitchover},
 		{"changes to the pods", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
 			return err
 		}},
-		{"connection pooler", r.reconcilePooler},
+		{"connection pooler", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			return r.reconcilePooler(ctx, bgCluster, state.tls.verify)
+		}},
 	} {
 		if err := step.reconcile(ctx, bgCluster); err != nil {
 			state.problem = fmt.Errorf("cannot apply the %s: %w", step.name, err)
 			return state
+		}
+		if state.tls.missing {
+			return state // Pods cannot start without a certificate
 		}
 	}
 	return state

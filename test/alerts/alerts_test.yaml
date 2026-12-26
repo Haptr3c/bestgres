@@ -92,6 +92,18 @@ tests:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupTooOld", alertstate="firing"})', eval_time: 2d, exp_samples: [{labels: '{bgcluster="never"}', value: 1}]}
   - {expr: 'count(ALERTS{alertname="BestgresBackupTooOld", alertstate="firing"})', eval_time: 9d, exp_samples: [{value: 2}]}
 
+- name: certificates that end soon, except for one that is short on purpose
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_certificate_start_time_seconds{namespace="n", bgcluster="late", server="database"}', values: '-6912000x60'}
+  - {series: 'bestgres_cluster_certificate_end_time_seconds{namespace="n", bgcluster="late", server="database"}', values: '864000x60'}
+  - {series: 'bestgres_cluster_certificate_start_time_seconds{namespace="n", bgcluster="short", server="database"}', values: '0x60'}
+  - {series: 'bestgres_cluster_certificate_end_time_seconds{namespace="n", bgcluster="short", server="database"}', values: '86400x60'}
+  - {series: 'bestgres_cluster_certificate_start_time_seconds{namespace="n", bgcluster="new", server="database"}', values: '0x60'}
+  - {series: 'bestgres_cluster_certificate_end_time_seconds{namespace="n", bgcluster="new", server="database"}', values: '7776000x60'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresCertificateEndsSoon", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="late"}', value: 1}]}
+
 - name: archiving fails, but only matters while the database runs
   interval: 1m
   input_series:

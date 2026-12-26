@@ -111,20 +111,23 @@ def build_config(env):
                 "ssl_cert_file": env.get("SSL_CERTIFICATE_FILE", f"{RUN_DIR}/server.crt"),
                 "ssl_key_file": env.get("SSL_PRIVATE_KEY_FILE", f"{RUN_DIR}/server.key"),
             },
+            # The operator sets the same rules in reconcile_tls.go
             "pg_hba": [
                 "local all postgres peer",
                 "local all all scram-sha-256",
-                "host all all all scram-sha-256",
-                "host replication all all scram-sha-256",
+                "hostssl all all all scram-sha-256",
+                "hostssl replication all all scram-sha-256",
             ],
             "authentication": {
                 "superuser": {
                     "username": env.get("PGUSER_SUPERUSER", "postgres"),
                     "password": env["PGPASSWORD_SUPERUSER"],
+                    "sslmode": "require",
                 },
                 "replication": {
                     "username": env.get("PGUSER_STANDBY", "standby"),
                     "password": env["PGPASSWORD_STANDBY"],
+                    "sslmode": "require",
                 },
             },
         },

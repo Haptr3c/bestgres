@@ -2,6 +2,7 @@ package controllers
 
 import (
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 	"bestgres/topology"
 	"context"
 	"fmt"
@@ -249,6 +250,9 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 	if hash := parametersHash(bgCluster); hash != "" {
 		annotations[parametersHashAnnotation] = hash
 	}
+	if bgCluster.Spec.TLS.PlaintextAllowed() {
+		annotations[plaintextAnnotation] = "allowed"
+	}
 
 	template := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
@@ -331,6 +335,9 @@ func createScratchVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
 			corev1.Volume{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		)
 	}
+	if managesCertificates(bgCluster) {
+		volumes = append(volumes, certificateVolume(bgCluster.Name))
+	}
 	return volumes
 }
 
@@ -373,11 +380,14 @@ func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster
 			corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"},
 		)
 	}
+	if managesCertificates(bgCluster) {
+		mounts = append(mounts, certificateVolumeMount)
+	}
 	return mounts
 }
 
 func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.BGCluster) []corev1.EnvVar {
-	return []corev1.EnvVar{
+	env := []corev1.EnvVar{
 		{Name: "MODE", Value: "controller"},
 		{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
 		{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}},
@@ -405,6 +415,13 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 		{Name: "PGROOT", Value: "/home/postgres/pgdata/pgroot"},
 		{Name: "SPILO_CONFIGURATION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name + "-postgres-config"}, Key: "postgres.yaml"}}},
 	}
+	if managesCertificates(bgCluster) {
+		// Not in the ConfigMap, because pods from before an operator upgrade read that too, without the volume
+		env = append(env,
+			corev1.EnvVar{Name: "SSL_CERTIFICATE_FILE", Value: certs.CertificateFile},
+			corev1.EnvVar{Name: "SSL_PRIVATE_KEY_FILE", Value: certs.PrivateKeyFile})
+	}
+	return env
 }
 
 func (r *BGClusterReconciler) createVolumeClaimTemplates(bgCluster *bestgresv1.BGCluster) []corev1.PersistentVolumeClaim {
