@@ -95,6 +95,9 @@ jobs:
           - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
+          - {test: restore-drill}
+          - {test: restore-drill-sharded, database: app}
+          - {test: restore-drill-sharded, database: postgres}
           - {test: pooler}
           - {test: tls}
           - {test: audit}
@@ -140,8 +143,8 @@ jobs:
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods,jobs,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgdbops,bgshardeddbops -o wide || true
-          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
+          kubectl get pods,jobs,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgrestoredrills,bgdbops,bgshardeddbops -o wide || true
+          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgrestoredrills -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l 'app.kubernetes.io/managed-by=bestgres-operator' -o name) $(kubectl get pods -l application=spilo -o name) $(kubectl get pods -l bgcluster.bestgres.io/pooler -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
 

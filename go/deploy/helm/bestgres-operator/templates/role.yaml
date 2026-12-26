@@ -60,6 +60,7 @@ rules:
   - bgbackups
   - bgclusters
   - bgdbops
+  - bgrestoredrills
   - bgrestorepoints
   - bgshardedclusters
   - bgshardeddbops
@@ -77,6 +78,7 @@ rules:
   - bgbackups/status
   - bgclusters/status
   - bgdbops/status
+  - bgrestoredrills/status
   - bgrestorepoints/status
   - bgshardedclusters/status
   - bgshardeddbops/status
@@ -89,6 +91,7 @@ rules:
   resources:
   - bgclusters/finalizers
   - bgdbops/finalizers
+  - bgrestoredrills/finalizers
   - bgshardedclusters/finalizers
   - bgshardeddbops/finalizers
   verbs:

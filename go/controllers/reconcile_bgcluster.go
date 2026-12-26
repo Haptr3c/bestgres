@@ -240,6 +240,9 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 			},
 			Spec: spec,
 		}
+		if isRestoreDrill(sharded) {
+			member.Labels[bestgresv1.RestoreDrillLabel] = sharded.Labels[bestgresv1.RestoreDrillLabel]
+		}
 		if err := ctrl.SetControllerReference(sharded, member, r.Scheme); err != nil {
 			return err
 		}

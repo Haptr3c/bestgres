@@ -33,6 +33,7 @@ type BGCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
+// +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || has(self.backup)",message="restoreDrill needs backup"
 // +kubebuilder:validation:XValidation:rule="!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="audit logging needs the Bestgres database image, not one that runs as root"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
@@ -70,6 +71,9 @@ type BGClusterSpec struct {
 	// Continuous backup to object storage
 	// +kubebuilder:validation:Optional
 	Backup *BackupSpec `json:"backup,omitempty"`
+	// Restore the backups into a temporary cluster on a schedule, to prove that they work. Needs backup
+	// +kubebuilder:validation:Optional
+	RestoreDrill *RestoreDrillSchedule `json:"restoreDrill,omitempty"`
 	// Create the cluster from existing backups instead of an empty database
 	// +kubebuilder:validation:Optional
 	Restore *RestoreSpec `json:"restore,omitempty"`
@@ -224,6 +228,9 @@ type BGClusterStatus struct {
 	ReadyPoolers int32 `json:"readyPoolers,omitempty"`
 	// +kubebuilder:validation:Optional
 	Backup *ClusterBackupStatus `json:"backup,omitempty"`
+	// Results of the restore drills
+	// +kubebuilder:validation:Optional
+	RestoreDrill *RestoreDrillSummary `json:"restoreDrill,omitempty"`
 	// +kubebuilder:validation:Optional
 	Standby *StandbyStatus `json:"standby,omitempty"`
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
@@ -316,6 +323,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Postgresql = in.Postgresql.DeepCopy()
 	out.Scheduling = in.Scheduling.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
+	out.RestoreDrill = in.RestoreDrill.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
 	out.Standby = in.Standby.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)

@@ -104,6 +104,22 @@ tests:
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresCertificateEndsSoon", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="late"}', value: 1}]}
 
+- name: restore drills that work, fail, and do not happen
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_restore_drill_failed{namespace="n", bgcluster="fine"}', values: '0x120'}
+  - {series: 'bestgres_cluster_restore_drill_overdue{namespace="n", bgcluster="fine"}', values: '0x120'}
+  - {series: 'bestgres_cluster_restore_drill_failed{namespace="n", bgcluster="broken"}', values: '1x120'}
+  - {series: 'bestgres_cluster_restore_drill_overdue{namespace="n", bgcluster="broken"}', values: '0x120'}
+  - {series: 'bestgres_sharded_cluster_restore_drill_failed{namespace="n", bgshardedcluster="stuck"}', values: '0x120'}
+  - {series: 'bestgres_sharded_cluster_restore_drill_overdue{namespace="n", bgshardedcluster="stuck"}', values: '1x120'}
+  promql_expr_test:
+  - expr: 'count by (alertname, bgcluster, bgshardedcluster) (ALERTS{alertstate="firing"})'
+    eval_time: 90m
+    exp_samples:
+    - {labels: '{alertname="BestgresRestoreDrillFailed", bgcluster="broken"}', value: 1}
+    - {labels: '{alertname="BestgresRestoreDrillOverdue", bgshardedcluster="stuck"}', value: 1}
+
 - name: archiving fails, but only matters while the database runs
   interval: 1m
   input_series:

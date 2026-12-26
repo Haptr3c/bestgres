@@ -1,0 +1,11 @@
+---
+# See docs/backup.md
+apiVersion: bestgres.io/v1
+kind: BGRestoreDrill
+metadata:
+  name: bgcluster-drill
+spec:
+  bgCluster: bgcluster # or bgShardedCluster
+  checks:
+    - name: has tables
+      sql: SELECT count(*) > 0 FROM pg_tables

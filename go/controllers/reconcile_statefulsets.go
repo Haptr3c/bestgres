@@ -224,6 +224,17 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 		template.Annotations[restartedAtAnnotation] = restartedAt
 	}
 
+	claims := r.createVolumeClaimTemplates(bgCluster)
+	if isRestoreDrill(bgCluster) {
+		for i := range claims {
+			claims[i].Labels = map[string]string{bestgresv1.RestoreDrillLabel: bgCluster.Labels[bestgresv1.RestoreDrillLabel]}
+		}
+		for i := range template.Spec.Containers {
+			// The drill reports why a restore failed. The controller in the pod writes that down if it knows it
+			template.Spec.Containers[i].TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
+		}
+	}
+
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        bgCluster.Name,
@@ -244,7 +255,7 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
 			Template:             template,
-			VolumeClaimTemplates: r.createVolumeClaimTemplates(bgCluster),
+			VolumeClaimTemplates: claims,
 		},
 	}
 }
@@ -481,6 +492,9 @@ func (r *BGClusterReconciler) getLabelsAndAnnotations(bgCluster *bestgresv1.BGCl
 
 	if bgCluster.Labels["bgcluster.bestgres.io/role"] != "" {
 		labels["bgcluster.bestgres.io/role"] = bgCluster.Labels["bgcluster.bestgres.io/role"]
+	}
+	if isRestoreDrill(bgCluster) {
+		labels[bestgresv1.RestoreDrillLabel] = bgCluster.Labels[bestgresv1.RestoreDrillLabel]
 	}
 
 	return labels

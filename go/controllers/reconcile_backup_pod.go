@@ -52,7 +52,7 @@ func addBackupConfiguration(config map[string]interface{}, bgCluster *bestgresv1
 		bootstrap := section(config, "bootstrap")
 		bootstrap["method"] = "pgbackrest_restore"
 		bootstrap["pgbackrest_restore"] = map[string]interface{}{
-			"command":                     pgbackrest.RestoreCommand(bgCluster.Spec.Restore, sharded),
+			"command":                     pgbackrest.RestoreCommand(bgCluster.Spec.Restore, sharded, isRestoreDrill(bgCluster)),
 			"no_params":                   true,
 			"keep_existing_recovery_conf": true,
 		}
