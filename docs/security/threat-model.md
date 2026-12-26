@@ -113,7 +113,7 @@ PostgreSQL's log does not show who used these rights. The audit log of the Kuber
 
 ### Loss without an attacker
 
-By default a failover loses no confirmed write, within the limits in [replication](../replication.md). [Failure tests](../../test/failure/README.md), [recovery tests](../recovery-tests.md) and [checked models](../../formal/README.md) say what was tested, and what was not. [Backups](../backup.md) and [standbys](../disaster-recovery.md) cover the loss of volumes and of a region. Restores are not tested automatically (C9), and a node drain can stop several instances at once (C10).
+By default a failover loses no confirmed write, within the limits in [replication](../replication.md). [Failure tests](../../test/failure/README.md), [recovery tests](../recovery-tests.md) and [checked models](../../formal/README.md) say what was tested, and what was not. [Backups](../backup.md) and [standbys](../disaster-recovery.md) cover the loss of volumes and of a region. A node drain stops one instance at a time (C10). Restores are not tested automatically (C9).
 
 ## What Bestgres relies on
 
