@@ -68,6 +68,7 @@ func newRunner(t *testing.T, repo *fakeRepository, objects ...client.Object) *ba
 		pod:        "main-0",
 		pgbackrest: repo.run,
 		archiver:   func() (archiverStats, error) { return archiverStats{LastArchived: 300, LastFailed: 50}, nil },
+		readConfig: func() string { return "" },
 		isPrimary:  func() bool { return true },
 	}
 }
@@ -250,5 +251,31 @@ func TestRepositoryAfterAnUpgrade(t *testing.T) {
 				t.Errorf("err = %v, upgraded = %v", err, upgraded)
 			}
 		})
+	}
+}
+
+func TestANewRepositoryIsPrepared(t *testing.T) {
+	repo := &fakeRepository{}
+	r := newRunner(t, repo)
+	config := "path=/old"
+	r.readConfig = func() string { return config }
+	created := func() (n int) {
+		if err := r.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range repo.calls {
+			if call == "stanza-create" {
+				n++
+			}
+		}
+		return n
+	}
+	created()
+	if n := created(); n != 1 {
+		t.Errorf("the repository was prepared %d times", n)
+	}
+	config = "path=/new"
+	if n := created(); n != 2 {
+		t.Errorf("after the path changed, repositories were prepared %d times", n)
 	}
 }
