@@ -33,6 +33,7 @@ type BGCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
+// +kubebuilder:validation:XValidation:rule="!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="audit logging needs the Bestgres database image, not one that runs as root"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
 	// Multiple instances will configure themselves as a Patroni HA cluster
@@ -81,6 +82,10 @@ type BGClusterSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// Record who read or changed what, with pgAudit, in the log of the database pods. The log is then in
+	// JSON. Changing this restarts the instances one after the other.
+	// +kubebuilder:validation:Optional
+	Audit *AuditSpec `json:"audit,omitempty"`
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
@@ -177,6 +182,9 @@ const (
 	// ConditionBootstrapped tells whether spec.bootstrapSQL succeeded. It runs only once, so this
 	// stays false after a failure. Only set for clusters that have bootstrap SQL.
 	ConditionBootstrapped = "Bootstrapped"
+	// ConditionAudited is true while all instances record what spec.audit asks for. Only set for
+	// clusters with audit logging.
+	ConditionAudited = "Audited"
 )
 
 // BGClusterStatus defines the observed state of BGCluster
@@ -304,6 +312,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Restore = in.Restore.DeepCopy()
 	out.Standby = in.Standby.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)
+	out.Audit = in.Audit.DeepCopy()
 	out.Pooler = in.Pooler.DeepCopy()
 }
 

@@ -135,6 +135,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 
 Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
 
+## Audit logging
+
+Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. See [Audit logging](./docs/audit.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
@@ -208,6 +212,7 @@ make test
 - [x] add support for [pgupgrades](./docs/operations.md#upgrade-to-a-new-major-version)
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
+- [x] add audit logging ([guide](./docs/audit.md))
 
 Prompt:
 

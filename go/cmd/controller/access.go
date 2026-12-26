@@ -66,9 +66,11 @@ func (a *accessManager) update(ctx context.Context) {
 	a.pooler = true
 }
 
-// secretStatements keeps passwords in the statements after it out of the server log
+// secretStatements keeps passwords in the statements after it out of the server log. The audit log still
+// has entries for them, but without the text.
 const secretStatements = `
 SET log_statement = 'none';
+SET pgaudit.log_statement = off;
 SET log_min_duration_statement = -1;
 SET log_min_error_statement = 'panic';`
 

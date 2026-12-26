@@ -95,6 +95,8 @@ jobs:
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
+          - {test: audit}
+          - {test: audit-sharded}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}
@@ -113,7 +115,7 @@ jobs:
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
-          if [[ "${{ matrix.test }}" = upgrade* ]]; then
+          if [[ "${{ matrix.test }}" = upgrade* || "${{ matrix.test }}" = audit ]]; then
             docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
           else
             docker tag "$POSTGRES_IMAGE" "$UPGRADE_IMAGE"
