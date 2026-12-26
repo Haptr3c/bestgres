@@ -149,6 +149,10 @@ Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. S
 
 By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
 
+## FIPS 140-3
+
+`fips: true` in the chart switches to images in which FIPS 140-3 validated modules do the cryptography. See [what this covers and what it does not](./docs/fips.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).

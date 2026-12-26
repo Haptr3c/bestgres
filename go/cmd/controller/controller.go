@@ -4,6 +4,7 @@ package controller
 
 import (
 	"bestgres/certs"
+	"bestgres/fips"
 	"bestgres/volumelock"
 	"context"
 	"log"
@@ -35,6 +36,7 @@ func RunController() {
 		}
 		superviseSelf()
 	}
+	fips.RequireProvider()
 
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)

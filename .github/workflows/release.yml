@@ -60,19 +60,23 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build
         run: |
-          for arch in arm64 amd64; do
+          for arch in arm64 amd64; do for suffix in '' -fips; do
             docker buildx build --pull --load --platform "linux/$arch" --provenance=false \
+              ${suffix:+--build-arg GOFIPS140=v1.26.0} \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label org.opencontainers.image.licenses=Apache-2.0 \
-              -t "operator:$arch" go
-            docker image inspect "operator:$arch" --format '{{.Architecture}}' | grep -qx "$arch"
-          done
+              -t "operator:$arch$suffix" go
+            docker image inspect "operator:$arch$suffix" --format '{{.Architecture}}' | grep -qx "$arch"
+          done; done
+          # The chart adds -fips to both tags, so the database image needs that tag as well
+          database=$(sed -n 's/^databaseImage: //p' "$CHART_DIR/values.yaml")
+          docker buildx imagetools inspect "$database-fips" > /dev/null
       - name: Scan and write the SBOM
         run: |
           set -o pipefail
-          for arch in arm64 amd64; do
+          for arch in arm64 amd64 arm64-fips amd64-fips; do
             images/postgres/scan.sh "operator:$arch" "scan/$arch" k8s.io/client-go | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Package
@@ -83,7 +87,7 @@ jobs:
           for crd in "$CHART_DIR"/crds/*.yaml; do echo ---; cat "$crd"; done > dist/crds.yaml
           cp scan/amd64/sbom.spdx.json dist/operator-sbom.spdx.json
           cat "docs/release-notes/$VERSION.md" > highlights.md
-          docker save operator:amd64 operator:arm64 | gzip > images.tar.gz
+          docker save operator:amd64 operator:arm64 operator:amd64-fips operator:arm64-fips | gzip > images.tar.gz
       # The database image is the published one that the chart names, as for a user
       - name: Quickstart
         run: |
@@ -117,6 +121,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     outputs:
       digest: ${{ steps.image.outputs.digest }}
+      digest-fips: ${{ steps.image.outputs.digest-fips }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -132,15 +137,18 @@ jobs:
         run: |
           set -euo pipefail
           docker load -i images.tar.gz
-          for arch in amd64 arm64; do
-            docker tag "operator:$arch" "$REGISTRY/operator:$VERSION-$arch"
-            docker push "$REGISTRY/operator:$VERSION-$arch"
+          for suffix in '' -fips; do
+            tag="$VERSION$suffix"
+            for arch in amd64 arm64; do
+              docker tag "operator:$arch$suffix" "$REGISTRY/operator:$tag-$arch"
+              docker push "$REGISTRY/operator:$tag-$arch"
+            done
+            docker buildx imagetools create \
+              -t "$REGISTRY/operator:$tag" "$REGISTRY/operator:$tag-amd64" "$REGISTRY/operator:$tag-arm64"
+            digest=$(docker buildx imagetools inspect "$REGISTRY/operator:$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ "$digest" == sha256:* ]]
+            echo "digest$suffix=$digest" >> "$GITHUB_OUTPUT"
           done
-          docker buildx imagetools create \
-            -t "$REGISTRY/operator:$VERSION" "$REGISTRY/operator:$VERSION-amd64" "$REGISTRY/operator:$VERSION-arm64"
-          digest=$(docker buildx imagetools inspect "$REGISTRY/operator:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
-          [[ "$digest" == sha256:* ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Push the chart
         id: chart
         run: |
@@ -153,6 +161,12 @@ jobs:
         with:
           subject-name: ${{ env.REGISTRY }}/operator
           subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/operator
+          subject-digest: ${{ steps.image.outputs.digest-fips }}
           push-to-registry: true
           create-storage-record: false
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -182,9 +196,11 @@ jobs:
         run: |
           set -euo pipefail
           database=$(sed -n 's/^databaseImage: //p' "$CHART_DIR/values.yaml")
-          docker run --rm --read-only --cap-drop ALL --network none --entrypoint postgres "$database" --version
-          # The init mode copies the operator, which shows that the binary runs
-          docker run --rm --read-only --cap-drop ALL --network none --tmpfs /app:mode=1777 -e MODE=init "$REGISTRY/operator:$VERSION"
+          for suffix in '' -fips; do
+            docker run --rm --read-only --cap-drop ALL --network none --entrypoint postgres "$database$suffix" --version
+            # The init mode copies the operator, which shows that the binary runs
+            docker run --rm --read-only --cap-drop ALL --network none --tmpfs /app:mode=1777 -e MODE=init "$REGISTRY/operator:$VERSION$suffix"
+          done
       - name: Quickstart
         if: matrix.arch == 'amd64'
         run: |
@@ -204,6 +220,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       DIGEST: ${{ needs.publish.outputs.digest }}
+      DIGEST_FIPS: ${{ needs.publish.outputs.digest-fips }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -225,6 +242,7 @@ jobs:
           |---|---|
           | Operator image | \`$REGISTRY/operator:$VERSION@$DIGEST\` |
           | Database image | \`$database\` |
+          | With \`fips: true\` | \`$REGISTRY/operator:$VERSION-fips@$DIGEST_FIPS\`, \`$database-fips\` |
           NOTES
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Bestgres $VERSION" --notes-file notes.md --generate-notes

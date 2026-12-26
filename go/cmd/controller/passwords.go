@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/pbkdf2"
@@ -157,6 +158,10 @@ func setCitusPassword(ctx context.Context, password string) error {
 // passwordMatches compares a password with what Postgres stores for the role
 func passwordMatches(stored string, role roleCredentials) bool {
 	if hash, found := strings.CutPrefix(stored, "md5"); found {
+		// Postgres cannot check these in FIPS mode, so replace them
+		if fips140.Enabled() {
+			return false
+		}
 		sum := md5.Sum([]byte(role.password + role.name))
 		return hash == hex.EncodeToString(sum[:])
 	}

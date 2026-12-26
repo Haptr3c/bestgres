@@ -50,6 +50,13 @@ class BuildConfig(unittest.TestCase):
         self.assertNotEqual(password, self.build(PGPASSWORD_SUPERUSER="other")["restapi"]["authentication"]["password"])
         self.assertNotIn("su", password)
 
+    def test_fips_mode_uses_only_algorithms_of_the_module(self):
+        name = "pgcrypto.builtin_crypto_enabled"
+        self.assertNotIn(name, self.build()["postgresql"]["parameters"])
+        parameters = self.build(BESTGRES_FIPS="1")["postgresql"]["parameters"]
+        self.assertEqual(parameters[name], "fips")
+        self.assertEqual(parameters["ssl_groups"], "prime256v1:secp384r1")
+
     def test_ipv6(self):
         self.assertEqual(self.build()["restapi"]["listen"], "0.0.0.0:8008")
         config = self.build(POD_IP="fd00::5")
