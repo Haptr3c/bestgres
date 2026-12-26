@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"reflect"
 
 	bestgresv1 "bestgres/api/v1"
@@ -56,13 +57,21 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 	if err := r.Get(ctx, client.ObjectKey{Name: credentialsSecretName(bgCluster), Namespace: bgCluster.Namespace}, credentials); err != nil {
 		return fmt.Errorf("reading the credentials: %w", err)
 	}
-	config := pgbouncer.Config(bgCluster.Spec.Pooler, fmt.Sprintf("%s.%s.svc", bgCluster.Name, bgCluster.Namespace))
+	config := pgbouncer.Config(bgCluster.Spec.Pooler, fmt.Sprintf("%s.%s.svc", bgCluster.Name, bgCluster.Namespace), bgCluster.Spec.Authentication != nil)
 	users := pgbouncer.Users(string(credentials.Data[poolerPasswordKey]))
 	hash := sha256.Sum256([]byte(config + users))
 
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	data, err := r.poolerAuthentication(ctx, bgCluster, secret.Data)
+	if err != nil {
+		return err
+	}
 	if err := r.apply(ctx, bgCluster, secret, func() {
 		secret.Labels = poolerLabels(bgCluster)
 		secret.Data = map[string][]byte{pgbouncer.ConfigKey: []byte(config), pgbouncer.UsersKey: []byte(users)}
+		maps.Copy(secret.Data, data)
 	}); err != nil {
 		return err
 	}

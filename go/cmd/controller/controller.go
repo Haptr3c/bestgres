@@ -47,6 +47,8 @@ func RunController() {
 	data := newDataDirectory(c, bgCluster)
 	retry("check the data directory", data.prepare)
 
+	newSSOManager(c, bgCluster).start(bgCluster)
+
 	// then we run the main container command
 	exited := startContainerCommand(bgCluster)
 	go func() {

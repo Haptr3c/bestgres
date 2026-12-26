@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -23,6 +25,9 @@ import (
 // drainDelay is how long new connections are still accepted after the pod was told to stop, because
 // the Service needs a moment to stop sending them here
 const drainDelay = 5 * time.Second
+
+// filesInterval is how often the files with users and certificates are checked for changes
+const filesInterval = 5 * time.Second
 
 // RunPooler runs PgBouncer until it ends
 func RunPooler() {
@@ -52,12 +57,43 @@ func RunPooler() {
 		}
 	}()
 	go serveMetrics()
+	go watchFiles(func() error { return cmd.Process.Signal(syscall.SIGHUP) })
 
 	err := cmd.Wait()
 	if err != nil {
 		log.Printf("PgBouncer ended: %v", err)
 	}
 	os.Exit(max(cmd.ProcessState.ExitCode(), 0))
+}
+
+// watchFiles tells PgBouncer to read its files again when one of them has changed. That can be a rule
+// for a user, or a certificate. A change of pgbouncer.ini replaces the pods.
+func watchFiles(reload func() error) {
+	for loaded := hashFiles(pgbouncer.ConfigDir); ; time.Sleep(filesInterval) {
+		current := hashFiles(pgbouncer.ConfigDir)
+		if current == loaded {
+			continue
+		}
+		log.Println("The files have changed, reloading PgBouncer")
+		if err := reload(); err != nil {
+			log.Printf("Failed to reload PgBouncer: %v", err)
+			continue
+		}
+		loaded = current
+	}
+}
+
+func hashFiles(directory string) string {
+	hash := sha256.New()
+	files, _ := filepath.Glob(filepath.Join(directory, "*"))
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(hash, "%q%q", file, data)
+	}
+	return string(hash.Sum(nil))
 }
 
 // writeCertificate creates a self-signed certificate. It encrypts traffic, but does not prove the

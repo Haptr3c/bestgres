@@ -95,6 +95,7 @@ jobs:
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
+          - {test: sso}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}
@@ -106,6 +107,7 @@ jobs:
       NEXT_IMAGE: bestgres/postgres:e2e-next
       UPGRADE_IMAGE: bestgres/postgres:e2e-19
       S3_IMAGE: bestgres/seaweedfs:e2e
+      DEX_IMAGE: bestgres/dex:e2e
     steps:
       - uses: actions/checkout@v4
       - name: Build images
@@ -120,10 +122,11 @@ jobs:
           fi
           # kind cannot load a multi-platform image of which only one platform was pulled
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
+          echo "FROM dexidp/dex:v2.44.0" | docker build --provenance=false -t "$DEX_IMAGE" -
       - name: Create cluster
         run: |
           kind create cluster --wait 120s
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
+          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE" "$DEX_IMAGE"
       - name: Install operator
         run: |
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e

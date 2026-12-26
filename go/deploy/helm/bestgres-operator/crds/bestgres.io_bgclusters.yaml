@@ -60,6 +60,100 @@ spec:
           spec:
             description: BGClusterSpec defines the desired state of BGCluster
             properties:
+              authentication:
+                description: Single sign-on. Setting this up restarts the instances
+                  one after the other.
+                properties:
+                  clientCertificates:
+                    description: Logins with TLS client certificates
+                    properties:
+                      caSecret:
+                        description: |-
+                          The CA that issues the certificates of the users. The common name of a certificate is the
+                          identity of the user, so use a CA that checks it, and not one that also signs for others.
+                        properties:
+                          key:
+                            default: ca.crt
+                            description: Key of the certificates in PEM format
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - caSecret
+                    type: object
+                  oauth:
+                    description: Logins with access tokens of an identity provider.
+                      Needs PostgreSQL 18 or newer.
+                    properties:
+                      audience:
+                        description: |-
+                          Tokens must be made for this audience. Use one of its own for the database, so that nobody can
+                          log in with a token that was made for another application.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      caSecret:
+                        description: CA of the identity provider's server. The default
+                          are the public CAs in the database image.
+                        properties:
+                          key:
+                            default: ca.crt
+                            description: Key of the certificates in PEM format
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      issuer:
+                        description: |-
+                          URL of the identity provider, exactly as it is in its tokens. The database pods fetch
+                          <issuer>/.well-known/openid-configuration and the keys that are named there.
+                        maxLength: 512
+                        pattern: ^https://[^\s"?#,]+$
+                        type: string
+                      requiredScopes:
+                        description: |-
+                          Scopes that must be in the token, in the claim scope or scp. They are not always spelled like
+                          the ones that clients ask for.
+                        items:
+                          maxLength: 256
+                          minLength: 1
+                          type: string
+                        maxItems: 16
+                        type: array
+                      scopes:
+                        default:
+                        - openid
+                        description: Scopes that clients such as psql ask the identity
+                          provider for
+                        items:
+                          maxLength: 256
+                          pattern: ^[!#-\[\]-~]+$
+                          type: string
+                        maxItems: 16
+                        minItems: 1
+                        type: array
+                      usernameClaim:
+                        default: sub
+                        description: |-
+                          Claim that holds the identity of the user. Choose one that users cannot change themselves and
+                          that is never given to somebody else.
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                    required:
+                    - audience
+                    - issuer
+                    type: object
+                type: object
               backup:
                 description: Continuous backup to object storage
                 properties:
@@ -671,6 +765,43 @@ spec:
                   rule: '!oldSelf.promote || self.promote'
                 - message: force only works together with promote
                   rule: '!has(self.force) || !self.force || self.promote'
+              users:
+                items:
+                  description: UserSpec is a placeholder until the branch with managed
+                    users is merged
+                  properties:
+                    identities:
+                      description: |-
+                        Who may log in as this user, for the logins certificate and oauth: the common name of the
+                        certificate, or the value of the token's claim. The default is the name of the user.
+                      items:
+                        maxLength: 256
+                        minLength: 1
+                        pattern: ^[^/\x00-\x1f\x7f][^\x00-\x1f\x7f]*$
+                        type: string
+                      maxItems: 100
+                      type: array
+                    login:
+                      default: password
+                      description: How the user logs in
+                      enum:
+                      - password
+                      - none
+                      - certificate
+                      - oauth
+                      type: string
+                    name:
+                      maxLength: 61
+                      pattern: ^[a-z_][a-z0-9_]*$
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 500
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               volumeSpec:
                 description: VolumeSpec defines the volume configuration
                 properties:
@@ -700,6 +831,14 @@ spec:
             - message: standby can only be removed after the cluster was promoted.
                 Set standby.promote to promote it
               rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+            - message: users with the login oauth need authentication.oauth
+              rule: '!has(self.users) || !self.users.exists(u, has(u.login) && u.login
+                == ''oauth'') || (has(self.authentication) && has(self.authentication.oauth))'
+            - message: users with the login certificate need authentication.clientCertificates
+              rule: '!has(self.users) || !self.users.exists(u, has(u.login) && u.login
+                == ''certificate'') || (has(self.authentication) && has(self.authentication.clientCertificates))'
+            - message: authentication needs the Bestgres database image
+              rule: '!has(self.authentication) || !has(self.image.runAsRoot) || !self.image.runAsRoot'
           status:
             description: BGClusterStatus defines the observed state of BGCluster
             properties:

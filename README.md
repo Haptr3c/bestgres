@@ -135,6 +135,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 
 Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
 
+## Single sign-on
+
+Let people and applications log in with tokens from your identity provider or with client certificates, instead of shared passwords. See [Single sign-on](./docs/single-sign-on.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).

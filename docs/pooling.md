@@ -15,6 +15,7 @@ spec:
 Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with the same user and password. For a sharded cluster, set `coordinator.pooler` and connect to `<name>-coordinator-pooler`.
 
 - **Users** need no setup. PgBouncer looks up each user in the database, so new users and passwords work at once.
+- **[Single sign-on](./single-sign-on.md)** works with client certificates, but not with OAuth, which PgBouncer does not support. OAuth users have to connect to the Service `<name>`.
 - **Superusers and replication users** cannot log in through the pooler. Use the Service `<name>` for administration.
 - **Failover:** the pooler follows the primary, and clients wait in the meantime. Transactions that were running are lost, as without a pooler.
 - **Placement** follows `scheduling` of the cluster, but `spread` is only a preference.
@@ -27,6 +28,8 @@ Citus nodes log in to each other as the user who runs the query, and need the pa
 ```sql
 INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) VALUES (0, 'app', 'password=<password>');
 ```
+
+Users with [single sign-on](./single-sign-on.md) do not need this. The nodes use certificates for them.
 
 ## Transaction mode
 

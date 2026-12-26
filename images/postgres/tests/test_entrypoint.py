@@ -32,6 +32,13 @@ class BuildConfig(unittest.TestCase):
             if rule.startswith("host"):
                 self.assertTrue(rule.endswith("scram-sha-256"), rule)
 
+    def test_rules_for_single_sign_on_come_before_passwords(self):
+        config = self.build()["postgresql"]
+        self.assertEqual(config["pg_hba"][0], "include_if_exists /run/postgresql/sso_hba.conf")
+        self.assertEqual(config["pg_ident"], ["include_if_exists /run/postgresql/sso_ident.conf"])
+        self.assertNotIn("ssl_ca_file", config["parameters"])
+        self.assertEqual(self.build(SSL_CA_FILE="/ca.crt")["postgresql"]["parameters"]["ssl_ca_file"], "/ca.crt")
+
     def test_unsafe_api_calls_are_limited_to_members(self):
         restapi = self.build()["restapi"]
         self.assertTrue(restapi["allowlist_include_members"])

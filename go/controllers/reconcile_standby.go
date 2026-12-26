@@ -79,7 +79,8 @@ func ownerOf(object client.Object, kind string) []ctrl.Request {
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: object.GetNamespace()}}}
 }
 
-// clustersOfSecret finds the owner of a Secret, and the standbys that wait for their source's passwords
+// clustersOfSecret finds the owner of a Secret, the standbys that wait for their source's passwords,
+// and the clusters that use it as a CA
 func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
 	requests := ownerOf(secret, "BGCluster")
 	clusters := &bestgresv1.BGClusterList{}
@@ -88,7 +89,8 @@ func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret clien
 		return requests
 	}
 	for i := range clusters.Items {
-		if standby := clusters.Items[i].Spec.Standby; standby != nil && standby.CredentialsSecret == secret.GetName() {
+		standby := clusters.Items[i].Spec.Standby
+		if standby != nil && standby.CredentialsSecret == secret.GetName() || usesCASecret(&clusters.Items[i], secret.GetName()) {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
 		}
 	}

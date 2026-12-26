@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/sso"
 )
 
 const (
@@ -25,6 +26,12 @@ const (
 	// ConfigKey and UsersKey are the files in it
 	ConfigKey = "pgbouncer.ini"
 	UsersKey  = "userlist.txt"
+	// These are only there with single sign-on. The pooler reads them again when they change.
+	RulesKey             = "hba.conf"
+	IdentitiesKey        = "ident.conf"
+	UserCAKey            = "user-ca.crt"
+	ClientCertificateKey = "client.crt" // for logging in to the database
+	ClientKeyKey         = "client.key"
 
 	// RunDir holds the socket of the admin console and the certificate
 	RunDir          = "/run/pgbouncer"
@@ -36,7 +43,18 @@ const (
 func Name(cluster string) string { return cluster + "-pooler" }
 
 // Config returns pgbouncer.ini. host is the Service of the primary.
-func Config(pooler *bestgresv1.PoolerSpec, host string) string {
+func Config(pooler *bestgresv1.PoolerSpec, host string, singleSignOn bool) string {
+	authentication := "auth_type = scram-sha-256"
+	if singleSignOn {
+		// Without verify-full, PgBouncer does not ask for a certificate, but it checks the ones it gets.
+		// The rules then refuse users that need one.
+		authentication = fmt.Sprintf(`auth_type = hba
+auth_hba_file = %[1]s/%[2]s
+auth_ident_file = %[1]s/%[3]s
+client_tls_ca_file = %[1]s/%[4]s
+server_tls_cert_file = %[1]s/%[5]s
+server_tls_key_file = %[1]s/%[6]s`, ConfigDir, RulesKey, IdentitiesKey, UserCAKey, ClientCertificateKey, ClientKeyKey)
+	}
 	return fmt.Sprintf(`; Written by the Bestgres operator
 [databases]
 * = host=%s port=%d
@@ -53,7 +71,7 @@ max_prepared_statements = 200
 ; JDBC drivers send it, and it makes no difference
 ignore_startup_parameters = extra_float_digits
 
-auth_type = scram-sha-256
+%s
 auth_file = %s/%s
 auth_user = %s
 auth_dbname = %s
@@ -76,8 +94,26 @@ tcp_user_timeout = 25000
 
 log_connections = 0
 log_disconnections = 0
-`, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
+`, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections, authentication,
 		ConfigDir, UsersKey, User, AuthDatabase, User, CertificateFile, KeyFile)
+}
+
+// Rules returns the rules and the identities for users without a password. PgBouncer has no OAuth, so
+// it refuses those users.
+func Rules(users []sso.User, certificates bool) (rules, identities string) {
+	const mapName = "bestgres"
+	out, maps := &strings.Builder{}, &strings.Builder{}
+	for _, user := range users {
+		if user.Login == sso.Certificate && certificates {
+			fmt.Fprintf(out, "hostssl all %s all cert map=%s\n", sso.Quote(user.Name), mapName)
+			for _, identity := range user.Identities {
+				fmt.Fprintf(maps, "%s %s %s\n", mapName, sso.Quote(identity), sso.Quote(user.Name))
+			}
+		}
+		fmt.Fprintf(out, "host all %s all reject\n", sso.Quote(user.Name))
+	}
+	out.WriteString("host all all all scram-sha-256\n")
+	return out.String(), maps.String()
 }
 
 // Users returns userlist.txt

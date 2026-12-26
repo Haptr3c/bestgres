@@ -89,13 +89,16 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	wanted := int(wantedInstances(bgCluster))
 	initialized := bgCluster.Annotations[initializedAnnotation] == "true"
 
-	ready, bootstrapError := 0, ""
+	ready, bootstrapError, loginError := 0, "", ""
 	status.Primary = ""
 	problems := []string{}
 	for i := range state.pods {
 		pod := &state.pods[i]
 		if message := pod.Annotations[topology.BootstrapErrorAnnotation]; message != "" {
 			bootstrapError = message
+		}
+		if message := pod.Annotations[topology.LoginErrorAnnotation]; message != "" && loginError == "" {
+			loginError = "single sign-on on " + pod.Name + ": " + message
 		}
 		if !isPodReady(pod) {
 			problems = append(problems, podProblem(pod, state.claims))
@@ -206,6 +209,9 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		if !extension.Ready && message == "" {
 			message = "extension " + extension.Name + ": " + extension.Message
 		}
+	}
+	if message == "" {
+		message = loginError
 	}
 	status.Message = shorten(message)
 }
@@ -344,6 +350,7 @@ var podStateChanged = predicate.Funcs{
 		return before.Labels[roleLabel] != after.Labels[roleLabel] ||
 			before.Annotations[initializedAnnotation] != after.Annotations[initializedAnnotation] ||
 			before.Annotations[topology.BootstrapErrorAnnotation] != after.Annotations[topology.BootstrapErrorAnnotation] ||
+			before.Annotations[topology.LoginErrorAnnotation] != after.Annotations[topology.LoginErrorAnnotation] ||
 			isPodReady(before) != isPodReady(after) ||
 			podProblem(before, nil) != podProblem(after, nil)
 	},

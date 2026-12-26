@@ -20,6 +20,8 @@ const (
 	DatabaseAnnotation = "bgshardedcluster.bestgres.io/database"
 	// BootstrapErrorAnnotation on a pod holds the error of the bootstrap SQL it ran
 	BootstrapErrorAnnotation = "bgcluster.bestgres.io/bootstrap-error"
+	// LoginErrorAnnotation on a pod says why logins with certificates or OAuth do not work there
+	LoginErrorAnnotation = "bgcluster.bestgres.io/login-error"
 	// ClusterGenerationAnnotation on a StatefulSet is the generation of the BGCluster it was made from
 	ClusterGenerationAnnotation = "bgcluster.bestgres.io/generation"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart

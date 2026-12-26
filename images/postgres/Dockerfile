@@ -108,6 +108,12 @@ RUN mkdir -p /out \
       make -s -C /src/pg_repack && make -s -C /src/pg_repack install DESTDIR=/out; fi
 
 ########################################################################
+# Our library for OAuth logins. It asks the controller in the pod about each token.
+FROM postgres AS validator
+COPY validator/ /src/validator/
+RUN make -s -C /src/validator CFLAGS="${CFLAGS} -Wall -Werror" with_llvm=no install DESTDIR=/out
+
+########################################################################
 # Patroni, with every dependency pinned by hash. To build behind a proxy that
 # re-signs TLS, pass its CA with --secret id=ca_bundle,src=<file>.
 FROM postgres AS patroni
@@ -133,6 +139,7 @@ COPY --from=citus /out/ /out/
 COPY --from=pgbackrest /out/ /out/
 COPY --from=pgbouncer /out/ /out/
 COPY --from=pgrepack /out/ /out/
+COPY --from=validator /out/ /out/
 COPY --from=patroni /opt/patroni/ /out/opt/patroni/
 RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cd "/out${PG_PREFIX}" \
