@@ -139,6 +139,10 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
 
+## Security
+
+Report a vulnerability as described in the [security policy](./SECURITY.md). The [threat model](./docs/security/threat-model.md) says what Bestgres protects against and what it does not. For audits, [the list of controls](./docs/security/controls.md) relates it to CIS, STIG, SOC 2, HIPAA and PCI DSS, with the gaps. Bestgres itself is not certified for any of them.
+
 ## Testing
 
 `make test` runs the unit tests and a part of the [recovery tests](./docs/recovery-tests.md). Those run the operator against a simulated cluster where it crashes, reads old data and loses requests at random, and check that no data is lost and that everything recovers. `test/e2e` has the tests for a real cluster.
