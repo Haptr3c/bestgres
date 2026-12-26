@@ -1,0 +1,346 @@
+Compute SHA-2, HMAC, PBKDF2 and random bytes with OpenSSL. PgBouncer itself uses
+OpenSSL for TLS and MD5 only, and has its own code for SCRAM passwords. That is not
+part of a FIPS 140-3 module, and nothing would show that it is in use.
+
+diff --git a/meson.build b/meson.build
+index 8e9438e..1bb629a 100644
+--- a/meson.build
++++ b/meson.build
+@@ -573,12 +573,10 @@ pgbouncer_sources = files(
+   'src/varcache.c',
+   'src/common/base64.c',
+   'src/common/bool.c',
+-  'src/common/cryptohash.c',
+-  'src/common/hmac.c',
++  'src/common/crypto_openssl.c',
+   'src/common/pgstrcasecmp.c',
+   'src/common/saslprep.c',
+   'src/common/scram-common.c',
+-  'src/common/sha2.c',
+   'src/common/string.c',
+   'src/common/unicode_norm.c',
+   'src/common/wchar.c',
+diff --git a/src/common/crypto_openssl.c b/src/common/crypto_openssl.c
+new file mode 100644
+index 0000000..3075178
+--- /dev/null
++++ b/src/common/crypto_openssl.c
+@@ -0,0 +1,175 @@
++/*
++ * SHA-2 and HMAC for SCRAM, computed by OpenSSL.
++ *
++ * Replaces cryptohash.c, hmac.c and sha2.c, behind the same functions.
++ */
++
++#include "common/postgres_compat.h"
++
++#include <openssl/core_names.h>
++#include <openssl/err.h>
++#include <openssl/evp.h>
++#include <openssl/params.h>
++
++#include "common/cryptohash.h"
++#include "common/hmac.h"
++
++struct pg_cryptohash_ctx {
++	const EVP_MD *md;
++	EVP_MD_CTX *evp;
++	const char *error;
++};
++
++struct pg_hmac_ctx {
++	const EVP_MD *md;
++	EVP_MAC_CTX *hmac;
++	const char *error;
++};
++
++static const EVP_MD *digest(pg_cryptohash_type type)
++{
++	switch (type) {
++	case PG_SHA224:
++		return EVP_sha224();
++	case PG_SHA256:
++		return EVP_sha256();
++	case PG_SHA384:
++		return EVP_sha384();
++	case PG_SHA512:
++		return EVP_sha512();
++	}
++	return NULL;
++}
++
++/* Returns what the callers expect: 0 on success, -1 on failure */
++static int result(int status, const char **error)
++{
++	if (status == 1)
++		return 0;
++	*error = ERR_reason_error_string(ERR_get_error());
++	if (*error == NULL)
++		*error = "OpenSSL failure";
++	ERR_clear_error();
++	return -1;
++}
++
++pg_cryptohash_ctx *pg_cryptohash_create(pg_cryptohash_type type)
++{
++	pg_cryptohash_ctx *ctx = calloc(1, sizeof(*ctx));
++
++	if (ctx == NULL)
++		return NULL;
++	ctx->md = digest(type);
++	ctx->evp = EVP_MD_CTX_new();
++	if (ctx->evp == NULL) {
++		free(ctx);
++		return NULL;
++	}
++	ERR_clear_error();
++	return ctx;
++}
++
++int pg_cryptohash_init(pg_cryptohash_ctx *ctx)
++{
++	if (ctx == NULL)
++		return -1;
++	return result(EVP_DigestInit_ex(ctx->evp, ctx->md, NULL), &ctx->error);
++}
++
++int pg_cryptohash_update(pg_cryptohash_ctx *ctx, const uint8 *data, size_t len)
++{
++	if (ctx == NULL)
++		return -1;
++	return result(EVP_DigestUpdate(ctx->evp, data, len), &ctx->error);
++}
++
++int pg_cryptohash_final(pg_cryptohash_ctx *ctx, uint8 *dest, size_t len)
++{
++	if (ctx == NULL)
++		return -1;
++	if (len < (size_t) EVP_MD_get_size(ctx->md)) {
++		ctx->error = "destination buffer too small";
++		return -1;
++	}
++	return result(EVP_DigestFinal_ex(ctx->evp, dest, NULL), &ctx->error);
++}
++
++void pg_cryptohash_free(pg_cryptohash_ctx *ctx)
++{
++	if (ctx == NULL)
++		return;
++	EVP_MD_CTX_free(ctx->evp);
++	free(ctx);
++}
++
++const char *pg_cryptohash_error(pg_cryptohash_ctx *ctx)
++{
++	if (ctx == NULL)
++		return "out of memory";
++	return ctx->error ? ctx->error : "success";
++}
++
++pg_hmac_ctx *pg_hmac_create(pg_cryptohash_type type)
++{
++	pg_hmac_ctx *ctx = calloc(1, sizeof(*ctx));
++	EVP_MAC *mac;
++
++	if (ctx == NULL)
++		return NULL;
++	ctx->md = digest(type);
++	mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
++	ctx->hmac = EVP_MAC_CTX_new(mac);
++	EVP_MAC_free(mac);
++	if (ctx->hmac == NULL) {
++		free(ctx);
++		return NULL;
++	}
++	ERR_clear_error();
++	return ctx;
++}
++
++int pg_hmac_init(pg_hmac_ctx *ctx, const uint8 *key, size_t len)
++{
++	OSSL_PARAM params[2];
++
++	if (ctx == NULL)
++		return -1;
++	params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char *) EVP_MD_get0_name(ctx->md), 0);
++	params[1] = OSSL_PARAM_construct_end();
++	return result(EVP_MAC_init(ctx->hmac, key, len, params), &ctx->error);
++}
++
++int pg_hmac_update(pg_hmac_ctx *ctx, const uint8 *data, size_t len)
++{
++	if (ctx == NULL)
++		return -1;
++	return result(EVP_MAC_update(ctx->hmac, data, len), &ctx->error);
++}
++
++int pg_hmac_final(pg_hmac_ctx *ctx, uint8 *dest, size_t len)
++{
++	size_t written;
++
++	if (ctx == NULL)
++		return -1;
++	if (len < (size_t) EVP_MD_get_size(ctx->md)) {
++		ctx->error = "destination buffer too small";
++		return -1;
++	}
++	return result(EVP_MAC_final(ctx->hmac, dest, &written, len), &ctx->error);
++}
++
++void pg_hmac_free(pg_hmac_ctx *ctx)
++{
++	if (ctx == NULL)
++		return;
++	EVP_MAC_CTX_free(ctx->hmac);
++	free(ctx);
++}
++
++const char *pg_hmac_error(pg_hmac_ctx *ctx)
++{
++	if (ctx == NULL)
++		return "out of memory";
++	return ctx->error ? ctx->error : "success";
++}
+diff --git a/src/common/scram-common.c b/src/common/scram-common.c
+index 88900f2..55c3565 100644
+--- a/src/common/scram-common.c
++++ b/src/common/scram-common.c
+@@ -15,6 +15,12 @@
+  */
+ #include "common/postgres_compat.h"
+ 
++#include <openssl/core_names.h>
++#include <openssl/err.h>
++#include <openssl/evp.h>
++#include <openssl/kdf.h>
++#include <openssl/params.h>
++
+ #include "common/base64.h"
+ #include "common/hmac.h"
+ #include "common/scram-common.h"
+@@ -32,65 +38,53 @@ scram_SaltedPassword(const char *password,
+ 					 const uint8 *salt, int saltlen, int iterations,
+ 					 uint8 *result, const char **errstr)
+ {
+-	int			password_len = strlen(password);
+-	uint32		one = pg_hton32(1);
+-	int			i,
+-				j;
+-	uint8		Ui[SCRAM_MAX_KEY_LEN];
+-	uint8		Ui_prev[SCRAM_MAX_KEY_LEN];
+-	pg_hmac_ctx *hmac_ctx = pg_hmac_create(hash_type);
+-
+-	if (hmac_ctx == NULL)
++	EVP_KDF    *kdf = EVP_KDF_fetch(NULL, "PBKDF2", NULL);
++	EVP_KDF_CTX *ctx = EVP_KDF_CTX_new(kdf);
++	unsigned int count = iterations;
++	char	   *digest = NULL;
++	OSSL_PARAM	params[5];
++	int			status;
++
++	EVP_KDF_free(kdf);
++	switch (hash_type)
+ 	{
+-		*errstr = pg_hmac_error(NULL);	/* returns OOM */
+-		return -1;
++		case PG_SHA224:
++			digest = "SHA2-224";
++			break;
++		case PG_SHA256:
++			digest = "SHA2-256";
++			break;
++		case PG_SHA384:
++			digest = "SHA2-384";
++			break;
++		case PG_SHA512:
++			digest = "SHA2-512";
++			break;
+ 	}
+-
+-	/*
+-	 * Iterate hash calculation of HMAC entry using given salt.  This is
+-	 * essentially PBKDF2 (see RFC2898) with HMAC() as the pseudorandom
+-	 * function.
+-	 */
+-
+-	/* First iteration */
+-	if (pg_hmac_init(hmac_ctx, (uint8 *) password, password_len) < 0 ||
+-		pg_hmac_update(hmac_ctx, salt, saltlen) < 0 ||
+-		pg_hmac_update(hmac_ctx, (uint8 *) &one, sizeof(uint32)) < 0 ||
+-		pg_hmac_final(hmac_ctx, Ui_prev, key_length) < 0)
++	if (ctx == NULL || digest == NULL)
+ 	{
+-		*errstr = pg_hmac_error(hmac_ctx);
+-		pg_hmac_free(hmac_ctx);
++		EVP_KDF_CTX_free(ctx);
++		*errstr = _("PBKDF2 is not available");
+ 		return -1;
+ 	}
+ 
+-	memcpy(result, Ui_prev, key_length);
++	params[0] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0);
++	params[1] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, (char *) password, strlen(password));
++	params[2] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (uint8 *) salt, saltlen);
++	params[3] = OSSL_PARAM_construct_uint(OSSL_KDF_PARAM_ITER, &count);
++	params[4] = OSSL_PARAM_construct_end();
+ 
+-	/* Subsequent iterations */
+-	for (i = 1; i < iterations; i++)
++	ERR_clear_error();
++	status = EVP_KDF_derive(ctx, result, key_length, params);
++	EVP_KDF_CTX_free(ctx);
++	if (status <= 0)
+ 	{
+-#ifndef FRONTEND
+-		/*
+-		 * Make sure that this is interruptible as scram_iterations could be
+-		 * set to a large value.
+-		 */
+-		CHECK_FOR_INTERRUPTS();
+-#endif
+-
+-		if (pg_hmac_init(hmac_ctx, (uint8 *) password, password_len) < 0 ||
+-			pg_hmac_update(hmac_ctx, (uint8 *) Ui_prev, key_length) < 0 ||
+-			pg_hmac_final(hmac_ctx, Ui, key_length) < 0)
+-		{
+-			*errstr = pg_hmac_error(hmac_ctx);
+-			pg_hmac_free(hmac_ctx);
+-			return -1;
+-		}
+-
+-		for (j = 0; j < key_length; j++)
+-			result[j] ^= Ui[j];
+-		memcpy(Ui_prev, Ui, key_length);
++		*errstr = ERR_reason_error_string(ERR_get_error());
++		if (*errstr == NULL)
++			*errstr = _("PBKDF2 failed");
++		ERR_clear_error();
++		return -1;
+ 	}
+-
+-	pg_hmac_free(hmac_ctx);
+ 	return 0;
+ }
+ 
+diff --git a/src/util.c b/src/util.c
+index b280a7e..0832cc9 100644
+--- a/src/util.c
++++ b/src/util.c
+@@ -30,6 +30,7 @@
+ #ifdef USUAL_LIBSSL_FOR_TLS
+ #include <openssl/err.h>
+ #include <openssl/evp.h>
++#include <openssl/rand.h>
+ #endif
+ 
+ int log_socket_prefix(enum LogLevel lev, void *ctx, char *dst, unsigned int dstlen)
+@@ -155,7 +156,8 @@ failed:
+ /* wrapped for getting random bytes */
+ void get_random_bytes(uint8_t *dest, int len)
+ {
+-	csrandom_bytes(dest, len);
++	if (RAND_bytes(dest, len) != 1)
++		fatal("OpenSSL returned no random bytes: %s", ERR_error_string(ERR_get_error(), NULL));
+ }
+ 
+ /* set needed socket options */
