@@ -16,9 +16,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 )
 
 // BGClusterReconciler reconciles a BGCluster object
@@ -44,7 +47,7 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets;deployments,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=pods;services;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
@@ -157,6 +160,18 @@ func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
 }
 
+var createdOrDeleted = predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }}
+
+// bgClusterOfBackup and coordinatorOfRestorePoint map to the BGCluster whose Role lists the name
+func bgClusterOfBackup(_ context.Context, backup client.Object) []ctrl.Request {
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: backup.(*bestgresv1.BGBackup).Spec.BGCluster, Namespace: backup.GetNamespace()}}}
+}
+
+func coordinatorOfRestorePoint(_ context.Context, point client.Object) []ctrl.Request {
+	name := topology.CoordinatorName(point.(*bestgresv1.BGRestorePoint).Spec.BGShardedCluster)
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: point.GetNamespace()}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -170,6 +185,8 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfSecret)).
+		Watches(&bestgresv1.BGBackup{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfBackup), builder.WithPredicates(createdOrDeleted)).
+		Watches(&bestgresv1.BGRestorePoint{}, handler.EnqueueRequestsFromMapFunc(coordinatorOfRestorePoint), builder.WithPredicates(createdOrDeleted)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(podStateChanged)).
 		Complete(r)
 }
