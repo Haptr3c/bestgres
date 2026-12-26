@@ -38,6 +38,7 @@ def forget_members(connstring):
         if not cursor.fetchone():
             return
         cursor.execute("SET log_statement = 'none'")
+        cursor.execute("SET pgaudit.log_statement = off")
         cursor.execute("SET log_min_error_statement = 'panic'")
         # Patroni does this for new clusters, but not for restored ones
         cursor.execute(
@@ -66,6 +67,7 @@ def main():
     connection = psycopg2.connect(sys.argv[1])
     with connection, connection.cursor() as cursor:
         cursor.execute("SET log_statement = 'none'")
+        cursor.execute("SET pgaudit.log_statement = off")
         cursor.execute("SET log_min_error_statement = 'panic'")
         # A cluster restored from a backup already has the role, with the source cluster's password
         cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (user,))
