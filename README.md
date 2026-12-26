@@ -139,11 +139,11 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 
 ## Users and passwords
 
-List the database users of a cluster in `spec.users`. Bestgres creates them with only the rights you give them, writes their logins to Secrets, and changes passwords on a schedule while applications keep running. Passwords can also come from Vault or another secret store. See [Users and passwords](./docs/users.md).
+List the database users of a cluster in `spec.users`. Bestgres creates them with only the rights you give them, writes their logins to Secrets, and changes passwords on a schedule while applications keep running. Passwords can also come from [HashiCorp Vault](./docs/vault.md) directly, or from another secret store. See [Users and passwords](./docs/users.md).
 
 ## Encryption
 
-Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
+Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager, for Vault and for your own certificates.
 
 ## Audit logging
 
@@ -234,6 +234,7 @@ make test
 - [x] add support for [pgupgrades](./docs/operations.md#upgrade-to-a-new-major-version)
 - [x] add controller handling for replicas of sharded clusters
 - [x] add database users, password rotation and external secret stores ([guide](./docs/users.md))
+- [x] add passwords, short-lived users and certificates from HashiCorp Vault ([guide](./docs/vault.md))
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
 - [x] add audit logging ([guide](./docs/audit.md))
 

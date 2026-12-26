@@ -121,11 +121,11 @@ func RunOperator() {
 // SetupControllers adds all controllers of the operator to the manager. The recovery tests run the
 // same set against a simulated cluster.
 func SetupControllers(mgr ctrl.Manager, namespace string) error {
-	recorder := mgr.GetEventRecorder("bestgres-operator")
+	recorder, vault := mgr.GetEventRecorder("bestgres-operator"), controllers.NewVault(mgr.GetClient())
 	for _, controller := range []interface{ SetupWithManager(ctrl.Manager) error }{
-		&controllers.BGClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&controllers.BGClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder, Vault: vault},
 		&controllers.BGDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader()},
-		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder, Vault: vault},
 		&controllers.BGShardedDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace},
 		&controllers.BackupReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()},
 		&controllers.RestoreDrillReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(), Recorder: recorder},

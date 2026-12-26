@@ -13,13 +13,17 @@ const (
 )
 
 // CredentialsSpec says where the passwords of the built-in users come from: postgres, standby and admin
+// +kubebuilder:validation:XValidation:rule="!has(self.secret) || !has(self.vault)",message="set secret or vault, not both"
 // +kubebuilder:object:generate=true
 type CredentialsSpec struct {
 	// Secret that you manage, with any of the keys "superuser-password", "replication-password" and
 	// "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
-	// a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+	// a secret store, with the External Secrets Operator. Without it, Bestgres generates them.
 	// +kubebuilder:validation:Optional
 	Secret string `json:"secret,omitempty"`
+	// Take the passwords from this secret in HashiCorp Vault, with the same keys. Needs spec.vault.
+	// +kubebuilder:validation:Optional
+	Vault *VaultSecret `json:"vault,omitempty"`
 	// How often Bestgres replaces the passwords that it generated, such as 2160h for 90 days.
 	// Without it, only when you ask for it.
 	// +kubebuilder:validation:Optional
@@ -31,7 +35,10 @@ type CredentialsSpec struct {
 // UserSpec is a database user, or a role that users can be a member of
 // +kubebuilder:validation:XValidation:rule="!(self.name in ['postgres', 'standby', 'admin']) && !self.name.startsWith('pg_') && !self.name.startsWith('bestgres')",message="this name is reserved"
 // +kubebuilder:validation:XValidation:rule="!has(self.passwordSecret) || !has(self.rotateEvery)",message="Bestgres cannot rotate a password from passwordSecret. Change it in that Secret"
-// +kubebuilder:validation:XValidation:rule="!has(self.login) || self.login == 'password' || (!has(self.passwordSecret) && !has(self.rotateEvery) && !has(self.gracePeriod))",message="passwordSecret, rotateEvery and gracePeriod need login: password"
+// +kubebuilder:validation:XValidation:rule="!has(self.vault) || !(has(self.passwordSecret) || has(self.rotateEvery) || has(self.gracePeriod))",message="Bestgres cannot rotate a password from vault. Change it in Vault, and do not set passwordSecret, rotateEvery or gracePeriod"
+// +kubebuilder:validation:XValidation:rule="!has(self.vaultConnection) || !(has(self.passwordSecret) || has(self.vault))",message="vaultConnection needs a password that Bestgres generates, without passwordSecret or vault"
+// +kubebuilder:validation:XValidation:rule="!has(self.memberOf) || !has(self.adminOf) || !self.memberOf.exists(role, role in self.adminOf)",message="a role can be in memberOf or adminOf, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.login) || self.login == 'password' || (!has(self.passwordSecret) && !has(self.vault) && !has(self.vaultConnection) && !has(self.rotateEvery) && !has(self.gracePeriod))",message="passwordSecret, vault, vaultConnection, rotateEvery and gracePeriod need login: password"
 // +kubebuilder:object:generate=true
 type UserSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z_][a-z0-9_]*$`
@@ -45,6 +52,15 @@ type UserSpec struct {
 	// it to the Secret <cluster>-user-<name>, together with the user name to log in with.
 	// +kubebuilder:validation:Optional
 	PasswordSecret *PasswordSecret `json:"passwordSecret,omitempty"`
+	// Password in HashiCorp Vault, that you manage. Bestgres notices within about a minute when it changes.
+	// Needs spec.vault.
+	// +kubebuilder:validation:Optional
+	Vault *VaultPassword `json:"vault,omitempty"`
+	// Have Vault's database engine log in as this user, to create short-lived users. Bestgres writes the
+	// connection to Vault, also when the password changes. The user needs createRole, and adminOf for the roles
+	// that the short-lived users get. Needs spec.vault.
+	// +kubebuilder:validation:Optional
+	VaultConnection *VaultConnection `json:"vaultConnection,omitempty"`
 	// How often Bestgres replaces the password that it generated, such as 720h for 30 days
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxLength=32
@@ -64,6 +80,14 @@ type UserSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(role, role != 'postgres' && role != 'standby' && !role.startsWith('bestgres'))",message="users cannot be a member of postgres, standby or a role of Bestgres"
 	// +listType=set
 	MemberOf []string `json:"memberOf,omitempty"`
+	// Other entries of spec.users that this user can make its own users a member of. It does not get the rights
+	// of these roles itself.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +listType=set
+	AdminOf []string `json:"adminOf,omitempty"`
 	// Allow to create databases
 	// +kubebuilder:validation:Optional
 	CreateDatabase bool `json:"createDatabase,omitempty"`

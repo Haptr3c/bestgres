@@ -1,7 +1,9 @@
 package controllers
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/certs"
 	"bestgres/pgbouncer"
+	"bestgres/vault"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -42,6 +45,11 @@ const (
 	// plaintextAnnotation on the pod template restarts the pods when the TLS mode changes
 	plaintextAnnotation = "bgcluster.bestgres.io/plaintext"
 
+	// tlsOriginAnnotation tells which PKI engine and role a certificate is from
+	tlsOriginAnnotation = "bestgres.io/issued-by"
+	// vaultMinCertificateLifetime leaves time for a new CA to arrive everywhere
+	vaultMinCertificateLifetime = 2 * time.Hour
+
 	tlsGatePollInterval = 10 * time.Second
 )
 
@@ -71,6 +79,20 @@ type tlsServer struct {
 
 func servedSecretName(server string) string { return server + "-server-tls" }
 func issuedSecretName(server string) string { return server + "-issued-tls" }
+
+// vaultSecretName is not the Secret of cert-manager, which could still write to that one after a change
+func vaultSecretName(server string) string { return server + "-vault-tls" }
+
+// sourceSecretName is the Secret that an issuer's certificate goes through, or empty without an issuer
+func sourceSecretName(spec *bestgresv1.TLSSpec, server string) string {
+	switch {
+	case spec != nil && spec.IssuerRef != nil:
+		return issuedSecretName(server)
+	case spec != nil && spec.Vault != nil:
+		return vaultSecretName(server)
+	}
+	return ""
+}
 
 // managesCertificates is false for images like Spilo. They run Postgres as a user that could not read
 // the key, and create a certificate themselves that cannot be verified.
@@ -125,6 +147,8 @@ type tlsSource struct {
 	certs.Pair
 	trust   []byte
 	problem string
+	// wait is when to look again for a new certificate
+	wait time.Duration
 }
 
 // reconcileTLS brings certificates into the Secrets that the pods mount. It checks them before, and
@@ -153,10 +177,13 @@ func (r *BGClusterReconciler) reconcileTLS(ctx context.Context, bgCluster *bestg
 		if source.problem != "" && state.problem == "" {
 			state.problem = source.problem
 		}
+		if source.wait > 0 && (state.wait == 0 || source.wait < state.wait) {
+			state.wait = source.wait
+		}
 		sources[server.name] = source
 		trusted = append(trusted, source.trust)
 	}
-	if bgCluster.Spec.TLS != nil && bgCluster.Spec.TLS.IssuerRef != nil {
+	if sourceSecretName(bgCluster.Spec.TLS, bgCluster.Name) != "" {
 		// Other members can already have a certificate from a newer CA
 		for i := range group.Items {
 			if group.Items[i].Labels[tlsKindLabel] == tlsIssued {
@@ -228,6 +255,8 @@ func (r *BGClusterReconciler) tlsSourceOf(ctx context.Context, bgCluster *bestgr
 			return tlsSource{problem: "cannot request a certificate from cert-manager: " + err.Error()}, ignoreRefusal(err)
 		}
 		return r.readSource(ctx, bgCluster, server, issuedSecretName(server.name), waiting)
+	case spec != nil && spec.Vault != nil:
+		return r.vaultSource(ctx, bgCluster, server)
 	}
 
 	now := time.Now()
@@ -261,6 +290,82 @@ func (r *BGClusterReconciler) readSource(ctx context.Context, bgCluster *bestgre
 		return tlsSource{problem: fmt.Sprintf("cannot use the certificate in Secret %s: %v", name, err)}, nil
 	}
 	return source, nil
+}
+
+// vaultSource returns the certificate from Vault's PKI engine, and gets a new one in time. Until there is
+// one, it keeps the previous.
+func (r *BGClusterReconciler) vaultSource(ctx context.Context, bgCluster *bestgresv1.BGCluster, server tlsServer) (tlsSource, error) {
+	issuer, session := bgCluster.Spec.TLS.Vault, r.vaultSession(ctx, bgCluster)
+	if session.spec == nil {
+		return tlsSource{problem: "tls.vault needs spec.vault"}, nil
+	}
+	mount, names, now := cmp.Or(issuer.Mount, "pki"), server.names(bgCluster), time.Now()
+	origin := digest(mount, issuer.Role, session.spec.Address, session.spec.Namespace)
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: vaultSecretName(server.name), Namespace: bgCluster.Namespace}}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); client.IgnoreNotFound(err) != nil {
+		return tlsSource{}, err
+	}
+	current := certs.Pair{Certificate: secret.Data[certs.CertificateKey], Key: secret.Data[certs.PrivateKeyKey]}
+	renewal := current.RenewalTime(names, now)
+	if secret.Annotations[tlsOriginAnnotation] != hex.EncodeToString([]byte(origin)) {
+		renewal = now
+	}
+	problem, wait := "", renewal.Sub(now)
+	if !now.Before(renewal) {
+		// The key has the current certificate, so that this asks once for every renewal
+		key := strings.Join(append([]string{"sign", mount, issuer.Role, server.name, digest(string(current.Certificate))}, names...), " ")
+		signed, next, err := askVault(session, key, vaultForgetTime, func(ctx context.Context, c *vault.Client) (tlsSource, error) {
+			return signWithVault(ctx, c, mount, issuer.Role, names, server.requiredNames(bgCluster.Namespace))
+		})
+		if err != nil {
+			problem, wait = err.Error(), next
+		} else {
+			if err := r.apply(ctx, bgCluster, secret, func() {
+				secret.Type = corev1.SecretTypeTLS
+				secret.Labels = map[string]string{tlsGroupLabel: patroniScope(bgCluster), tlsKindLabel: tlsIssued, tlsServerLabel: server.name}
+				secret.Annotations = map[string]string{tlsOriginAnnotation: hex.EncodeToString([]byte(origin))}
+				secret.Data = map[string][]byte{certs.CertificateKey: signed.Certificate, certs.PrivateKeyKey: signed.Key, certs.TrustKey: signed.trust}
+			}); err != nil {
+				return tlsSource{}, err
+			}
+			wait = max(signed.RenewalTime(names, now).Sub(now), vaultAnswerWait)
+		}
+	}
+	source, err := r.readSource(ctx, bgCluster, server, secret.Name, cmp.Or(problem, "it is new"))
+	if source.problem == "" && problem != "" && problem != errVaultPending.Error() {
+		source.problem = "the certificate cannot be renewed: " + problem
+	}
+	source.wait = wait
+	return source, err
+}
+
+// signWithVault gets a certificate and makes sure that clients will accept it
+func signWithVault(ctx context.Context, c *vault.Client, mount, role string, names, required []string) (tlsSource, error) {
+	request, key, err := certs.NewRequest(names)
+	if err != nil {
+		return tlsSource{}, err
+	}
+	certificate, cas, err := c.SignCertificate(ctx, mount, role, request, certs.CommonName(names), names)
+	if err != nil {
+		return tlsSource{}, err
+	}
+	roots, intermediates, err := certs.SplitChain(cas)
+	if err != nil {
+		return tlsSource{}, fmt.Errorf("Vault's PKI engine %s gives no complete chain: %w. Import it there", mount, err)
+	}
+	signed := tlsSource{Pair: certs.Pair{Certificate: certs.Bundle(certificate, intermediates), Key: key}, trust: roots}
+	from, to, err := certs.Validity(signed.Certificate)
+	if err != nil {
+		return tlsSource{}, fmt.Errorf("Vault's certificate: %w", err)
+	}
+	if to.Sub(from) < vaultMinCertificateLifetime {
+		return tlsSource{}, fmt.Errorf("Vault's certificate is only valid for %s. Set a ttl of at least %s in the role %s", to.Sub(from).Round(time.Second), vaultMinCertificateLifetime, role)
+	}
+	if err := signed.Check(roots, required, time.Now()); err != nil {
+		return tlsSource{}, fmt.Errorf("cannot use Vault's certificate: %w", err)
+	}
+	return signed, nil
 }
 
 // ensureCA returns the CA that the operator created for the cluster. All members of a sharded cluster
@@ -369,21 +474,22 @@ func (r *BGClusterReconciler) removeUnusedCertificates(ctx context.Context, bgCl
 			return err
 		}
 	}
-	fromIssuer := bgCluster.Spec.TLS != nil && bgCluster.Spec.TLS.IssuerRef != nil
 	kept := []corev1.Secret{}
 	for i := range group.Items {
 		secret := &group.Items[i]
 		server := secret.Labels[tlsServerLabel]
 		own := server == bgCluster.Name || server == pgbouncer.Name(bgCluster.Name)
-		wanted := fromIssuer && slices.ContainsFunc(servers, func(s tlsServer) bool { return s.name == server })
+		wanted := secret.Name == sourceSecretName(bgCluster.Spec.TLS, server) && slices.ContainsFunc(servers, func(s tlsServer) bool { return s.name == server })
 		if secret.Labels[tlsKindLabel] != tlsIssued || !own || wanted {
 			kept = append(kept, *secret)
 			continue
 		}
 		// cert-manager would create the Secret again as long as there is a Certificate
-		certificate := newCertificate(server, bgCluster.Namespace)
-		if err := r.deleteOwned(ctx, bgCluster, certificate); err != nil && !meta.IsNoMatchError(err) {
-			return err
+		if secret.Name == issuedSecretName(server) {
+			certificate := newCertificate(server, bgCluster.Namespace)
+			if err := r.deleteOwned(ctx, bgCluster, certificate); err != nil && !meta.IsNoMatchError(err) {
+				return err
+			}
 		}
 		if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
 			return err

@@ -94,9 +94,9 @@ Treat these rights as access to the data:
 | Read Secrets | All database passwords and the bucket credentials |
 | `pods/exec` in a database pod | Superuser without a password, because the local socket accepts the pod's own user as `postgres` |
 | Create pods | Any Secret in the namespace |
-| Create or change `bestgres.io` objects | Any image can run as a database, also as root with `runAsRoot`, and use the Secrets that the object names. `bootstrapSQL` and the checks of a restore drill run as superuser. `BGCluster` objects are not a safe way to let people who you do not trust order a database |
+| Create or change `bestgres.io` objects | Any image can run as a database, also as root with `runAsRoot`, and use the Secrets that the object names. `bootstrapSQL` and the checks of a restore drill run as superuser. `spec.vault` makes the operator connect to any `https` address. `BGCluster` objects are not a safe way to let people who you do not trust order a database |
 | Delete `bestgres.io` objects | An outage. The volumes stay, but someone who can delete those too can destroy the data |
-| Control the operator | It can read and write all Secrets in its namespace |
+| Control the operator | It can read and write all Secrets in its namespace, and create tokens for its ServiceAccounts, for example to log in to Vault |
 
 PostgreSQL's log does not show who used these rights. The audit log of the Kubernetes API does, if you turn it on.
 

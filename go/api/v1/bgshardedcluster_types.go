@@ -39,6 +39,10 @@ type BGShardedCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.extensions) && !has(self.workers.extensions)",message="use spec.extensions, because all members need the same extensions"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.users) && !has(self.workers.users)",message="use spec.users, because all members need the same users"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.credentials) && !has(self.workers.credentials)",message="use spec.credentials, because all members share their passwords"
+// +kubebuilder:validation:XValidation:rule="!has(self.coordinator.vault) && !has(self.workers.vault)",message="use spec.vault, because all members share their passwords"
+// +kubebuilder:validation:XValidation:rule="has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault)) && (!has(self.tls) || !has(self.tls.vault)))",message="credentials.vault and tls.vault need spec.vault"
+// +kubebuilder:validation:XValidation:rule="has(self.vault) || !has(self.users) || self.users.all(user, !has(user.vault) && !has(user.vaultConnection))",message="users with vault or vaultConnection need spec.vault"
+// +kubebuilder:validation:XValidation:rule="!has(self.users) || self.users.all(user, !has(user.vaultConnection) && !has(user.adminOf))",message="vaultConnection and adminOf do not work in a sharded cluster"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.tls) && !has(self.workers.tls)",message="use spec.tls, because all members have to trust each other"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.restoreDrill) && !has(self.workers.restoreDrill)",message="use spec.restoreDrill, which restores all members to the same point"
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || (has(self.coordinator.backup) && has(self.workers.backup))",message="restoreDrill needs coordinator.backup and workers.backup"
@@ -88,6 +92,9 @@ type BGShardedClusterSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// HashiCorp Vault, for the passwords and certificates that come from there
+	// +kubebuilder:validation:Optional
+	Vault *VaultSpec `json:"vault,omitempty"`
 	// Passwords of the built-in users
 	// +kubebuilder:validation:Optional
 	Credentials *CredentialsSpec `json:"credentials,omitempty"`
@@ -228,6 +235,7 @@ func (in *BGShardedClusterSpec) DeepCopyInto(out *BGShardedClusterSpec) {
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
 	out.TLS = in.TLS.DeepCopy()
+	out.Vault = in.Vault.DeepCopy()
 	out.Audit = in.Audit.DeepCopy()
 }
 

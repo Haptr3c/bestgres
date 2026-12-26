@@ -321,9 +321,39 @@ spec:
                         description: |-
                           Secret that you manage, with any of the keys "superuser-password", "replication-password" and
                           "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
-                          a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                          a secret store, with the External Secrets Operator. Without it, Bestgres generates them.
                         type: string
+                      vault:
+                        description: Take the passwords from this secret in HashiCorp
+                          Vault, with the same keys. Needs spec.vault.
+                        properties:
+                          mount:
+                            default: secret
+                            description: Where the key-value engine is enabled
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          path:
+                            description: Path of the secret in the engine, without
+                              the "data/" that version 2 adds in requests
+                            maxLength: 500
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          version:
+                            default: 2
+                            description: Version of the key-value engine
+                            enum:
+                            - 1
+                            - 2
+                            format: int32
+                            type: integer
+                        required:
+                        - path
+                        type: object
                     type: object
+                    x-kubernetes-validations:
+                    - message: set secret or vault, not both
+                      rule: '!has(self.secret) || !has(self.vault)'
                   extensions:
                     description: |-
                       Extensions that are not in the database image. Each one is an image that is mounted next to it.
@@ -1557,10 +1587,29 @@ spec:
                           <name>-pooler.<namespace>.svc. The operator notices when it changes.
                         minLength: 1
                         type: string
+                      vault:
+                        description: |-
+                          Get the certificates from a PKI engine of HashiCorp Vault. Use one that is only for databases, because
+                          the members of a cluster trust each server with a certificate from it. Needs spec.vault.
+                        properties:
+                          mount:
+                            default: pki
+                            description: Where the PKI engine is enabled
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          role:
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                            type: string
+                        required:
+                        - role
+                        type: object
                     type: object
                     x-kubernetes-validations:
-                    - message: set secretName or issuerRef, not both
-                      rule: '!has(self.secretName) || !has(self.issuerRef)'
+                    - message: set only one of secretName, issuerRef and vault
+                      rule: '[has(self.secretName), has(self.issuerRef), has(self.vault)].filter(source,
+                        source).size() <= 1'
                     - message: dnsNames has no effect with secretName, because that
                         certificate already has its names
                       rule: '!has(self.secretName) || !has(self.dnsNames)'
@@ -1571,6 +1620,17 @@ spec:
                       description: UserSpec is a database user, or a role that users
                         can be a member of
                       properties:
+                        adminOf:
+                          description: |-
+                            Other entries of spec.users that this user can make its own users a member of. It does not get the rights
+                            of these roles itself.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
                         connectionLimit:
                           description: |-
                             Number of connections at the same time. During a rotation, the previous and the new password have this
@@ -1646,6 +1706,77 @@ spec:
                           x-kubernetes-validations:
                           - message: must be a duration of at least 1h, such as 720h
                             rule: duration(self) >= duration('1h')
+                        vault:
+                          description: |-
+                            Password in HashiCorp Vault, that you manage. Bestgres notices within about a minute when it changes.
+                            Needs spec.vault.
+                          properties:
+                            key:
+                              default: password
+                              maxLength: 200
+                              minLength: 1
+                              type: string
+                            mount:
+                              default: secret
+                              description: Where the key-value engine is enabled
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            path:
+                              description: Path of the secret in the engine, without
+                                the "data/" that version 2 adds in requests
+                              maxLength: 500
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            version:
+                              default: 2
+                              description: Version of the key-value engine
+                              enum:
+                              - 1
+                              - 2
+                              format: int32
+                              type: integer
+                          required:
+                          - path
+                          type: object
+                        vaultConnection:
+                          description: |-
+                            Have Vault's database engine log in as this user, to create short-lived users. Bestgres writes the
+                            connection to Vault, also when the password changes. The user needs createRole, and adminOf for the roles
+                            that the short-lived users get. Needs spec.vault.
+                          properties:
+                            address:
+                              description: |-
+                                Host and port at which Vault reaches the primary. The default is its Service, which only works if Vault
+                                runs in the same Kubernetes cluster. The certificate has to be valid for this name, see tls.dnsNames.
+                              maxLength: 300
+                              pattern: ^[A-Za-z0-9.\-]+:[0-9]+$
+                              type: string
+                            allowedRoles:
+                              description: Roles of the database engine that may use
+                                the connection
+                              items:
+                                minLength: 1
+                                type: string
+                              maxItems: 100
+                              minItems: 1
+                              type: array
+                            mount:
+                              default: database
+                              description: Where the database engine is enabled
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            name:
+                              description: Name of the connection. Bestgres creates
+                                it, or replaces the one that is there.
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                              type: string
+                          required:
+                          - allowedRoles
+                          - name
+                          type: object
                       required:
                       - name
                       type: object
@@ -1656,15 +1787,81 @@ spec:
                       - message: Bestgres cannot rotate a password from passwordSecret.
                           Change it in that Secret
                         rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
-                      - message: 'passwordSecret, rotateEvery and gracePeriod need
-                          login: password'
+                      - message: Bestgres cannot rotate a password from vault. Change
+                          it in Vault, and do not set passwordSecret, rotateEvery
+                          or gracePeriod
+                        rule: '!has(self.vault) || !(has(self.passwordSecret) || has(self.rotateEvery)
+                          || has(self.gracePeriod))'
+                      - message: vaultConnection needs a password that Bestgres generates,
+                          without passwordSecret or vault
+                        rule: '!has(self.vaultConnection) || !(has(self.passwordSecret)
+                          || has(self.vault))'
+                      - message: a role can be in memberOf or adminOf, not both
+                        rule: '!has(self.memberOf) || !has(self.adminOf) || !self.memberOf.exists(role,
+                          role in self.adminOf)'
+                      - message: 'passwordSecret, vault, vaultConnection, rotateEvery
+                          and gracePeriod need login: password'
                         rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
-                          && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                          && !has(self.vault) && !has(self.vaultConnection) && !has(self.rotateEvery)
+                          && !has(self.gracePeriod))'
                     maxItems: 200
                     type: array
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  vault:
+                    description: HashiCorp Vault, for the passwords and certificates
+                      that come from there
+                    properties:
+                      address:
+                        description: Address of the Vault server, such as https://vault.vault.svc:8200
+                        maxLength: 300
+                        pattern: ^https://[A-Za-z0-9.\-\[\]:]+/?$
+                        type: string
+                      audience:
+                        default: vault
+                        description: |-
+                          Audience of the token that the operator logs in with. Set the same one in the role in Vault, so that
+                          it accepts no other tokens.
+                        maxLength: 200
+                        minLength: 1
+                        type: string
+                      authMount:
+                        default: kubernetes
+                        description: Where the Kubernetes authentication method is
+                          enabled
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                        type: string
+                      caConfigMap:
+                        description: ConfigMap with the certificate of the CA that
+                          Vault's own certificate comes from
+                        properties:
+                          key:
+                            default: ca.crt
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      namespace:
+                        description: Namespace in Vault Enterprise
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*/?$
+                        type: string
+                      role:
+                        description: Role of the Kubernetes authentication method
+                          to log in with
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                        type: string
+                    required:
+                    - address
+                    - caConfigMap
+                    - role
+                    type: object
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:
@@ -1696,6 +1893,12 @@ spec:
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
                 - message: restoreDrill needs backup
                   rule: '!has(self.restoreDrill) || has(self.backup)'
+                - message: credentials.vault and tls.vault need spec.vault
+                  rule: has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault))
+                    && (!has(self.tls) || !has(self.tls.vault)))
+                - message: users with vault or vaultConnection need spec.vault
+                  rule: has(self.vault) || !has(self.users) || self.users.all(user,
+                    !has(user.vault) && !has(user.vaultConnection))
                 - message: audit logging needs the Bestgres database image, not one
                     that runs as root
                   rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
@@ -1716,9 +1919,39 @@ spec:
                     description: |-
                       Secret that you manage, with any of the keys "superuser-password", "replication-password" and
                       "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
-                      a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                      a secret store, with the External Secrets Operator. Without it, Bestgres generates them.
                     type: string
+                  vault:
+                    description: Take the passwords from this secret in HashiCorp
+                      Vault, with the same keys. Needs spec.vault.
+                    properties:
+                      mount:
+                        default: secret
+                        description: Where the key-value engine is enabled
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                        type: string
+                      path:
+                        description: Path of the secret in the engine, without the
+                          "data/" that version 2 adds in requests
+                        maxLength: 500
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                        type: string
+                      version:
+                        default: 2
+                        description: Version of the key-value engine
+                        enum:
+                        - 1
+                        - 2
+                        format: int32
+                        type: integer
+                    required:
+                    - path
+                    type: object
                 type: object
+                x-kubernetes-validations:
+                - message: set secret or vault, not both
+                  rule: '!has(self.secret) || !has(self.vault)'
               database:
                 default: postgres
                 description: Database that Citus runs in. It is created if needed
@@ -2460,10 +2693,29 @@ spec:
                       <name>-pooler.<namespace>.svc. The operator notices when it changes.
                     minLength: 1
                     type: string
+                  vault:
+                    description: |-
+                      Get the certificates from a PKI engine of HashiCorp Vault. Use one that is only for databases, because
+                      the members of a cluster trust each server with a certificate from it. Needs spec.vault.
+                    properties:
+                      mount:
+                        default: pki
+                        description: Where the PKI engine is enabled
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                        type: string
+                      role:
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                        type: string
+                    required:
+                    - role
+                    type: object
                 type: object
                 x-kubernetes-validations:
-                - message: set secretName or issuerRef, not both
-                  rule: '!has(self.secretName) || !has(self.issuerRef)'
+                - message: set only one of secretName, issuerRef and vault
+                  rule: '[has(self.secretName), has(self.issuerRef), has(self.vault)].filter(source,
+                    source).size() <= 1'
                 - message: dnsNames has no effect with secretName, because that certificate
                     already has its names
                   rule: '!has(self.secretName) || !has(self.dnsNames)'
@@ -2475,6 +2727,17 @@ spec:
                   description: UserSpec is a database user, or a role that users can
                     be a member of
                   properties:
+                    adminOf:
+                      description: |-
+                        Other entries of spec.users that this user can make its own users a member of. It does not get the rights
+                        of these roles itself.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: set
                     connectionLimit:
                       description: |-
                         Number of connections at the same time. During a rotation, the previous and the new password have this
@@ -2550,6 +2813,77 @@ spec:
                       x-kubernetes-validations:
                       - message: must be a duration of at least 1h, such as 720h
                         rule: duration(self) >= duration('1h')
+                    vault:
+                      description: |-
+                        Password in HashiCorp Vault, that you manage. Bestgres notices within about a minute when it changes.
+                        Needs spec.vault.
+                      properties:
+                        key:
+                          default: password
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                        mount:
+                          default: secret
+                          description: Where the key-value engine is enabled
+                          maxLength: 200
+                          pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                          type: string
+                        path:
+                          description: Path of the secret in the engine, without the
+                            "data/" that version 2 adds in requests
+                          maxLength: 500
+                          pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                          type: string
+                        version:
+                          default: 2
+                          description: Version of the key-value engine
+                          enum:
+                          - 1
+                          - 2
+                          format: int32
+                          type: integer
+                      required:
+                      - path
+                      type: object
+                    vaultConnection:
+                      description: |-
+                        Have Vault's database engine log in as this user, to create short-lived users. Bestgres writes the
+                        connection to Vault, also when the password changes. The user needs createRole, and adminOf for the roles
+                        that the short-lived users get. Needs spec.vault.
+                      properties:
+                        address:
+                          description: |-
+                            Host and port at which Vault reaches the primary. The default is its Service, which only works if Vault
+                            runs in the same Kubernetes cluster. The certificate has to be valid for this name, see tls.dnsNames.
+                          maxLength: 300
+                          pattern: ^[A-Za-z0-9.\-]+:[0-9]+$
+                          type: string
+                        allowedRoles:
+                          description: Roles of the database engine that may use the
+                            connection
+                          items:
+                            minLength: 1
+                            type: string
+                          maxItems: 100
+                          minItems: 1
+                          type: array
+                        mount:
+                          default: database
+                          description: Where the database engine is enabled
+                          maxLength: 200
+                          pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                          type: string
+                        name:
+                          description: Name of the connection. Bestgres creates it,
+                            or replaces the one that is there.
+                          maxLength: 200
+                          pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                          type: string
+                      required:
+                      - allowedRoles
+                      - name
+                      type: object
                   required:
                   - name
                   type: object
@@ -2560,15 +2894,79 @@ spec:
                   - message: Bestgres cannot rotate a password from passwordSecret.
                       Change it in that Secret
                     rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
-                  - message: 'passwordSecret, rotateEvery and gracePeriod need login:
-                      password'
+                  - message: Bestgres cannot rotate a password from vault. Change
+                      it in Vault, and do not set passwordSecret, rotateEvery or gracePeriod
+                    rule: '!has(self.vault) || !(has(self.passwordSecret) || has(self.rotateEvery)
+                      || has(self.gracePeriod))'
+                  - message: vaultConnection needs a password that Bestgres generates,
+                      without passwordSecret or vault
+                    rule: '!has(self.vaultConnection) || !(has(self.passwordSecret)
+                      || has(self.vault))'
+                  - message: a role can be in memberOf or adminOf, not both
+                    rule: '!has(self.memberOf) || !has(self.adminOf) || !self.memberOf.exists(role,
+                      role in self.adminOf)'
+                  - message: 'passwordSecret, vault, vaultConnection, rotateEvery
+                      and gracePeriod need login: password'
                     rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
-                      && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                      && !has(self.vault) && !has(self.vaultConnection) && !has(self.rotateEvery)
+                      && !has(self.gracePeriod))'
                 maxItems: 200
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              vault:
+                description: HashiCorp Vault, for the passwords and certificates that
+                  come from there
+                properties:
+                  address:
+                    description: Address of the Vault server, such as https://vault.vault.svc:8200
+                    maxLength: 300
+                    pattern: ^https://[A-Za-z0-9.\-\[\]:]+/?$
+                    type: string
+                  audience:
+                    default: vault
+                    description: |-
+                      Audience of the token that the operator logs in with. Set the same one in the role in Vault, so that
+                      it accepts no other tokens.
+                    maxLength: 200
+                    minLength: 1
+                    type: string
+                  authMount:
+                    default: kubernetes
+                    description: Where the Kubernetes authentication method is enabled
+                    maxLength: 200
+                    pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                    type: string
+                  caConfigMap:
+                    description: ConfigMap with the certificate of the CA that Vault's
+                      own certificate comes from
+                    properties:
+                      key:
+                        default: ca.crt
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  namespace:
+                    description: Namespace in Vault Enterprise
+                    maxLength: 200
+                    pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*/?$
+                    type: string
+                  role:
+                    description: Role of the Kubernetes authentication method to log
+                      in with
+                    maxLength: 200
+                    pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                    type: string
+                required:
+                - address
+                - caConfigMap
+                - role
+                type: object
               workers:
                 description: Worker nodes configuration
                 properties:
@@ -2785,9 +3183,39 @@ spec:
                         description: |-
                           Secret that you manage, with any of the keys "superuser-password", "replication-password" and
                           "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
-                          a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                          a secret store, with the External Secrets Operator. Without it, Bestgres generates them.
                         type: string
+                      vault:
+                        description: Take the passwords from this secret in HashiCorp
+                          Vault, with the same keys. Needs spec.vault.
+                        properties:
+                          mount:
+                            default: secret
+                            description: Where the key-value engine is enabled
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          path:
+                            description: Path of the secret in the engine, without
+                              the "data/" that version 2 adds in requests
+                            maxLength: 500
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          version:
+                            default: 2
+                            description: Version of the key-value engine
+                            enum:
+                            - 1
+                            - 2
+                            format: int32
+                            type: integer
+                        required:
+                        - path
+                        type: object
                     type: object
+                    x-kubernetes-validations:
+                    - message: set secret or vault, not both
+                      rule: '!has(self.secret) || !has(self.vault)'
                   extensions:
                     description: |-
                       Extensions that are not in the database image. Each one is an image that is mounted next to it.
@@ -4021,10 +4449,29 @@ spec:
                           <name>-pooler.<namespace>.svc. The operator notices when it changes.
                         minLength: 1
                         type: string
+                      vault:
+                        description: |-
+                          Get the certificates from a PKI engine of HashiCorp Vault. Use one that is only for databases, because
+                          the members of a cluster trust each server with a certificate from it. Needs spec.vault.
+                        properties:
+                          mount:
+                            default: pki
+                            description: Where the PKI engine is enabled
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                            type: string
+                          role:
+                            maxLength: 200
+                            pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                            type: string
+                        required:
+                        - role
+                        type: object
                     type: object
                     x-kubernetes-validations:
-                    - message: set secretName or issuerRef, not both
-                      rule: '!has(self.secretName) || !has(self.issuerRef)'
+                    - message: set only one of secretName, issuerRef and vault
+                      rule: '[has(self.secretName), has(self.issuerRef), has(self.vault)].filter(source,
+                        source).size() <= 1'
                     - message: dnsNames has no effect with secretName, because that
                         certificate already has its names
                       rule: '!has(self.secretName) || !has(self.dnsNames)'
@@ -4035,6 +4482,17 @@ spec:
                       description: UserSpec is a database user, or a role that users
                         can be a member of
                       properties:
+                        adminOf:
+                          description: |-
+                            Other entries of spec.users that this user can make its own users a member of. It does not get the rights
+                            of these roles itself.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
                         connectionLimit:
                           description: |-
                             Number of connections at the same time. During a rotation, the previous and the new password have this
@@ -4110,6 +4568,77 @@ spec:
                           x-kubernetes-validations:
                           - message: must be a duration of at least 1h, such as 720h
                             rule: duration(self) >= duration('1h')
+                        vault:
+                          description: |-
+                            Password in HashiCorp Vault, that you manage. Bestgres notices within about a minute when it changes.
+                            Needs spec.vault.
+                          properties:
+                            key:
+                              default: password
+                              maxLength: 200
+                              minLength: 1
+                              type: string
+                            mount:
+                              default: secret
+                              description: Where the key-value engine is enabled
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            path:
+                              description: Path of the secret in the engine, without
+                                the "data/" that version 2 adds in requests
+                              maxLength: 500
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            version:
+                              default: 2
+                              description: Version of the key-value engine
+                              enum:
+                              - 1
+                              - 2
+                              format: int32
+                              type: integer
+                          required:
+                          - path
+                          type: object
+                        vaultConnection:
+                          description: |-
+                            Have Vault's database engine log in as this user, to create short-lived users. Bestgres writes the
+                            connection to Vault, also when the password changes. The user needs createRole, and adminOf for the roles
+                            that the short-lived users get. Needs spec.vault.
+                          properties:
+                            address:
+                              description: |-
+                                Host and port at which Vault reaches the primary. The default is its Service, which only works if Vault
+                                runs in the same Kubernetes cluster. The certificate has to be valid for this name, see tls.dnsNames.
+                              maxLength: 300
+                              pattern: ^[A-Za-z0-9.\-]+:[0-9]+$
+                              type: string
+                            allowedRoles:
+                              description: Roles of the database engine that may use
+                                the connection
+                              items:
+                                minLength: 1
+                                type: string
+                              maxItems: 100
+                              minItems: 1
+                              type: array
+                            mount:
+                              default: database
+                              description: Where the database engine is enabled
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                              type: string
+                            name:
+                              description: Name of the connection. Bestgres creates
+                                it, or replaces the one that is there.
+                              maxLength: 200
+                              pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                              type: string
+                          required:
+                          - allowedRoles
+                          - name
+                          type: object
                       required:
                       - name
                       type: object
@@ -4120,15 +4649,81 @@ spec:
                       - message: Bestgres cannot rotate a password from passwordSecret.
                           Change it in that Secret
                         rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
-                      - message: 'passwordSecret, rotateEvery and gracePeriod need
-                          login: password'
+                      - message: Bestgres cannot rotate a password from vault. Change
+                          it in Vault, and do not set passwordSecret, rotateEvery
+                          or gracePeriod
+                        rule: '!has(self.vault) || !(has(self.passwordSecret) || has(self.rotateEvery)
+                          || has(self.gracePeriod))'
+                      - message: vaultConnection needs a password that Bestgres generates,
+                          without passwordSecret or vault
+                        rule: '!has(self.vaultConnection) || !(has(self.passwordSecret)
+                          || has(self.vault))'
+                      - message: a role can be in memberOf or adminOf, not both
+                        rule: '!has(self.memberOf) || !has(self.adminOf) || !self.memberOf.exists(role,
+                          role in self.adminOf)'
+                      - message: 'passwordSecret, vault, vaultConnection, rotateEvery
+                          and gracePeriod need login: password'
                         rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
-                          && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                          && !has(self.vault) && !has(self.vaultConnection) && !has(self.rotateEvery)
+                          && !has(self.gracePeriod))'
                     maxItems: 200
                     type: array
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  vault:
+                    description: HashiCorp Vault, for the passwords and certificates
+                      that come from there
+                    properties:
+                      address:
+                        description: Address of the Vault server, such as https://vault.vault.svc:8200
+                        maxLength: 300
+                        pattern: ^https://[A-Za-z0-9.\-\[\]:]+/?$
+                        type: string
+                      audience:
+                        default: vault
+                        description: |-
+                          Audience of the token that the operator logs in with. Set the same one in the role in Vault, so that
+                          it accepts no other tokens.
+                        maxLength: 200
+                        minLength: 1
+                        type: string
+                      authMount:
+                        default: kubernetes
+                        description: Where the Kubernetes authentication method is
+                          enabled
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*$
+                        type: string
+                      caConfigMap:
+                        description: ConfigMap with the certificate of the CA that
+                          Vault's own certificate comes from
+                        properties:
+                          key:
+                            default: ca.crt
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      namespace:
+                        description: Namespace in Vault Enterprise
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*(/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*)*/?$
+                        type: string
+                      role:
+                        description: Role of the Kubernetes authentication method
+                          to log in with
+                        maxLength: 200
+                        pattern: ^[A-Za-z0-9_][A-Za-z0-9_.\-]*$
+                        type: string
+                    required:
+                    - address
+                    - caConfigMap
+                    - role
+                    type: object
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:
@@ -4160,6 +4755,12 @@ spec:
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
                 - message: restoreDrill needs backup
                   rule: '!has(self.restoreDrill) || has(self.backup)'
+                - message: credentials.vault and tls.vault need spec.vault
+                  rule: has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault))
+                    && (!has(self.tls) || !has(self.tls.vault)))
+                - message: users with vault or vaultConnection need spec.vault
+                  rule: has(self.vault) || !has(self.users) || self.users.all(user,
+                    !has(user.vault) && !has(user.vaultConnection))
                 - message: audit logging needs the Bestgres database image, not one
                     that runs as root
                   rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
@@ -4200,6 +4801,17 @@ spec:
               rule: '!has(self.coordinator.users) && !has(self.workers.users)'
             - message: use spec.credentials, because all members share their passwords
               rule: '!has(self.coordinator.credentials) && !has(self.workers.credentials)'
+            - message: use spec.vault, because all members share their passwords
+              rule: '!has(self.coordinator.vault) && !has(self.workers.vault)'
+            - message: credentials.vault and tls.vault need spec.vault
+              rule: has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault))
+                && (!has(self.tls) || !has(self.tls.vault)))
+            - message: users with vault or vaultConnection need spec.vault
+              rule: has(self.vault) || !has(self.users) || self.users.all(user, !has(user.vault)
+                && !has(user.vaultConnection))
+            - message: vaultConnection and adminOf do not work in a sharded cluster
+              rule: '!has(self.users) || self.users.all(user, !has(user.vaultConnection)
+                && !has(user.adminOf))'
             - message: use spec.tls, because all members have to trust each other
               rule: '!has(self.coordinator.tls) && !has(self.workers.tls)'
             - message: use spec.restoreDrill, which restores all members to the same
