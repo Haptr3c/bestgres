@@ -68,12 +68,33 @@ func (r *BGClusterReconciler) reconcileRollout(ctx context.Context, bgCluster *b
 		} else if behind != "" {
 			return rolloutStep{message: "waiting for " + behind + " to be in sync", updating: step.updating}, nil
 		}
+	}
+	if step.replace == nil || podStarted(step.replace) {
+		if changed, err := r.holdDisruptionBudget(ctx, bgCluster); err != nil {
+			return rolloutStep{}, err
+		} else if changed {
+			// Look again, a node drain may have taken an instance just before
+			now, _, err := rolloutStepOf(ctx, r.uncached(), bgCluster)
+			if err != nil {
+				return rolloutStep{}, err
+			}
+			if !samePod(now.replace, step.replace) || !samePod(now.switchover, step.switchover) {
+				return rolloutStep{message: "about to restart", updating: now.updating}, nil
+			}
+		}
+	}
+
+	if step.switchover != nil {
 		logger.Info("Requesting a switchover", "Leader", step.switchover.Name)
 		return step, r.requestSwitchover(ctx, bgCluster, step.switchover.Name)
 	}
 	logger.Info("Replacing outdated pod", "Pod.Name", step.replace.Name)
 	// The precondition keeps this from deleting the replacement pod
 	return step, client.IgnoreNotFound(r.Delete(ctx, step.replace, client.Preconditions{UID: &step.replace.UID}))
+}
+
+func samePod(a, b *corev1.Pod) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.UID == b.UID
 }
 
 // rolloutStepOf also returns the revision that the pods should have

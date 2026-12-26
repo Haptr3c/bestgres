@@ -62,6 +62,11 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 	if sts.Spec.Replicas, err = r.nextReplicas(ctx, bgCluster, foundSts); err != nil {
 		return err
 	}
+	if *sts.Spec.Replicas < ptr.Deref(foundSts.Spec.Replicas, 1) {
+		if _, err := r.holdDisruptionBudget(ctx, bgCluster); err != nil {
+			return err
+		}
+	}
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
 		return err
 	}
