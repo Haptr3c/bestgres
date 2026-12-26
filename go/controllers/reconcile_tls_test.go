@@ -220,6 +220,23 @@ func TestMembersOfAShardedClusterVerifyEachOther(t *testing.T) {
 	}
 }
 
+// A restore drill owns its temporary cluster, and deletes only that when it is done
+func TestCAOfATemporaryClusterGoesWithIt(t *testing.T) {
+	cluster := newCluster("copy", 1)
+	drill := &bestgresv1.BGRestoreDrill{ObjectMeta: metav1.ObjectMeta{Name: "drill", Namespace: cluster.Namespace, UID: "drill"}}
+	c, scheme := newFakeClient(t)
+	if err := ctrl.SetControllerReference(drill, cluster, scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, &BGClusterReconciler{Client: c, Scheme: scheme}, "copy")
+	if ca := get(t, c, "copy-bestgres-ca", &corev1.Secret{}); !metav1.IsControlledBy(ca, cluster) {
+		t.Errorf("the CA belongs to %+v", ca.OwnerReferences)
+	}
+}
+
 func TestDeletedCAIsReplacedInSteps(t *testing.T) {
 	cluster := newCluster("db", 1)
 	c, scheme := newFakeClient(t, cluster)
