@@ -118,6 +118,11 @@ deploy:
 postgres-image:
 	docker build -t bestgres/postgres:18 images/postgres
 
+# Build both images for FIPS mode
+fips-images:
+	docker build --build-arg GOFIPS140=v1.26.0 -t $(DOCKER_IMAGE):$(TAG)-fips go
+	docker build --target fips -t bestgres/postgres:18-fips images/postgres
+
 # Build the images of pgvector and PostGIS
 extension-images:
 	docker buildx bake -f images/docker-bake.hcl --load
@@ -136,8 +141,9 @@ help:
 	@echo "  download           Download dependencies"
 	@echo "  docker-build       Build the Docker image"
 	@echo "  postgres-image     Build the database image"
+	@echo "  fips-images        Build the operator and database images for FIPS mode"
 	@echo "  extension-images   Build the pgvector and PostGIS images"
 	@echo "  deploy             Install the operator from this checkout"
 	@echo "  help               Display this help message"
 
-.PHONY: all build build-linux test test-alerts vulncheck clean docker-build postgres-image extension-images deploy help
+.PHONY: all build build-linux test test-alerts vulncheck clean docker-build postgres-image fips-images extension-images deploy help

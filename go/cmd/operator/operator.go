@@ -3,6 +3,7 @@
 package operator
 
 import (
+	"crypto/fips140"
 	"flag"
 	"fmt"
 	"os"
@@ -54,6 +55,7 @@ func RunOperator() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setupLog.Info("cryptography", "fipsMode", fips140.Enabled(), "goCryptographicModule", fips140.Version())
 
     namespace := os.Getenv("WATCH_NAMESPACE")
     if namespace == "" {
@@ -126,6 +128,9 @@ func SetupControllers(mgr ctrl.Manager, namespace string) error {
 		&controllers.BGShardedClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace, APIReader: mgr.GetAPIReader(), Recorder: recorder},
 		&controllers.BGShardedDbOpsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: namespace},
 		&controllers.BackupReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()},
+		&controllers.RestoreDrillReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(), Recorder: recorder},
+		&controllers.RestoreDrillScheduler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()},
+		&controllers.RestoreDrillScheduler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Sharded: true},
 	} {
 		if err := controller.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("%T: %w", controller, err)

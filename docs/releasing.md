@@ -6,7 +6,7 @@ A release is a pull request that raises the version in
 1. Set `version` and `appVersion` to the new version. Both must be the same.
 2. Set `databaseImage` in [values.yaml](../go/deploy/helm/bestgres-operator/values.yaml) to the newest dated tag of the
    [database image](../images/postgres/README.md#published-image). Never use the moving `18` tag here, because nodes
-   that pulled it at different times would run different images.
+   that pulled it at different times would run different images. Leave out `-fips`: the chart adds it to this tag, and the release fails if that image does not exist.
 3. Describe the version, with its known issues, in `docs/release-notes/<version>.md`. It becomes the start of the release notes.
 4. Set `FROM_VERSION` in [operator-upgrade.sh](../test/e2e/operator-upgrade.sh) to the last published version. CI upgrades from it under writes.
 5. Merge it to `main` when CI passes.

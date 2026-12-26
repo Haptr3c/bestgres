@@ -32,6 +32,7 @@ because ConfigMaps hold something confidential, put clusters in different namesp
 |---|---|---|
 | `databaseImage` | the image this version was tested with | Used by every cluster without `spec.image.tag`. Changing it restarts those clusters |
 | `image.repository`, `image.tag` | the published operator image | |
+| `fips` | `false` | Use images with [FIPS 140-3 validated cryptography](fips.md). Adds `-fips` to both image tags |
 | `imagePullSecrets` | none | For a private registry. Also used for database pods |
 | `networkPolicy` | only pods in the same namespace connect | Who can reach the databases, see [Network access](./network.md) |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `labels` | | For the operator pod |

@@ -95,6 +95,9 @@ jobs:
           - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
+          - {test: restore-drill}
+          - {test: restore-drill-sharded, database: app}
+          - {test: restore-drill-sharded, database: postgres}
           - {test: pooler}
           - {test: audit}
           - {test: audit-sharded}
@@ -104,10 +107,14 @@ jobs:
           - {test: drain, nodes: test/failure/kind.yaml}
           - {test: upgrade}
           - {test: upgrade-sharded}
+          - {test: pooler, fips: -fips}
+          - {test: backup, fips: -fips}
+          - {test: backup-sharded, database: app, fips: -fips}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      POSTGRES_IMAGE: bestgres/postgres:e2e
+      OPERATOR_IMAGE: docker.io/bestgres/operator:e2e${{ matrix.fips }}
+      POSTGRES_IMAGE: bestgres/postgres:e2e${{ matrix.fips }}
       NEXT_IMAGE: bestgres/postgres:e2e-next
       UPGRADE_IMAGE: bestgres/postgres:e2e-19
       S3_IMAGE: bestgres/seaweedfs:e2e
@@ -115,8 +122,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build images
         run: |
-          docker build --provenance=false -t docker.io/bestgres/operator:e2e go
-          docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
+          docker build --provenance=false -t "$OPERATOR_IMAGE" ${{ matrix.fips && '--build-arg GOFIPS140=v1.26.0' }} go
+          docker build --provenance=false -t "$POSTGRES_IMAGE" ${{ matrix.fips && '--target fips' }} images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
           if [[ "${{ matrix.test }}" = upgrade* || "${{ matrix.test }}" = audit ]]; then
             docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
@@ -128,10 +135,10 @@ jobs:
       - name: Create cluster
         run: |
           kind create cluster --wait 120s ${{ matrix.nodes && format('--config {0}', matrix.nodes) }}
-          kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
+          kind load docker-image "$OPERATOR_IMAGE" "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |
-          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e
+          helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,fips=${{ matrix.fips && 'true' || 'false' }}
           kubectl rollout status deployment/bestgres-operator --timeout=120s
       - run: test/e2e/${{ matrix.test }}.sh
         env:
@@ -139,8 +146,8 @@ jobs:
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods,jobs,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgdbops,bgshardeddbops -o wide || true
-          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints -o yaml || true
+          kubectl get pods,jobs,bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgrestoredrills,bgdbops,bgshardeddbops -o wide || true
+          kubectl get bgclusters,bgshardedclusters,bgbackups,bgrestorepoints,bgrestoredrills -o yaml || true
           kubectl logs deployment/bestgres-operator --tail=150 || true
           for pod in $(kubectl get pods -l 'app.kubernetes.io/managed-by=bestgres-operator' -o name) $(kubectl get pods -l application=spilo -o name) $(kubectl get pods -l bgcluster.bestgres.io/pooler -o name); do echo "--- $pod"; kubectl logs "$pod" --tail=150 || true; done
 

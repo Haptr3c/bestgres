@@ -14,7 +14,7 @@ func TestTerminationSignalReachesMainProcess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pg_rewind"), []byte("#!/bin/sh\ntouch started; sleep 0.5; touch rewound\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exited, err := startCommand([]string{"/bin/sh", "-c", "trap '[ -e rewound ] && touch stopped; exit 7' TERM; ./pg_rewind & while :; do sleep 0.05; done"}, dir)
+	exited, err := startCommand([]string{"/bin/sh", "-c", "trap '[ -e rewound ] && touch stopped; exit 7' TERM; ./pg_rewind & while :; do sleep 0.05; done"}, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

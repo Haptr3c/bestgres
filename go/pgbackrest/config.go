@@ -147,6 +147,15 @@ var citusFence = []string{
 	"--recovery-option=citus.node_connection_timeout=1000",
 }
 
+// drillFence keeps a temporary copy of a database from doing the work of its source. These settings win
+// over those that ALTER SYSTEM made in the source. A subscription that is active in the copy would take
+// changes from the publisher that the source then never gets.
+var drillFence = []string{
+	"--archive-mode=off",
+	"--recovery-option=max_logical_replication_workers=0",
+	"--recovery-option=cron.launch_active_jobs=off",
+}
+
 // RestoreCommand is the command Patroni runs in place of initdb.
 //
 // A member of a sharded cluster comes back with the addresses and password of the source's
@@ -154,10 +163,13 @@ var citusFence = []string{
 // to roll back transactions it does not know. So it starts with connections between members
 // blocked. post_init.py in the database image removes the old addresses, and the controller in the
 // pod lifts the block when Patroni is done.
-func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
+func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
 	if sharded {
 		args = append(args, citusFence...)
+	}
+	if drill {
+		args = append(args, drillFence...)
 	}
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)
@@ -278,4 +290,23 @@ func (c *config) render() (string, error) {
 	}
 	return "[global]\n" + strings.Join(c.lines, "\n") +
 		"\n\n[" + Stanza + "]\npg1-path=" + dataPath + "\npg1-user=postgres\n", nil
+}
+
+const (
+	// A WAL file name starts with the timeline, in hexadecimal
+	WALTimelineLength = 8
+	walNameLength     = 24
+)
+
+// WALArchived tells whether a WAL file is archived, given the name of the last file that was. WAL is
+// archived in order, but the last file can also be a timeline history or a backup label.
+func WALArchived(file, last string) (bool, error) {
+	if len(last) < walNameLength {
+		return false, nil
+	}
+	if last[:WALTimelineLength] != file[:WALTimelineLength] || strings.HasSuffix(last, ".partial") {
+		// The old primary may have been lost before it archived the file
+		return false, fmt.Errorf("there was a failover")
+	}
+	return last[:walNameLength] >= file[:walNameLength], nil
 }

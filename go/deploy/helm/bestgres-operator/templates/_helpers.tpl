@@ -24,5 +24,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "operatorImage" -}}
-"{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+"{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ include "fipsSuffix" . }}"
+{{- end -}}
+
+{{- define "databaseImage" -}}
+{{- if and .Values.fips (contains "@" .Values.databaseImage) -}}
+{{- fail "with fips, databaseImage needs a tag instead of a digest, because -fips is added to it" -}}
+{{- end -}}
+"{{ .Values.databaseImage }}{{ include "fipsSuffix" . }}"
+{{- end -}}
+
+{{- define "fipsSuffix" -}}
+{{- if .Values.fips -}}-fips{{- end -}}
 {{- end -}}

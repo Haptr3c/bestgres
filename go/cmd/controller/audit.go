@@ -46,7 +46,7 @@ type auditor struct {
 // configureAudit adds audit logging to the configuration that the main process reads from its
 // environment. Without the library PostgreSQL would not start, so it then runs without, and the status of
 // the cluster says so.
-func configureAudit(c client.Client) (*auditor, error) {
+func configureAudit(c client.Client, reason *failureReason) (*auditor, error) {
 	a := &auditor{
 		query:     queryPsql,
 		isPrimary: func() bool { return patroniAnswersOK("/primary") },
@@ -72,7 +72,7 @@ func configureAudit(c client.Client) (*auditor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.log, err = audit.OpenLog(auditLogDirectory, os.Stdout); err != nil {
+	if a.log, err = audit.OpenLog(auditLogDirectory, reason.watch(os.Stdout)); err != nil {
 		return nil, err
 	}
 	return a, os.Setenv(variable, config)
