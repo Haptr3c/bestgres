@@ -122,6 +122,13 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 	}
 	nextAccess := soonest(nextRotation, nextUsers)
 
+	if bgShardedCluster.Spec.Authentication != nil {
+		if err := reconcileClientCA(ctx, r.Client, r.Scheme, bgShardedCluster, topology.Scope(bgShardedCluster.Name)+"-client-ca"); err != nil {
+			logger.Error(err, "Failed to reconcile the CA for pods")
+			return ctrl.Result{}, err
+		}
+	}
+
 	report, err := readReport(ctx, r.Client, bgShardedCluster.Namespace, bgShardedCluster.Name)
 	if err != nil {
 		logger.Error(err, "Failed to read the Citus topology")

@@ -111,14 +111,19 @@ def build_config(env):
                 "ssl": "on",
                 "ssl_cert_file": env.get("SSL_CERTIFICATE_FILE", f"{RUN_DIR}/server.crt"),
                 "ssl_key_file": env.get("SSL_PRIVATE_KEY_FILE", f"{RUN_DIR}/server.key"),
+                "oauth_validator_libraries": "bestgres_oauth",
             },
             # The operator sets the same rules in reconcile_tls.go
             "pg_hba": [
+                # The controller writes the rules for users with single sign-on. They come first,
+                # because PostgreSQL only uses the first rule that fits.
+                f"include_if_exists {RUN_DIR}/sso_hba.conf",
                 "local all postgres peer",
                 "local all all scram-sha-256",
                 "hostssl all all all scram-sha-256",
                 "hostssl replication all all scram-sha-256",
             ],
+            "pg_ident": [f"include_if_exists {RUN_DIR}/sso_ident.conf"],
             "authentication": {
                 "superuser": {
                     "username": env.get("PGUSER_SUPERUSER", "postgres"),
@@ -133,6 +138,10 @@ def build_config(env):
             },
         },
     }
+
+    if env.get("SSL_CA_FILE"):
+        # PostgreSQL asks clients for a certificate only with this
+        config["postgresql"]["parameters"]["ssl_ca_file"] = env["SSL_CA_FILE"]
 
     if is_true(env.get("BESTGRES_FIPS")):
         config["postgresql"]["parameters"].update({

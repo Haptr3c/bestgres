@@ -61,7 +61,7 @@ kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes
 
 Managed Kubernetes services can change this address, so allow the whole range that they document. With Cilium, an `ipBlock` does not match the API server or other nodes. Use a `CiliumNetworkPolicy` with `toEntities: [kube-apiserver]` in addition.
 
-Also list what else your databases connect to, such as foreign servers, sources of logical replication, and `169.254.169.254` if backups use the role of the node.
+Also list what else your databases connect to, such as the identity provider for [single sign-on](./single-sign-on.md) with OAuth, foreign servers, sources of logical replication, and `169.254.169.254` if backups use the role of the node.
 
 DNS is allowed to any server on the ports 53, 5353 and 8053, so data can still leave in DNS queries.
 

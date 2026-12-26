@@ -134,6 +134,7 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 			state.volumeProblem, err = r.reconcileVolumes(ctx, bgCluster)
 			return err
 		}},
+		{"authentication", r.reconcileAuthentication}, // before the pods that mount its Secret
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
 		{"replica Service", r.reconcileReplicaService},

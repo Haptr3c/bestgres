@@ -141,6 +141,10 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 
 List the database users of a cluster in `spec.users`. Bestgres creates them with only the rights you give them, writes their logins to Secrets, and changes passwords on a schedule while applications keep running. Passwords can also come from Vault or another secret store. See [Users and passwords](./docs/users.md).
 
+## Single sign-on
+
+Let people and applications log in with tokens from your identity provider or with client certificates, instead of shared passwords. See [Single sign-on](./docs/single-sign-on.md).
+
 ## Encryption
 
 Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.

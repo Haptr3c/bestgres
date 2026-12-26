@@ -11,6 +11,7 @@ import (
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/certs"
 	"bestgres/pgbouncer"
+	"bestgres/sso"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -505,6 +506,10 @@ func addTLS(config map[string]interface{}, bgCluster *bestgresv1.BGCluster, veri
 		"local all all scram-sha-256",
 		network + " all all all scram-sha-256",
 		"hostssl replication all all scram-sha-256",
+	}
+	if bgCluster.Spec.Authentication != nil {
+		// Users with single sign-on, before the rules for passwords
+		postgresql["pg_hba"] = append([]string{"include_if_exists " + sso.RulesFile}, postgresql["pg_hba"].([]string)...)
 	}
 	for _, user := range []string{"superuser", "replication"} {
 		login := section(section(postgresql, "authentication"), user)

@@ -37,6 +37,9 @@ type BGShardedCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
 // +kubebuilder:validation:XValidation:rule="!has(self.standby) || self.standby.promote || size(self.standby.workers) == self.shards",message="a standby needs as many shards as standby.workers has entries"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.extensions) && !has(self.workers.extensions)",message="use spec.extensions, because all members need the same extensions"
+// +kubebuilder:validation:XValidation:rule="!has(self.coordinator.authentication) && !has(self.workers.authentication)",message="use spec.authentication, because all members need the same logins"
+// +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'oauth') || (has(self.authentication) && has(self.authentication.oauth))",message="users with the login oauth need authentication.oauth"
+// +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'certificate') || (has(self.authentication) && has(self.authentication.clientCertificates))",message="users with the login certificate need authentication.clientCertificates"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.users) && !has(self.workers.users)",message="use spec.users, because all members need the same users"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.credentials) && !has(self.workers.credentials)",message="use spec.credentials, because all members share their passwords"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.tls) && !has(self.workers.tls)",message="use spec.tls, because all members have to trust each other"
@@ -88,6 +91,10 @@ type BGShardedClusterSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// Single sign-on. Setting this up restarts the instances of every member one after the other.
+	// Users with OAuth can log in to the coordinator only.
+	// +kubebuilder:validation:Optional
+	Authentication *AuthenticationSpec `json:"authentication,omitempty"`
 	// Passwords of the built-in users
 	// +kubebuilder:validation:Optional
 	Credentials *CredentialsSpec `json:"credentials,omitempty"`
@@ -225,6 +232,7 @@ func (in *BGShardedClusterSpec) DeepCopyInto(out *BGShardedClusterSpec) {
 	out.Standby = in.Standby.DeepCopy()
 	out.RestoreDrill = in.RestoreDrill.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)
+	out.Authentication = in.Authentication.DeepCopy()
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
 	out.TLS = in.TLS.DeepCopy()

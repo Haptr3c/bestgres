@@ -56,7 +56,8 @@ func RunPooler() {
 // watchFiles tells PgBouncer to read its files again when one of them changes. Connections stay open.
 func watchFiles(reload func() error) {
 	files := []string{certs.CertificateFile, certs.PrivateKeyFile, certs.TrustFile}
-	for _, key := range []string{pgbouncer.ConfigKey, pgbouncer.UsersKey} {
+	for _, key := range []string{pgbouncer.ConfigKey, pgbouncer.UsersKey, pgbouncer.RulesKey, pgbouncer.IdentitiesKey,
+		pgbouncer.UserCAKey, pgbouncer.ClientCertificateKey, pgbouncer.ClientKeyKey} {
 		files = append(files, pgbouncer.ConfigDir+"/"+key)
 	}
 	certs.Watch(context.Background(), files, reload)
