@@ -118,6 +118,16 @@ tests:
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresArchivingFailing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
 
+- name: backups were deleted
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_restorable{namespace="n", bgcluster="db"}', values: '1x5 0x40'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="db"}', values: '1x45'}
+  - {series: 'bestgres_cluster_restorable{namespace="n", bgcluster="fine"}', values: '1x45'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="fine"}', values: '1x45'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupsMissing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
+
 - name: backups that are not locked
   interval: 1m
   input_series:

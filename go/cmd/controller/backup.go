@@ -315,6 +315,17 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 			if err := r.pruneScheduled(ctx, info); err != nil {
 				log.Printf("Backup: %v", err)
 			}
+		} else {
+			// pgBackRest does not call this an error, and archiving only fails at the next WAL
+			// segment, which an idle database may not write for hours.
+			lost, err := r.completedBefore(ctx)
+			if err != nil {
+				return err
+			}
+			if lost {
+				status.Message = "there is no backup in the repository any more, so this cluster cannot be restored to any moment. " +
+					"Someone may have deleted the backups, or the repository was changed and needs a new full backup"
+			}
 		}
 	}
 
@@ -333,6 +344,20 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 		return fmt.Errorf("%s", problem)
 	}
 	return nil
+}
+
+// completedBefore tells whether a backup of this cluster was ever completed.
+func (r *backupRunner) completedBefore(ctx context.Context) (bool, error) {
+	backups, err := r.listBackups(ctx)
+	if err != nil {
+		return false, err
+	}
+	for i := range backups {
+		if backups[i].Status.Phase == bestgresv1.BackupCompleted {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // pruneScheduled deletes scheduled BGBackups whose backup has expired from the repository.

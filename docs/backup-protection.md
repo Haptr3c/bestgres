@@ -105,7 +105,7 @@ If you turn this on for a cluster that already has backups, they count as not lo
 ## Restore after an attack
 
 1. **Block the stolen credentials**, and create new ones.
-2. **Find the last good moment.** Signs of an attack are `archiving: false`, a `lastBackup` or `earliestRestoreTime` that
+2. **Find the last good moment.** Signs of an attack are the alert `BestgresBackupsMissing`, `archiving: false`, a `lastBackup` or `earliestRestoreTime` that
    changed unexpectedly, and delete markers that pgBackRest did not make:
    ```bash
    aws s3api list-object-versions --bucket my-backups --prefix default/bgcluster/6f1c.../backup/db/backup.info
