@@ -188,7 +188,6 @@ func TestHealthChecksRevealOnlyTheStatus(t *testing.T) {
 		{"HEAD", "/", http.StatusTeapot, ""},
 		{"OPTIONS", "/primary", http.StatusTeapot, ""},
 		{"GET", "/replica", http.StatusServiceUnavailable, ""},
-		{"GET", "/metrics", http.StatusTeapot, "details"},
 	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, nil))
@@ -196,7 +195,7 @@ func TestHealthChecksRevealOnlyTheStatus(t *testing.T) {
 			t.Errorf("%s %s: %d %q", test.method, test.path, recorder.Code, recorder.Body)
 		}
 	}
-	for _, request := range [][2]string{{"GET", "/config"}, {"GET", "/cluster"}, {"GET", "/patroni"}, {"GET", "/history"}, {"GET", "/failsafe"}, {"PATCH", "/config"}, {"POST", "/restart"}, {"POST", "/failsafe"}} {
+	for _, request := range [][2]string{{"GET", "/config"}, {"GET", "/metrics"}, {"GET", "/cluster"}, {"GET", "/patroni"}, {"GET", "/history"}, {"GET", "/failsafe"}, {"PATCH", "/config"}, {"POST", "/restart"}, {"POST", "/failsafe"}} {
 		asked = ""
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(request[0], request[1], nil))

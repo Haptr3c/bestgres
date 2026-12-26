@@ -62,3 +62,16 @@ bestgres_volume_available_bytes{bgcluster="db"} 40
 		t.Errorf("got %d metrics while the database is down, want 3", count)
 	}
 }
+
+func TestMetricsOfPatroni(t *testing.T) {
+	families, err := parseMetrics(strings.NewReader(`# HELP patroni_primary Value is 1 if this node is the leader, 0 otherwise.
+# TYPE patroni_primary gauge
+patroni_primary{scope="db",name="db-0"} 1
+# HELP patroni_xlog_location Current location of the PostgreSQL transaction log, 0 if this node is not the leader.
+# TYPE patroni_xlog_location counter
+patroni_xlog_location{scope="db",name="db-0"} 50331968
+`))
+	if err != nil || len(families) != 2 || families[0].GetName() != "patroni_primary" || families[0].GetMetric()[0].GetGauge().GetValue() != 1 {
+		t.Errorf("got %v %v", families, err)
+	}
+}

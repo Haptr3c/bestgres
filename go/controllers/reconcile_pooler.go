@@ -160,7 +160,7 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 	pgbouncerContainer.VolumeMounts = append(pgbouncerContainer.VolumeMounts,
 		corev1.VolumeMount{Name: "config", MountPath: pgbouncer.ConfigDir, ReadOnly: true},
 		corev1.VolumeMount{Name: "run", MountPath: pgbouncer.RunDir},
-		certificateVolumeMount)
+		certificateVolumeMount, metricsVolumeMount)
 	pgbouncerContainer.ReadinessProbe = &corev1.Probe{
 		ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(pgbouncer.Port)}},
 		PeriodSeconds: 5, TimeoutSeconds: 1, SuccessThreshold: 1, FailureThreshold: 3,
@@ -216,6 +216,7 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 					SecretName: pgbouncer.Name(bgCluster.Name), DefaultMode: ptr.To[int32](0440),
 				}}},
 				certificateVolume(pgbouncer.Name(bgCluster.Name)),
+				metricsVolume(),
 			},
 		},
 	}

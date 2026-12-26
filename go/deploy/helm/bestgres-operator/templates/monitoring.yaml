@@ -14,6 +14,7 @@ spec:
       {{- include "selectorLabels" . | nindent 6 }}
   podMetricsEndpoints:
   - port: metrics
+    {{- include "metricsLogin" . | nindent 4 }}
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
@@ -33,7 +34,7 @@ spec:
   podMetricsEndpoints:
   - port: metrics
     scrapeTimeout: 10s
-  - port: patroni
+    {{- include "metricsLogin" . | nindent 4 }}
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
@@ -50,6 +51,7 @@ spec:
     - {key: bgcluster.bestgres.io/pooler, operator: Exists}
   podMetricsEndpoints:
   - port: metrics
+    {{- include "metricsLogin" . | nindent 4 }}
 {{- end }}
 {{- if .Values.metrics.prometheusRule.enabled }}
 ---

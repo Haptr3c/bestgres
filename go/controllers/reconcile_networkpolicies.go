@@ -93,7 +93,7 @@ func (r *BGClusterReconciler) reconcileNetworkPolicies(ctx context.Context, bgCl
 	poolerIngress := []networkingv1.NetworkPolicyIngressRule{{From: settings.Clients, Ports: tcpPorts(pgbouncer.Port)}}
 	if len(settings.Monitoring) > 0 {
 		instancesIngress = append(instancesIngress,
-			networkingv1.NetworkPolicyIngressRule{From: settings.Monitoring, Ports: tcpPorts(topology.MetricsPort, patroniPort)})
+			networkingv1.NetworkPolicyIngressRule{From: settings.Monitoring, Ports: metrics})
 		poolerIngress = append(poolerIngress, networkingv1.NetworkPolicyIngressRule{From: settings.Monitoring, Ports: metrics})
 	}
 

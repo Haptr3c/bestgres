@@ -82,13 +82,27 @@ wait_for 300 "Ready False SQLFailed" field bgcluster bad-sql '{.status.phase} {.
 kubectl delete bgcluster bad-image bad-sql --wait=false
 
 step "Metrics describe the instances and the clusters"
-metrics() { kubectl get --raw "/api/v1/namespaces/default/pods/$1/proxy/metrics"; }
+# metrics <pod> <port>: with the login and the CA of the Secret bestgres-metrics
+metrics() {
+  local forward status=0
+  metrics_key() { kubectl get secret bestgres-metrics -o "jsonpath={.data.$1}" | base64 -d; }
+  kubectl port-forward "pod/$1" "19187:$2" >/dev/null 2>&1 & forward=$!
+  curl -fsS --noproxy '*' --retry 10 --retry-delay 1 --retry-connrefused --cacert <(metrics_key 'ca\.crt') -u "$(metrics_key username):$(metrics_key password)" \
+    --resolve bestgres-metrics:19187:127.0.0.1 https://bestgres-metrics:19187/metrics || status=$?
+  kill "$forward"; wait "$forward" 2>/dev/null || true
+  return "$status"
+}
 primary="$(field bgcluster ha '{.status.primary}')"
-wait_for 60 'bestgres_pg_up{bgcluster="ha"} 1' eval "metrics $primary:9187 | grep ^bestgres_pg_up"
-wait_for 60 1 eval "metrics $primary:9187 | grep -c ^bestgres_pg_replica_lag_bytes"
-wait_for 60 1 eval "metrics $primary:9187 | grep -c '^bestgres_pg_database_size_bytes.*database=\"postgres\"'"
+wait_for 60 'bestgres_pg_up{bgcluster="ha"} 1' eval "metrics $primary 9187 | grep ^bestgres_pg_up"
+wait_for 60 1 eval "metrics $primary 9187 | grep -c ^bestgres_pg_replica_lag_bytes"
+wait_for 60 1 eval "metrics $primary 9187 | grep -c '^bestgres_pg_database_size_bytes.*database=\"postgres\"'"
+wait_for 60 1 eval "metrics $primary 9187 | grep -c '^patroni_primary{.* 1'"
 operator="$(kubectl get pod -l app.kubernetes.io/instance=bestgres-operator -o 'jsonpath={.items[0].metadata.name}')"
-wait_for 60 'bestgres_cluster_ready_instances{bgcluster="ha"} 2' eval "metrics $operator:8080 | grep '^bestgres_cluster_ready_instances.*ha'"
+wait_for 60 'bestgres_cluster_ready_instances{bgcluster="ha"} 2' eval "metrics $operator 8080 | grep '^bestgres_cluster_ready_instances.*ha'"
+for target in "$primary:9187" "$operator:8080"; do
+  refusal="$(kubectl get --raw "/api/v1/namespaces/default/pods/https:$target/proxy/metrics" 2>&1 || true)"
+  [[ "$refusal" == *"provide credentials"* ]] || fail "the metrics of $target need no login: $refusal"
+done
 
 step "The main service only reaches the primary, the replica service only replicas"
 sql ha "$HA_PASSWORD" "CREATE TABLE t (id int)"

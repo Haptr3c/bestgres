@@ -78,7 +78,7 @@ func TestNetworkPoliciesAdmitOnlyWhoNeedsIt(t *testing.T) {
 		{"pooler", plain, &bestgresv1.NetworkPolicySpec{Clients: []networkingv1.NetworkPolicyPeer{podSelector(app)}}, "", true, poolerLabels(plain), true, false, false},
 		{"job", plain, &bestgresv1.NetworkPolicySpec{Clients: []networkingv1.NetworkPolicyPeer{podSelector(app)}}, "", true, jobLabels(plain), true, false, false},
 		{"pooler of another cluster", plain, &bestgresv1.NetworkPolicySpec{Clients: []networkingv1.NetworkPolicyPeer{podSelector(app)}}, "", true, map[string]string{poolerLabel: "x"}, false, false, false},
-		{"monitoring", plain, &bestgresv1.NetworkPolicySpec{Monitoring: []networkingv1.NetworkPolicyPeer{everywhere}}, "", false, app, false, true, true},
+		{"monitoring", plain, &bestgresv1.NetworkPolicySpec{Monitoring: []networkingv1.NetworkPolicyPeer{everywhere}}, "", false, app, false, false, true},
 		{"operator default", plain, nil, `{"enabled":true,"clients":[{"namespaceSelector":{}}],"monitoring":[],"egress":[]}`, false, app, true, false, false},
 		{"cluster before operator", plain, &bestgresv1.NetworkPolicySpec{Clients: []networkingv1.NetworkPolicyPeer{podSelector(app)}}, `{"clients":[{"namespaceSelector":{}}]}`, false, app, false, false, false},
 		{"other member of a sharded cluster", worker, &bestgresv1.NetworkPolicySpec{Clients: []networkingv1.NetworkPolicyPeer{podSelector(app)}}, "", true,

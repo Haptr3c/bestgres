@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -224,28 +223,21 @@ var healthChecks = []string{
 }
 
 func healthHandler(ask func(ctx context.Context, path string, timeout time.Duration) (*http.Response, error)) http.Handler {
-	forward := func(w http.ResponseWriter, r *http.Request, body bool) {
+	forward := func(w http.ResponseWriter, r *http.Request) {
 		response, err := ask(r.Context(), r.URL.RequestURI(), 5*time.Second)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		defer response.Body.Close()
-		if body {
-			w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
-		}
+		response.Body.Close()
 		w.WriteHeader(response.StatusCode)
-		if body {
-			_, _ = io.Copy(w, response.Body)
-		}
 	}
 	mux := http.NewServeMux()
 	for _, path := range healthChecks {
 		for _, method := range []string{http.MethodGet, http.MethodOptions} { // GET includes HEAD
-			mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) { forward(w, r, false) })
+			mux.HandleFunc(method+" "+path, forward)
 		}
 	}
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { forward(w, r, true) })
 	return mux
 }
 

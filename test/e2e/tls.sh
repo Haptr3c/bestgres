@@ -103,7 +103,7 @@ api() { kubectl get --raw "/api/v1/namespaces/default/pods/$1/proxy/$2" 2>&1 || 
 patroni_of() { kubectl exec "$1" -c db -- /opt/patroni/bin/python -c "$2"; }
 for path in patroni config cluster history metrics; do
   [[ "$(api https:db-0:8009 $path)" == *"provide credentials"* ]] || fail "/$path is readable: $(api https:db-0:8009 $path)"
-  [[ "$path" == metrics || "$(api db-0:8008 $path)" == *"could not find"* ]] || fail "/$path is readable on the port for health checks"
+  [[ "$(api db-0:8008 $path)" == *"could not find"* ]] || fail "/$path is readable on the port for health checks"
 done
 [[ -z "$(api db-0:8008 readiness)" ]] || fail "the health check says more than the status: $(api db-0:8008 readiness)"
 member_call='

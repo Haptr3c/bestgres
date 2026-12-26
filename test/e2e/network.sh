@@ -81,7 +81,7 @@ kubectl patch bgcluster db --type merge -p '{"spec": {"networkPolicy": {
   "clients": [{"podSelector": {"matchLabels": {"run": "app"}}}],
   "monitoring": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "other"}}}]}}}'
 wait_for 30 "" reach "$(ip db-0)" "$ALL" stranger
-wait_for 30 "8008 9187 " reach "$(ip db-0)" "$ALL" outside -n other
+wait_for 30 "9187 " reach "$(ip db-0)" "$ALL" outside -n other
 [[ "$(reach "$POOLER" "5432 9187" outside -n other)" == "9187 " ]] || fail "the monitoring does not reach the pooler"
 [[ -z "$(reach "$POOLER" "5432 9187" stranger)" ]] || fail "a stranger reaches the pooler"
 [[ "$(sql app db postgres "$PASSWORD" "SELECT 1")" == 1 ]] || fail "the application does not reach the database"

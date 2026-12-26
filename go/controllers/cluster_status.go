@@ -389,8 +389,8 @@ func specProblem(bgCluster *bestgresv1.BGCluster) error {
 	if quantity, err := resource.ParseQuantity(size); err != nil || quantity.Sign() <= 0 {
 		return fmt.Errorf("volumeSpec.persistentVolumeSize %q is not a valid size, use for example 10Gi", size)
 	}
-	if tls := bgCluster.Spec.TLS; tls != nil && (tls.IssuerRef != nil || tls.SecretName != "") && !managesCertificates(bgCluster) {
-		return fmt.Errorf("tls.issuerRef and tls.secretName do not work with an image that runs as root")
+	if tls := bgCluster.Spec.TLS; tls != nil && (tls.IssuerRef != nil || tls.SecretName != "" || tls.Vault != nil) && !managesCertificates(bgCluster) {
+		return fmt.Errorf("tls.issuerRef, tls.vault and tls.secretName do not work with an image that runs as root")
 	}
 	return nil
 }

@@ -4,8 +4,10 @@ package operator
 
 import (
 	"crypto/fips140"
+	"crypto/tls"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -24,6 +26,10 @@ import (
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/controllers"
+	"bestgres/monitoring"
+
+	"github.com/go-logr/logr"
+	"k8s.io/client-go/rest"
 	//+kubebuilder:scaffold:imports
 )
 
@@ -63,13 +69,21 @@ func RunOperator() {
         os.Exit(1)
     }
 
+	credentials := &controllers.MetricsCredentials{Namespace: namespace}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:             scheme,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "b9dd1fb5.bestgres.io",
 		Metrics: server.Options{
-			BindAddress: metricsAddr,
+			BindAddress:   metricsAddr,
+			SecureServing: true,
+			TLSOpts:       []func(*tls.Config){monitoring.UseCertificate(credentials.Read)},
+			FilterProvider: func(*rest.Config, *http.Client) (server.Filter, error) {
+				return func(_ logr.Logger, handler http.Handler) (http.Handler, error) {
+					return monitoring.Protect(credentials.Read, handler), nil
+				}, nil
+			},
 		},
 		Cache: cache.Options{
 			DefaultNamespaces: map[string]cache.Config{
@@ -90,6 +104,12 @@ func RunOperator() {
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
+		os.Exit(1)
+	}
+
+	credentials.Client, credentials.APIReader = mgr.GetClient(), mgr.GetAPIReader()
+	if err := mgr.Add(credentials); err != nil {
+		setupLog.Error(err, "unable to look after the credentials for the metrics")
 		os.Exit(1)
 	}
 

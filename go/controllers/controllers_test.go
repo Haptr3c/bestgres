@@ -6,6 +6,7 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/monitoring"
 	"bestgres/topology"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -176,7 +177,7 @@ func TestShardedClusterSharesCredentialsAndReportsReadiness(t *testing.T) {
 		}
 		pod := get(t, c, name, &appsv1.StatefulSet{}).Spec.Template.Spec
 		for _, volume := range pod.Volumes {
-			if volume.Secret != nil && volume.Secret.SecretName != "sh-credentials" && volume.Secret.SecretName != servedSecretName(name) {
+			if volume.Secret != nil && volume.Secret.SecretName != "sh-credentials" && volume.Secret.SecretName != servedSecretName(name) && volume.Secret.SecretName != monitoring.SecretName {
 				t.Errorf("%s mounts the secret %s", name, volume.Secret.SecretName)
 			}
 		}

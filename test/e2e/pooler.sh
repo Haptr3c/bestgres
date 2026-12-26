@@ -67,10 +67,19 @@ servers="$(sql db postgres "$(password db superuser)" "SELECT count(*) FROM pg_s
 ((servers > 0 && servers <= 6)) || fail "expected at most 6 server connections, got $servers"
 
 step "Metrics"
-metrics() { kubectl get --raw "/api/v1/namespaces/default/pods/$1:9187/proxy/metrics"; }
+# metrics <pod> <port>: with the login and the CA of the Secret bestgres-metrics
+metrics() {
+  local forward status=0
+  metrics_key() { kubectl get secret bestgres-metrics -o "jsonpath={.data.$1}" | base64 -d; }
+  kubectl port-forward "pod/$1" "19187:$2" >/dev/null 2>&1 & forward=$!
+  curl -fsS --noproxy '*' --retry 10 --retry-delay 1 --retry-connrefused --cacert <(metrics_key 'ca\.crt') -u "$(metrics_key username):$(metrics_key password)" \
+    --resolve bestgres-metrics:19187:127.0.0.1 https://bestgres-metrics:19187/metrics || status=$?
+  kill "$forward"; wait "$forward" 2>/dev/null || true
+  return "$status"
+}
 pod="$(pooler_pods | head -1)"
-[[ "$(metrics "$pod" | grep ^bestgres_pooler_up)" == 'bestgres_pooler_up{bgcluster="db"} 1' ]] || fail "no pooler metrics"
-metrics "$pod" | grep 'bestgres_pooler_transactions_total{.*"postgres"' || fail "no transactions in the metrics"
+[[ "$(metrics "$pod" 9187 | grep ^bestgres_pooler_up)" == 'bestgres_pooler_up{bgcluster="db"} 1' ]] || fail "no pooler metrics"
+metrics "$pod" 9187 | grep 'bestgres_pooler_transactions_total{.*"postgres"' || fail "no transactions in the metrics"
 
 step "Clients of the pooler follow a failover"
 sql db-pooler app app-secret "CREATE TABLE t (id int)"
