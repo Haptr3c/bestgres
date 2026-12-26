@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
@@ -50,6 +51,8 @@ type BGShardedClusterReconciler struct {
 	Recorder  events.EventRecorder
 	// APIReader reads from the API server, for the few decisions that a stale cache must not make
 	APIReader client.Reader
+	// Vault is shared by all reconcilers
+	Vault *Vault
 }
 
 func (r *BGShardedClusterReconciler) uncached() client.Reader {
@@ -110,7 +113,10 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 	}
 
 	// The shared credentials must exist before any member starts
-	nextRotation, err := r.reconcileSecret(ctx, bgShardedCluster)
+	if err := reconcileVaultAccount(ctx, r.Client, r.Scheme, bgShardedCluster, bgShardedCluster.Spec.Vault); err != nil {
+		return ctrl.Result{}, fmt.Errorf("creating the ServiceAccount for Vault: %w", err)
+	}
+	credentials, err := r.reconcileSecret(ctx, bgShardedCluster)
 	if err != nil {
 		logger.Error(err, "Failed to reconcile credentials Secret")
 		return ctrl.Result{}, err
@@ -120,7 +126,7 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 		logger.Error(err, "Failed to reconcile the database users")
 		return ctrl.Result{}, err
 	}
-	nextAccess := soonest(nextRotation, nextUsers)
+	nextAccess := soonest(credentials.next, nextUsers)
 
 	report, err := readReport(ctx, r.Client, bgShardedCluster.Namespace, bgShardedCluster.Name)
 	if err != nil {
@@ -160,6 +166,7 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 		logger.Error(err, "Failed to schedule restore points")
 		problem = err.Error()
 	}
+	problem = cmp.Or(problem, credentials.problem)
 
 	// Update status
 	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report, users, problem); err != nil {

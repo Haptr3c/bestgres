@@ -33,6 +33,8 @@ type BGClusterReconciler struct {
 	Recorder  events.EventRecorder
 	// APIReader reads from the API server, for the few decisions that a stale cache must not make
 	APIReader client.Reader
+	// Vault is shared by all reconcilers
+	Vault *Vault
 
 	revisionsSeen sync.Map // see changedJustNow
 }
@@ -117,6 +119,12 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		// Before there are pods to protect
 		{"NetworkPolicies", r.reconcileNetworkPolicies},
 		{"headless Service", r.reconcileHeadlessService},
+		{"ServiceAccount for Vault", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			if bgCluster.Labels[bgClusterPartOfLabel] != "" {
+				return nil // Members use the one of the BGShardedCluster
+			}
+			return reconcileVaultAccount(ctx, r.Client, r.Scheme, bgCluster, bgCluster.Spec.Vault)
+		}},
 		{"TLS certificates", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
 			state.tls, err = r.reconcileTLS(ctx, bgCluster)
 			return err
@@ -138,8 +146,8 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"Service", r.reconcileService},
 		{"replica Service", r.reconcileReplicaService},
 		{"credentials Secret", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
-			next, err := r.reconcileSecret(ctx, bgCluster)
-			state.next = soonest(state.next, next)
+			credentials, err := r.reconcileSecret(ctx, bgCluster)
+			state.credentialsProblem, state.next = credentials.problem, soonest(state.next, credentials.next)
 			return err
 		}},
 		{"ServiceAccount", r.reconcileServiceAccount},

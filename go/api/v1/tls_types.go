@@ -3,7 +3,7 @@ package v1
 // TLSSpec sets up encrypted connections. By default, every cluster has a CA of its own that the
 // operator creates. Clients find its certificate in the ConfigMap <name>-ca.
 // +kubebuilder:object:generate=true
-// +kubebuilder:validation:XValidation:rule="!has(self.secretName) || !has(self.issuerRef)",message="set secretName or issuerRef, not both"
+// +kubebuilder:validation:XValidation:rule="[has(self.secretName), has(self.issuerRef), has(self.vault)].filter(source, source).size() <= 1",message="set only one of secretName, issuerRef and vault"
 // +kubebuilder:validation:XValidation:rule="!has(self.secretName) || !has(self.dnsNames)",message="dnsNames has no effect with secretName, because that certificate already has its names"
 type TLSSpec struct {
 	// required refuses clients that do not encrypt their connection. optional also accepts those, and
@@ -17,6 +17,10 @@ type TLSSpec struct {
 	// for databases, because the members of a cluster trust each server with a certificate from it.
 	// +kubebuilder:validation:Optional
 	IssuerRef *IssuerReference `json:"issuerRef,omitempty"`
+	// Get the certificates from a PKI engine of HashiCorp Vault. Use one that is only for databases, because
+	// the members of a cluster trust each server with a certificate from it. Needs spec.vault.
+	// +kubebuilder:validation:Optional
+	Vault *VaultIssuer `json:"vault,omitempty"`
 	// Use the certificate in this Secret, with the keys tls.crt, tls.key and ca.crt. It has to be valid
 	// for <name>.<namespace>.svc and <name>-repl.<namespace>.svc, and with a pooler also for
 	// <name>-pooler.<namespace>.svc. The operator notices when it changes.
