@@ -277,7 +277,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
 		VolumeMounts:    slices.Concat(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster), extensionVolumeMounts(bgCluster)),
-		Env:             append(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster)...),
+		Env:             slices.Concat(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster), auditEnv(bgCluster)),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{
