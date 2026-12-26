@@ -4,7 +4,7 @@ This helps you answer an auditor's questions about a system that uses Bestgres. 
 
 > **Bestgres is not certified, audited or compliant with anything, and using it does not make you compliant.** An audit covers your organization and your system. Bestgres can support some of the controls in it. This list was written by the project itself, and nobody outside has checked it.
 
-It describes `main` on 2026-12-26, with the Bestgres database image. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
+It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have the network policies, the checks of Object Lock and `kmsKeyId` yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
 
 | Status | Meaning |
 |---|---|
@@ -22,14 +22,14 @@ It describes `main` on 2026-12-26, with the Bestgres database image. Spilo and o
 | C1 | Encryption in transit | Partly | PostgreSQL and PgBouncer offer TLS 1.2 or newer. Replicas, Citus members, and PgBouncer's connections to the database use it. Backups are sent over HTTPS | **Planned:** refusing connections without TLS, and certificates that clients can check, from cert-manager. Today both the database and the pooler accept plain connections, and certificates are self-signed. The Patroni API and metrics use HTTP (G4) | [entrypoint.py](../../images/postgres/rootfs/usr/local/lib/bestgres/entrypoint.py), [pgbouncer](../../go/pgbouncer/config.go) |
 | C2 | Authentication and database users | Partly | SCRAM-SHA-256 for every connection over the network. A random password for each of the four built-in roles, in a Secret. No default password. Separate roles for replication and pooling | **Planned:** password rotation, users declared in Kubernetes, external secret stores, client certificates and OAuth. Today the operator never changes a password, and `postgres` can log in over the network | [reconcile_secrets.go](../../go/controllers/reconcile_secrets.go), [access.go](../../go/cmd/controller/access.go) |
 | C3 | Audit logging | Partly | Errors, failed logins and restarts go to the log of the container. You can turn on logging of connections and statements, see [below](#settings-you-can-change-today) | **Planned:** pgAudit. Without it there is no record of who read or changed which table | [log settings](#collect-proof-from-your-cluster) |
-| C4 | Network isolation | Planned | Services are only reachable inside the Kubernetes cluster | Network policies. Today every pod in the cluster can connect to the database, Patroni and metrics ports | [reconcile_services.go](../../go/controllers/reconcile_services.go) |
+| C4 | Network isolation | Yes | NetworkPolicies for every cluster. By default only pods in its namespace can connect, and only to PostgreSQL and the pooler. Patroni's port is open to members only, and metrics to nobody. You can choose the clients, and limit outgoing connections | **They need a network plugin that enforces them**, and the operator cannot tell if yours does. Outgoing connections are not limited by default | [guide](../network.md), [test](../../test/e2e/network.sh) |
 | C5 | Hardened containers and least privilege in Kubernetes | Partly | No root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, a read-only root filesystem, no host access. No cluster-wide permissions, webhooks or `pods/exec`. The operator, clusters, sharded clusters, poolers, extensions and a vacuum ran in a namespace that enforces the Pod Security level `restricted` | The Role of a database pod covers other clusters in its namespace (G1). Passwords are environment variables (G2). No resource limits by default | [reconcile_statefulsets.go](../../go/controllers/reconcile_statefulsets.go), [reconcile_rbac.go](../../go/controllers/reconcile_rbac.go), [role.yaml](../../go/deploy/helm/bestgres-operator/templates/role.yaml) |
 | C6 | Encryption of volumes | You | Uses the storage class you choose | Bestgres does not encrypt data files. The `pgcrypto` extension can encrypt columns | |
-| C7 | Encryption of backups | Set | AES-256 with `encryptionSecret` | Off by default. The passphrase cannot be changed. **Planned:** KMS keys | [pgbackrest](../../go/pgbackrest/config.go), [guide](../backup.md) |
-| C8 | Backups and protection against deletion | Set | Full, differential and incremental backups, continuous archiving, and restore to any moment. Sharded clusters restore to restore points. Alerts if archiving or backups fail | Off until you name a bucket. The database pod can delete its own backups. **Planned:** S3 Object Lock | [guide](../backup.md), [test](../../test/e2e/backup.sh) |
+| C7 | Encryption of backups | Set | AES-256 with `encryptionSecret`, and encryption by the storage service with your own KMS key with `kmsKeyId` | Off by default. The passphrase cannot be changed. The database can use the KMS key, so KMS does not stop someone who has the storage credentials of the database. Not tested against AWS | [guide](../backup-protection.md), [pgbackrest](../../go/pgbackrest/config.go) |
+| C8 | Backups and protection against deletion | Set | Full, differential and incremental backups, continuous archiving, and restore to any moment. Sharded clusters restore to restore points. Alerts if archiving or backups fail. In a bucket with S3 Object Lock, stored backups cannot be deleted while they are locked, and a restore can read the bucket as it was before an attack. With `objectLock`, Bestgres checks the lock of the newest and the oldest backup, and an alert reports a missing one | Off until you name a bucket. You set up the lock and the limited credentials yourself. Without them, the database pod can delete its own backups. Tested against SeaweedFS, not against AWS | [guide](../backup-protection.md), [test of an attack](../../test/e2e/backup-locked.sh), [test of backups](../../test/e2e/backup.sh) |
 | C9 | Tested restores | Planned | CI restores backups of test clusters on every change | Automatic restore drills of your own backups | [CI](../../.github/workflows/ci.yml) |
 | C10 | Availability | Partly | Failover with synchronous replication by default, instances on separate nodes where possible, and [standbys in another region](../disaster-recovery.md) | **Planned:** disruption budgets for node drains. One instance is the default, so set `instances` to 2 or more | [replication](../replication.md), [failure tests](../../test/failure/README.md) |
-| C11 | Monitoring and alerts | Set | Status, events, metrics and 20 alerts for availability, replication, backups, volumes and connections | No alerts for security events, such as many failed logins | [guide](../monitoring.md), [alerts](../../go/deploy/helm/bestgres-operator/files/alerts.yaml) |
+| C11 | Monitoring and alerts | Set | Status, events, metrics and 21 alerts for availability, replication, backups, volumes and connections | No alerts for security events, such as many failed logins | [guide](../monitoring.md), [alerts](../../go/deploy/helm/bestgres-operator/files/alerts.yaml) |
 | C12 | Known vulnerabilities | Partly | Images are scanned with Trivy and Grype, and not published while a finding has a fix. The database image is rebuilt every week. `govulncheck` runs on every change | Released operator images are not scanned again, and running clusters do not get new images by themselves (G6) | [scan.sh](../../images/postgres/scan.sh), [image.yml](../../.github/workflows/image.yml) |
 | C13 | Supply chain | Partly | Sources pinned to commits and hashes. The operator image and the chart have a signed statement of how they were built. An SBOM of the operator with each release | No such statement or lasting SBOM for the database and extension images (G3) | [Dockerfile](../../images/postgres/Dockerfile), [release.yml](../../.github/workflows/release.yml) |
 | C14 | Changes to Bestgres | Partly | Pull requests and passing tests are required on `main`, also for administrators. Tests on real clusters, with injected failures, and with simulated crashes | No required review (G5) | [ci.yml](../../.github/workflows/ci.yml), [recovery tests](../recovery-tests.md), [models](../../formal/README.md) |
@@ -46,7 +46,7 @@ Nobody works on these yet. What is *planned* above is not repeated here.
 | G1 | A database pod can delete and change the pods, ConfigMaps, backups and restore points of other clusters in its namespace, because its Role is not limited to its own | One namespace for each cluster that has to be isolated |
 | G2 | Database pods get passwords as environment variables, not as files. CIS and the Kubernetes STIG both advise against that | Record it as an exception |
 | G3 | The database and extension images have no signed statement of how they were built. Their SBOMs and scan reports are only attached to workflow runs, which GitHub deletes after a while | Pin images by digest, scan them yourself, and keep the results |
-| G4 | Patroni's API (8008) and metrics (9187, and 8080 on the operator) use HTTP, and everybody who can connect can read them. They show settings and names, but no rows | A NetworkPolicy for these ports |
+| G4 | Patroni's API (8008) and metrics (9187, and 8080 on the operator) use HTTP, and have no login for reading. They show settings and names, but no rows. By default only members of the cluster can reach Patroni, and nobody the metrics (C4) | Use a network plugin that enforces NetworkPolicies, and list only your Prometheus in `networkPolicy.monitoring` |
 | G5 | This repository does not require a review by a second person. Code scanning and secret scanning are off, Dependabot does not cover Go modules or workflows, and some CI jobs use actions by tag | Review the changes in a release before you use it |
 | G6 | A released operator image is not scanned again, and nothing tells you that a newer database image fixes a vulnerability | Scan the images you run, and follow the [dated tags](../../images/postgres/README.md#published-image) |
 | G7 | No vendor stands behind Bestgres: no support contract, no promised time to fix a vulnerability, and no outside audit or penetration test | Record the risk, or arrange support yourself |
@@ -74,6 +74,8 @@ Also:
 
 - Install the operator in a namespace of its own, with the label `pod-security.kubernetes.io/enforce: restricted`.
 - Use `sslmode=require` or stricter in every client.
+- Name the allowed clients and outgoing connections in [`networkPolicy`](../network.md).
+- Lock the backup bucket, and limit its credentials, as in [Protect backups](../backup-protection.md).
 - Set `instances: 3`, `backup` with `encryptionSecret`, `resources`, and an encrypted storage class.
 - Send container logs to a system where the database's administrators cannot change them, and keep them as long as your framework asks.
 - Create a role for each application and person. Keep `postgres` and `admin` for emergencies.
@@ -98,7 +100,9 @@ kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT type, database,
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolconnlimit, rolvaliduntil FROM pg_roles WHERE rolcanlogin'
 # Connections that are not encrypted right now
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT usename, application_name, client_addr FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE NOT ssl AND client_addr IS NOT NULL'
-# Backups
+# Who can reach the pods. This only shows the rules, so also test them as in docs/network.md
+kubectl get networkpolicies -n bestgres -o yaml
+# Backups, and whether they are locked
 kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.backup}'
 kubectl get bgbackups -n bestgres
 # How the operator image was built
@@ -127,7 +131,7 @@ Version 1.0.1. Numbers with a star are from the benchmark for PostgreSQL 17, ver
 | 4.3 to 4.7, 4.9 Privileges, unused accounts, row-level security, predefined roles | You | `postgres` is the only superuser that Bestgres creates |
 | 4.8 set_user | No | Not in the image |
 | 4.10 Passwords for all accounts | Yes | For the roles that Bestgres creates |
-| 5.2 Bound to an address | No | Listens on all addresses of the pod. Restrict it with a NetworkPolicy (C4) |
+| 5.2 Bound to an address | No | Listens on all addresses of the pod. NetworkPolicies restrict who can connect (C4) |
 | 5.3\*, 5.4\* Login over the socket and the network | Partly | `peer` and SCRAM. Connections without TLS are accepted (C1) |
 | 5.5 Connection limits for each account | You | `ALTER ROLE ... CONNECTION LIMIT` |
 | 5.6 Password complexity | No | Generated passwords are random. `passwordcheck` is in the image, but not loaded |
@@ -155,7 +159,7 @@ Section 5 of version 2.1.0, as far as it concerns what Bestgres creates. Section
 | 5.1.5, 5.1.6 Service accounts and their tokens | Yes | Each cluster has its own. Poolers and Jobs get no token |
 | 5.1.8 Bind, impersonate, escalate | Yes | None. Kubernetes lets the operator only grant rights that it has itself |
 | 5.2.2 to 5.2.9, 5.2.11, 5.2.12 Privileged containers, host access, root, capabilities | Yes | C5 |
-| 5.3.2 Network policies | Planned | C4 |
+| 5.3.2 Network policies | Yes | C4. For what Bestgres creates, not for your other pods |
 | 5.4.1 Secrets as files | No | G2 |
 | 5.4.2 External secret storage | Planned | C2 |
 | 5.5.1 Image provenance | Partly | C13. You decide what the cluster admits |
@@ -220,7 +224,7 @@ Trust Services Criteria of 2017 with the points of focus of 2022. The AICPA has 
 
 | Criterion | Bestgres | Your part |
 |---|---|---|
-| CC6.1 Logical access | C2, C4, C5, C6, C7 | Roles, network policies, encrypted volumes, keys |
+| CC6.1 Logical access | C2, C4, C5, C6, C7 | Roles, who may connect, encrypted volumes, keys |
 | CC6.2, CC6.3 Adding, changing and removing users | C2 | Approve and review users. Today you create them with SQL |
 | CC6.6 Threats from outside | C1, C4 | Do not expose the database |
 | CC6.7 Data in transit | C1, C7 | Require TLS in every client |
@@ -262,7 +266,7 @@ Version 4.0.1.
 
 | Requirement | Bestgres | Your part |
 |---|---|---|
-| 1.2.5, 1.3.1, 1.3.2, 1.4.4 Allowed services, traffic in and out | C4 | Network policies. The ports are in the STIG table above |
+| 1.2.5, 1.3.1, 1.3.2, 1.4.4 Allowed services, traffic in and out | C4 | List the clients that need access, and limit outgoing connections. The ports are in the STIG table above |
 | 2.2.1 Configuration standards | C5, and the CIS tables above | Your own standard |
 | 2.2.2 Default accounts | C2 | No default passwords. Decide who may use `postgres` and `admin` |
 | 2.2.4, 2.2.5, 2.2.6 Only what is needed, insecure services, safe settings | C5, G4 | Record the ports without encryption |

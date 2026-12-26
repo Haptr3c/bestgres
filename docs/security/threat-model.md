@@ -1,6 +1,6 @@
 # Threat model
 
-What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes the code on `main` on 2026-12-26. Nobody outside the project has reviewed it, and there has been no penetration test.
+What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes the code on `main` on 2026-12-26, which is newer than release 0.3.0. Nobody outside the project has reviewed it, and there has been no penetration test.
 
 Numbers such as [C1](controls.md#what-bestgres-does) refer to the list of controls, which also says what is planned.
 
@@ -45,7 +45,7 @@ flowchart LR
 
 | Boundary | What enforces it |
 |---|---|
-| Network to database | Passwords (SCRAM-SHA-256). No NetworkPolicy comes with the chart |
+| Network to database | NetworkPolicies, if your network plugin enforces them, and passwords (SCRAM-SHA-256) |
 | Application to other data | Roles and grants in PostgreSQL, which you manage |
 | Database pod to its node | No root, no capabilities, `RuntimeDefault` seccomp, read-only root filesystem |
 | Database pod to the Kubernetes API | A Role in its namespace. It cannot read Secrets, create pods or run commands in pods |
@@ -62,7 +62,7 @@ flowchart LR
 | Pretending to be the database | | The certificate is self-signed, so clients cannot check it (C1) |
 | Reading replication and shard traffic | Replicas and Citus members connect with TLS | They do not verify each other's certificate (C1) |
 | Guessing passwords | Generated passwords have 16 random letters and digits | No limit on attempts. Passwords that you set for your own users are not checked for strength. Failed logins are in the log |
-| Reaching ports that applications do not need | Calls to Patroni that change the cluster need a password and must come from a member | Every pod in the Kubernetes cluster can connect, unless you add a NetworkPolicy (C4). Patroni's API and the metrics use plain HTTP. Anyone can read them, and see the names of databases and members and the settings, but no rows ([G4](controls.md#gaps)) |
+| Reaching ports that applications do not need | NetworkPolicies let only pods in the namespace connect, and only to PostgreSQL and the pooler (C4). Calls to Patroni that change the cluster need a password and must come from a member | Without a network plugin that enforces the policies, every pod in the Kubernetes cluster can connect. Patroni's API and the metrics use plain HTTP. Whoever can reach them can read them, and see the names of databases and members and the settings, but no rows ([G4](controls.md#gaps)) |
 | Too many connections or expensive queries | A pooler, `max_connections`, and alerts | No limits per user or time by default. Set `resources`, `CONNECTION LIMIT` and `statement_timeout` |
 
 ### From an application or a database user
@@ -80,7 +80,9 @@ flowchart LR
 |---|---|---|
 | Reading Secrets through the API, starting pods, or getting rights in the cluster | The Role does not allow it | |
 | **Disturbing other database clusters in the namespace** | | The Role covers all pods, ConfigMaps, backups and restore points in the namespace. One database pod can delete the pods of another cluster, and change the ConfigMaps that decide which of its instances is the primary ([G1](controls.md#gaps)). Put clusters that must not affect each other in different namespaces, each with its own operator |
-| Destroying or reading backups | Backups can be encrypted | The pod has the bucket credentials and the passphrase, so it can do both (C8). Use a bucket or credentials for each cluster, and turn on versioning |
+| Destroying backups | Nothing by default. If you [lock the bucket and limit the credentials](../backup-protection.md), stored backups stay until the lock ends, and you can restore from the bucket as it was before | The pod can still hide backups, put other files in their place, and stop new ones (C8). Attacks that you notice too late, and closing the storage account, are not covered |
+| Reading backups | | The pod has the bucket credentials and the passphrase, and can use the KMS key. Use separate credentials and a separate path for each cluster |
+| Sending data elsewhere | You can limit outgoing connections with `networkPolicy.egress` | Not limited by default. Data can still leave in DNS queries |
 | Taking over the node | The pods run under the Pod Security level `restricted` | Flaws in the kernel or the container runtime |
 
 ### From someone with access to the namespace
@@ -107,7 +109,7 @@ PostgreSQL's log does not show who used these rights. The audit log of the Kuber
 | Harmful change to this repository | Changes to `main` need a pull request and passing tests, also for administrators | No review by a second person is required ([G5](controls.md#gaps)) |
 | Known vulnerabilities | Every published image is scanned, and is not published while a finding has a fix. The database image is rebuilt every week | Findings without a fix are published in the scan report. A running cluster keeps its image until you change it ([G6](controls.md#gaps)) |
 | Stolen volume or snapshot | | Bestgres does not encrypt volumes. Use a storage class that does (C6) |
-| Stolen backup | Encrypted with AES-256 if you set `encryptionSecret`. Always sent over TLS | Encryption is off by default (C7) |
+| Stolen backup | Encrypted with AES-256 if you set `encryptionSecret`, and with your KMS key if you set `kmsKeyId`. Always sent over TLS | Both are off by default. KMS does not stop someone who has the storage credentials of the database (C7) |
 
 ### Loss without an attacker
 
