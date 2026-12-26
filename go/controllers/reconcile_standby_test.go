@@ -119,7 +119,7 @@ func TestStandbyCannotBackUpOverItsSource(t *testing.T) {
 }
 
 func TestStandbyConfiguration(t *testing.T) {
-	text, err := (&BGClusterReconciler{}).createSpiloConfiguration(standbyCluster())
+	text, err := (&BGClusterReconciler{}).createSpiloConfiguration(standbyCluster(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

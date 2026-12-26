@@ -37,6 +37,7 @@ type clusterState struct {
 	// volumeProblem is why the volumes cannot get the size in the specification
 	volumeProblem string
 	rollout       rolloutStep
+	tls           tlsState
 	// budgetHeld means that no instance may be evicted, and that this can change without an event
 	budgetHeld bool
 	// upgrade is what a change of the database image is doing
@@ -185,6 +186,15 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	}
 	if state.volumeProblem != "" && (message == "" || status.Phase == bestgresv1.ClusterUpdating) {
 		message = state.volumeProblem
+	}
+
+	if state.tls.problem != "" && state.problem == nil {
+		// The pods are not there yet because of it, or keep their old certificate until it expires
+		if message == "" || state.tls.missing {
+			message = state.tls.problem
+		} else {
+			message += "; " + state.tls.problem
+		}
 	}
 
 	status.Nodes = getPodNames(state.pods)
@@ -346,6 +356,9 @@ func specProblem(bgCluster *bestgresv1.BGCluster) error {
 	size := bgCluster.Spec.VolumeSpec.PersistentVolumeSize
 	if quantity, err := resource.ParseQuantity(size); err != nil || quantity.Sign() <= 0 {
 		return fmt.Errorf("volumeSpec.persistentVolumeSize %q is not a valid size, use for example 10Gi", size)
+	}
+	if tls := bgCluster.Spec.TLS; tls != nil && (tls.IssuerRef != nil || tls.SecretName != "") && !managesCertificates(bgCluster) {
+		return fmt.Errorf("tls.issuerRef and tls.secretName do not work with an image that runs as root")
 	}
 	return nil
 }

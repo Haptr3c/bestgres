@@ -93,7 +93,7 @@ func TestShardedMembersShareScopeAndDifferInGroup(t *testing.T) {
 
 func TestStandaloneClusterHasNoCitusSettings(t *testing.T) {
 	cluster := newCluster("db", 1)
-	config, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+	config, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestSpiloAnalyzesOnlyLocally(t *testing.T) {
 		if test.sharded {
 			cluster.Labels = map[string]string{topology.GroupLabel: "1"}
 		}
-		text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+		text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster, true)
 		if err != nil {
 			t.Fatal(err)
 		}

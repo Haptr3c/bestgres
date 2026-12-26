@@ -44,7 +44,7 @@ The SBOM and the scan reports are attached to the workflow run.
 | Required variables | `SCOPE`, `POD_NAME`, `POD_IP`, `PGPASSWORD_SUPERUSER`, `PGPASSWORD_STANDBY` |
 | Optional variables | `POD_NAMESPACE`, `PGROOT`, `PGUSER_ADMIN` with `PGPASSWORD_ADMIN`, `PGUSER_SUPERUSER`, `PGUSER_STANDBY`, `KUBERNETES_*` |
 | Extra configuration | `SPILO_CONFIGURATION`, YAML that is merged over the generated Patroni configuration. `PATRONI_*` variables win over both |
-| TLS | Self-signed certificate by default. Set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use your own |
+| TLS | Required for network connections. Self-signed certificate by default, set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use another one, as the operator does |
 | Access | Local socket as `postgres` by peer authentication, everything else by SCRAM password |
 | Patroni API | Reads are open. Calls that change the cluster need a password that is derived from the superuser's, and all but `/failsafe` must come from a cluster member. `patronictl` inside the pod does that by itself |
 

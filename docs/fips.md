@@ -28,7 +28,7 @@ Both modules are built from unmodified source with the commands of their securit
 
 - **Encryption of backups by pgBackRest** (`encryptionSecret`). AES-256 runs in the module, but the key is derived from the passphrase with a method that FIPS does not approve. Do not count it as FIPS encryption. Let the object storage encrypt the backups with validated cryptography, for example with [a KMS key](backup-protection.md), and use its FIPS endpoint, such as `s3-fips.us-east-1.amazonaws.com`.
 - **Data on volumes.** PostgreSQL does not encrypt its files. Use a storage class that does so with a validated module.
-- **Connections without TLS.** FIPS mode restricts how connections are encrypted, not whether they are. The Patroni API between pods is plain HTTP and protected by a password.
+- **Connections without TLS.** PostgreSQL and the pooler refuse them, unless you set [`spec.tls.mode: optional`](tls.md). The Patroni API between pods is plain HTTP and protected by a password.
 - **`hmac()` and the `pgp_` functions of pgcrypto.** The hashes and ciphers come from the module, but pgcrypto combines them and derives keys itself.
 - **Password logins.** PostgreSQL's SCRAM uses PBKDF2, HMAC and SHA-256 of the module, with a 128-bit salt and at least 1,000 iterations. NIST approves PBKDF2 for protecting stored data, so an assessor may question its use for logins.
 - **Random numbers** are seeded by the kernel of the node. Run the nodes in FIPS mode too.

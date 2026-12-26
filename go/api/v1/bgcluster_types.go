@@ -93,6 +93,10 @@ type BGClusterSpec struct {
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
+	// Encryption and certificates. Without this, the operator creates the certificates, and clients
+	// have to encrypt their connections.
+	// +kubebuilder:validation:Optional
+	TLS *TLSSpec `json:"tls,omitempty"`
 	// Who can reach the pods over the network
 	// +kubebuilder:validation:Optional
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
@@ -325,6 +329,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Extensions = copyExtensions(in.Extensions)
 	out.Audit = in.Audit.DeepCopy()
 	out.Pooler = in.Pooler.DeepCopy()
+	out.TLS = in.TLS.DeepCopy()
 	out.NetworkPolicy = in.NetworkPolicy.DeepCopy()
 }
 

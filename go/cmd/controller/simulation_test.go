@@ -20,6 +20,7 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 	"bestgres/topology"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -825,18 +826,19 @@ func (s *simulation) finish() {
 		return
 	}
 	s.log("recovered")
-	// Work that is still in the queues may finish, and a failed rebalance is tried again, but then the operator has to stop writing
+	// Work that is still in the queues may finish, a failed rebalance is tried again, and a new certificate
+	// follows its CA after certs.SpreadTime, but then the operator has to stop writing
 	quiet := func(duration time.Duration) {
 		end := time.Now().Add(duration)
 		s.settle(duration+time.Minute, func() bool { return time.Now().After(end) })
 	}
-	quiet(rebalanceRetryDelay + time.Minute)
+	quiet(max(rebalanceRetryDelay, certs.SpreadTime) + time.Minute)
 	wrote := s.wrote
 	quiet(4 * time.Minute)
 	if problems := s.unfinished(); s.failure == nil && len(problems) > 0 {
 		s.fail("did not stay recovered: %s", strings.Join(problems, "; "))
 	}
-	if allowed := 2; s.failure == nil && s.wrote > wrote+allowed { // a scheduled backup, and the status that shows it
+	if allowed := 3; s.failure == nil && s.wrote > wrote+allowed { // a scheduled backup, the Role that names it, and the status that shows it
 		s.fail("the operator made %d changes to a cluster that is as it should be", s.wrote-wrote)
 	}
 }

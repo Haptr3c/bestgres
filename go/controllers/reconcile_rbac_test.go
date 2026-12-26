@@ -90,7 +90,7 @@ func TestPatroniConfigMapsAreReserved(t *testing.T) {
 	c, scheme := newFakeClient(t, cluster)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
 	for range 2 {
-		if err := r.reconcileConfigMaps(context.Background(), cluster); err != nil {
+		if err := r.reconcileConfigMaps(context.Background(), cluster, false); err != nil {
 			t.Fatal(err)
 		}
 	}
