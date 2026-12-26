@@ -189,6 +189,7 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		WorkerClusters:     workerClusters,
 		Message:            problem,
 		Standby:            bgShardedCluster.Status.Standby,
+		RestoreDrill:       bgShardedCluster.Status.RestoreDrill,
 		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
 	}
 	available := true

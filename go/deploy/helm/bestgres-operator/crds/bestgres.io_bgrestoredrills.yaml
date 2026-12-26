@@ -1,0 +1,395 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: bgrestoredrills.bestgres.io
+spec:
+  group: bestgres.io
+  names:
+    kind: BGRestoreDrill
+    listKind: BGRestoreDrillList
+    plural: bgrestoredrills
+    shortNames:
+    - bgrd
+    singular: bgrestoredrill
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bgCluster
+      name: Cluster
+      type: string
+    - jsonPath: .spec.bgShardedCluster
+      name: Sharded
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.restoredTo
+      name: Restored to
+      type: string
+    - jsonPath: .status.completionTime
+      name: Completed
+      type: date
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          BGRestoreDrill proves that the backups of a cluster can be restored. It marks a moment in the
+          source, restores that into a temporary cluster, checks the data there and deletes the temporary
+          cluster with its volumes. Deleting the BGRestoreDrill cancels it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BGRestoreDrillSpec defines the drill
+            properties:
+              bgCluster:
+                description: Name of the BGCluster whose backups are restored
+                minLength: 1
+                type: string
+              bgShardedCluster:
+                description: Name of the BGShardedCluster whose backups are restored
+                minLength: 1
+                type: string
+              checkData:
+                default: true
+                description: Read all tables and B-tree indexes of the restored database
+                  and look for damage, with pg_amcheck
+                type: boolean
+              checks:
+                description: Your own checks of the restored data
+                items:
+                  description: RestoreDrillCheck is a query that shows whether the
+                    restored data is right.
+                  properties:
+                    database:
+                      description: Database to run it in. Defaults to postgres, or
+                        to the one that Citus runs in
+                      maxLength: 63
+                      type: string
+                    name:
+                      maxLength: 63
+                      pattern: ^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$
+                      type: string
+                    sql:
+                      description: |-
+                        A query that returns one value, which must be true. It runs in the restored database as the
+                        superuser. In a sharded cluster it runs on the coordinator
+                      maxLength: 4096
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - sql
+                  type: object
+                maxItems: 20
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              resources:
+                description: CPU and memory of the temporary database pods. Defaults
+                  to those of the source
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              scheduling:
+                description: Which nodes the temporary database pods run on. Defaults
+                  to those of the source
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: Only use nodes with all of these labels
+                    type: object
+                  spread:
+                    default: Preferred
+                    description: |-
+                      Whether instances of the cluster may share a node. Preferred spreads them when possible.
+                      Required leaves an instance pending when there is no separate node for it.
+                    enum:
+                    - Preferred
+                    - Required
+                    type: string
+                  spreadOver:
+                    default: kubernetes.io/hostname
+                    description: Node label that instances are spread over, such as
+                      topology.kubernetes.io/zone
+                    minLength: 1
+                    type: string
+                  tolerations:
+                    description: Allow nodes with these taints
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                type: object
+              storageClass:
+                description: |-
+                  Storage class of the temporary volumes, which are as large as those of the source. Defaults to
+                  the class of the source
+                type: string
+              timeout:
+                default: 24h
+                description: The drill fails if it takes longer than this, such as
+                  90m or 24h
+                maxLength: 20
+                minLength: 2
+                pattern: ^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$
+                type: string
+            type: object
+            x-kubernetes-validations:
+            - message: a drill cannot be changed after it is created
+              rule: self == oldSelf
+            - message: set either bgCluster or bgShardedCluster
+              rule: has(self.bgCluster) != has(self.bgShardedCluster)
+          status:
+            description: BGRestoreDrillStatus defines the observed state of BGRestoreDrill
+            properties:
+              cluster:
+                description: Name of the temporary cluster. It is gone when the drill
+                  is over
+                type: string
+              completionTime:
+                format: date-time
+                type: string
+              databaseBytes:
+                description: Size of the restored databases
+                format: int64
+                type: integer
+              message:
+                description: What the drill waits for, what it checked or why it failed
+                type: string
+              phase:
+                description: Pending, Restoring, Verifying, Succeeded or Failed
+                type: string
+              restore:
+                description: What was restored. Use it as spec.restore of a new BGCluster
+                  to look at the data yourself
+                properties:
+                  backupLabel:
+                    description: Start from this backup instead of letting pgBackRest
+                      choose
+                    pattern: ^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$
+                    type: string
+                  processMax:
+                    default: 4
+                    description: Number of processes used to fetch files
+                    format: int32
+                    maximum: 999
+                    minimum: 1
+                    type: integer
+                  repository:
+                    description: The source cluster's backups
+                    properties:
+                      encryptionSecret:
+                        description: |-
+                          Secret whose "passphrase" key encrypts the repository (AES-256). It cannot be
+                          changed later, and backups cannot be read if it is lost.
+                        type: string
+                      path:
+                        description: |-
+                          Path of this cluster's backups inside the bucket. Every cluster needs its own.
+                          Defaults to /<namespace>/<cluster name>/<cluster UID>, which status.backup.path shows.
+                        pattern: ^(/[A-Za-z0-9._-]+)+$
+                        type: string
+                      s3:
+                        description: S3Repository describes a bucket on S3 or a compatible
+                          service.
+                        properties:
+                          bucket:
+                            pattern: ^[A-Za-z0-9.-]+$
+                            type: string
+                          caSecret:
+                            description: Secret whose "ca.crt" key is trusted for
+                              the endpoint's certificate
+                            type: string
+                          credentialsSecret:
+                            description: |-
+                              Secret with the keys "access-key-id" and "secret-access-key".
+                              Leave out to use the credentials of the node's instance role.
+                            type: string
+                          endpoint:
+                            description: Host name, with an optional port. The service
+                              must use TLS.
+                            pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                            type: string
+                          pathStyle:
+                            description: Put the bucket in the path instead of the
+                              host name, as most self-hosted services need
+                            type: boolean
+                          region:
+                            pattern: ^[A-Za-z0-9-]+$
+                            type: string
+                        required:
+                        - bucket
+                        - endpoint
+                        - region
+                        type: object
+                    required:
+                    - s3
+                    type: object
+                  targetLSN:
+                    description: Restore to a WAL position
+                    pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
+                    type: string
+                  targetName:
+                    description: Restore to a named restore point. Set backupLabel
+                      too if a backup was taken after it.
+                    maxLength: 63
+                    pattern: ^[A-Za-z0-9._:-]+$
+                    type: string
+                  targetTime:
+                    description: Restore to this moment
+                    format: date-time
+                    type: string
+                  targetTimeline:
+                    description: Follow this timeline instead of the newest one. Every
+                      failover starts a new timeline.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - repository
+                type: object
+                x-kubernetes-validations:
+                - message: repository.path is required, and is the path of the source
+                    cluster's backups
+                  rule: has(self.repository.path)
+                - message: set at most one of targetTime, targetName and targetLSN
+                  rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
+                    x).size() <= 1'
+              restorePoint:
+                description: Name of the BGRestorePoint that was restored, for a sharded
+                  cluster
+                type: string
+              restoreSeconds:
+                description: How long it took from creating the temporary cluster
+                  until it accepted writes
+                format: int64
+                type: integer
+              restoreStartTime:
+                format: date-time
+                type: string
+              restoredTo:
+                description: Everything the source committed before this moment was
+                  restored
+                format: date-time
+                type: string
+              startTime:
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

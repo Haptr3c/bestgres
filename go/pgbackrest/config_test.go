@@ -79,8 +79,17 @@ func TestRestoreCommand(t *testing.T) {
 			TargetName: "n", BackupLabel: "L", TargetTimeline: 2},
 		"--type=lsn --target=0/1 --target-action=promote restore": {TargetLSN: "0/1"},
 	} {
-		if got := RestoreCommand(&spec, false); got != prefix+want {
+		if got := RestoreCommand(&spec, false, false); got != prefix+want {
 			t.Errorf("got %q, want %q", got, prefix+want)
+		}
+	}
+}
+
+func TestDrillsDoNotActForTheirSource(t *testing.T) {
+	got := RestoreCommand(&bestgresv1.RestoreSpec{TargetName: "n"}, true, true)
+	for _, want := range []string{"--archive-mode=off ", "=max_logical_replication_workers=0 ", "=cron.launch_active_jobs=off ", "=citus.node_connection_timeout=1000 "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is missing in %s", want, got)
 		}
 	}
 }

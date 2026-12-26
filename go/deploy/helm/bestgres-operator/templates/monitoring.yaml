@@ -28,6 +28,8 @@ spec:
   selector:
     matchExpressions:
     - {key: bgcluster.bestgres.io/name, operator: Exists}
+    # The temporary databases of restore drills. The operator reports whether a drill works
+    - {key: bgrestoredrill.bestgres.io/name, operator: DoesNotExist}
   podMetricsEndpoints:
   - port: metrics
     scrapeTimeout: 10s

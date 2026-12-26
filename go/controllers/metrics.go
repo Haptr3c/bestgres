@@ -26,14 +26,28 @@ var (
 	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters that make backups.", "bgcluster")
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
+	drillDescs           = newDrillDescs("cluster", "bgcluster")
 
 	shardedReadyDesc     = operatorDesc("sharded_cluster_ready", "Whether all members are ready and no shard waits to be moved", "bgshardedcluster")
 	shardedAvailableDesc = operatorDesc("sharded_cluster_available", "Whether the coordinator and all workers accept writes", "bgshardedcluster")
 	shardedShardsDesc    = operatorDesc("sharded_cluster_shards", "Table shards on a worker", "bgshardedcluster", "bgcluster")
 	rebalanceFailedDesc  = operatorDesc("sharded_cluster_rebalance_failed", "Whether the latest move of shards between workers failed", "bgshardedcluster")
+	shardedDrillDescs    = newDrillDescs("sharded_cluster", "bgshardedcluster")
 	restorePointTimeDesc = operatorDesc("sharded_cluster_standby_restore_point_time_seconds",
 		"Everything the source committed before this Unix time is in the standby", "bgshardedcluster")
 )
+
+// drillMetricDescs are about the restore drills of one kind of cluster
+type drillMetricDescs struct{ success, duration, failed, overdue *prometheus.Desc }
+
+func newDrillDescs(prefix, label string) drillMetricDescs {
+	return drillMetricDescs{
+		success:  operatorDesc(prefix+"_restore_drill_last_success_time_seconds", "When a restore drill last succeeded, as Unix time", label),
+		duration: operatorDesc(prefix+"_restore_drill_restore_duration_seconds", "How long the restore took in the latest successful drill", label),
+		failed:   operatorDesc(prefix+"_restore_drill_failed", "Whether the latest finished restore drill failed", label),
+		overdue:  operatorDesc(prefix+"_restore_drill_overdue", "Whether restore drills are scheduled, but none succeeded for more than one interval", label),
+	}
+}
 
 // ClusterCollector turns the resources in the operator's cache into metrics
 type ClusterCollector struct {
@@ -45,6 +59,8 @@ func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
 		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
+		drillDescs.success, drillDescs.duration, drillDescs.failed, drillDescs.overdue,
+		shardedDrillDescs.success, shardedDrillDescs.duration, shardedDrillDescs.failed, shardedDrillDescs.overdue,
 	} {
 		descs <- desc
 	}
@@ -63,6 +79,18 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 	send := func(desc *prometheus.Desc, value float64, labels ...string) {
 		metrics <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
 	}
+	sendDrills := func(descs drillMetricDescs, source *drillSource) {
+		summary := *source.summary
+		if source.schedule == nil && summary == nil {
+			return
+		}
+		if summary != nil && summary.LastSuccessTime != nil {
+			send(descs.success, float64(summary.LastSuccessTime.Unix()), source.GetName())
+			send(descs.duration, float64(summary.RestoreSeconds), source.GetName())
+		}
+		send(descs.failed, boolValue(summary != nil && summary.Result == bestgresv1.RestoreDrillFailed), source.GetName())
+		send(descs.overdue, boolValue(drillOverdue(source, time.Now())), source.GetName())
+	}
 	clusters := &bestgresv1.BGClusterList{}
 	if err := c.Client.List(ctx, clusters, client.InNamespace(c.Namespace)); err != nil {
 		return err
@@ -78,6 +106,10 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
+		if isRestoreDrill(cluster) {
+			continue // The BGRestoreDrill reports what goes wrong
+		}
+		sendDrills(drillDescs, clusterDrillSource(cluster))
 		for _, phase := range bestgresv1.ClusterPhases {
 			send(clusterPhaseDesc, boolValue(cluster.Status.Phase == phase), cluster.Name, string(phase))
 		}
@@ -107,6 +139,10 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 
 	for i := range shardedClusters.Items {
 		sharded := &shardedClusters.Items[i]
+		if isRestoreDrill(sharded) {
+			continue
+		}
+		sendDrills(shardedDrillDescs, shardedDrillSource(sharded))
 		send(shardedReadyDesc, boolValue(sharded.Status.Status == shardedClusterReady), sharded.Name)
 		send(shardedAvailableDesc, boolValue(meta.IsStatusConditionTrue(sharded.Status.Conditions, bestgresv1.ConditionAvailable)), sharded.Name)
 		send(rebalanceFailedDesc, boolValue(sharded.Status.Rebalance != nil && sharded.Status.Rebalance.State == "failed"), sharded.Name)
