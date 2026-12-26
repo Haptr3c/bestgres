@@ -24,6 +24,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,7 +47,7 @@ const (
 
 // simKinds are the kinds whose caches can fall behind
 var simKinds = []string{"Pod", "StatefulSet", "BGCluster", "BGShardedCluster", "BGDbOps", "BGShardedDbOps",
-	"Secret", "ConfigMap", "Service", "PersistentVolumeClaim"}
+	"Secret", "ConfigMap", "Service", "PersistentVolumeClaim", "PodDisruptionBudget"}
 
 // simFaults says how often things go wrong. Every run gets its own mix, because a run with all
 // faults at once rarely gets far enough to reach the interesting states.
@@ -54,7 +55,7 @@ type simFaults struct {
 	crash, overlap, failBefore, failAfter float64 // for every write
 	slowCaches                            map[string]bool
 	relist                                float64
-	pods, failover, rebalance             bool
+	pods, failover, rebalance, drain      bool
 }
 
 type simulation struct {
@@ -306,7 +307,7 @@ func (s *simulation) disturb() {
 		return
 	}
 	pod := pick(s.random, pods)
-	switch kind := s.random.IntN(3); {
+	switch kind := s.random.IntN(4); {
 	case kind == 0 && s.faults.pods:
 		s.log("pod %s is killed", pod.Name)
 		s.server.must(s.server.delete(pod, nil))
@@ -315,8 +316,29 @@ func (s *simulation) disturb() {
 		s.setReady(pod.Name, false)
 	case kind == 2 && s.faults.failover:
 		s.failover(pod)
+	case kind == 3 && s.faults.drain && s.evictable(pod):
+		s.log("pod %s is evicted", pod.Name)
+		s.server.must(s.server.delete(pod, nil))
 	}
 	s.superviseAgents()
+}
+
+// evictable tells whether the disruption budget lets a node drain stop a pod
+func (s *simulation) evictable(pod *corev1.Pod) bool {
+	budget := find[*policyv1.PodDisruptionBudget](s.server, pod.Labels[bgClusterNameLabel])
+	if budget == nil {
+		return true
+	}
+	ready := 0
+	for _, other := range all[*corev1.Pod](s.server) {
+		if other.Labels[bgClusterNameLabel] == pod.Labels[bgClusterNameLabel] && podIsReady(other) {
+			ready++
+		}
+	}
+	if podIsReady(pod) {
+		ready--
+	}
+	return pod.DeletionTimestamp == nil && ready >= budget.Spec.MinAvailable.IntValue()
 }
 
 // failover makes an instance the leader, if Patroni allows it
@@ -502,7 +524,7 @@ func (s *simulation) user() {
 			s.server.must(s.server.delete(standalone, nil))
 		}
 	case 9:
-		kind := pick(s.random, []string{"Service", "RoleBinding", "Role", "ServiceAccount"})
+		kind := pick(s.random, []string{"Service", "RoleBinding", "Role", "ServiceAccount", "PodDisruptionBudget"})
 		if names := s.server.names(kind); len(names) > 0 {
 			name := pick(s.random, names)
 			s.log("user deletes %s %s", kind, name)
@@ -601,6 +623,10 @@ func (s *simulation) checkRestart(target *corev1.Pod) {
 		return
 	}
 	member := pod.Labels[bgClusterNameLabel]
+	// Without a budget, somebody deleted it just now, or another operator has just added the second instance
+	if budget := find[*policyv1.PodDisruptionBudget](s.server, member); budget != nil && podIsReady(pod) && s.evictable(pod) {
+		s.fail("pod %s is restarted while a node drain may stop another instance", pod.Name)
+	}
 	for name := range s.restarted {
 		if name != pod.Name && name[:strings.LastIndex(name, "-")] == member {
 			if set := find[*appsv1.StatefulSet](s.server, member); set != nil {
@@ -742,6 +768,12 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 	if secret := find[*corev1.Secret](s.server, secretName); secret == nil || !controlledBy(secret, owner) || len(secret.Data) != 4 {
 		problem("%s has no credentials", name)
 	}
+	budget := find[*policyv1.PodDisruptionBudget](s.server, name)
+	if instances < 2 && budget != nil {
+		problem("%s has one instance and a disruption budget", name)
+	} else if instances > 1 && (budget == nil || !metav1.IsControlledBy(budget, member) || budget.Spec.MinAvailable.IntValue() != int(instances)-1) {
+		problem("%s has not got a disruption budget that lets one instance go", name)
+	}
 	if member.Spec.Backup != nil {
 		if len(s.server.names("BGBackup")) == 0 || find[*corev1.Secret](s.server, name+"-pgbackrest") == nil {
 			problem("%s has no backup", name)
@@ -815,6 +847,7 @@ func (s *simulation) randomFaults() {
 		crash: probability(0.03), overlap: probability(1), failBefore: probability(0.06), failAfter: probability(0.06),
 		relist: probability(0.5), slowCaches: map[string]bool{},
 		pods: s.random.IntN(2) == 0, failover: s.random.IntN(2) == 0, rebalance: s.random.IntN(2) == 0,
+		drain: s.random.IntN(2) == 0,
 	}
 	for _, kind := range simKinds {
 		if s.random.IntN(6) == 0 {

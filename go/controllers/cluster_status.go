@@ -36,6 +36,8 @@ type clusterState struct {
 	// volumeProblem is why the volumes cannot get the size in the specification
 	volumeProblem string
 	rollout       rolloutStep
+	// budgetHeld means that no instance may be evicted, and that this can change without an event
+	budgetHeld bool
 	// upgrade is what a change of the database image is doing
 	upgrade string
 }
@@ -345,6 +347,7 @@ var podStateChanged = predicate.Funcs{
 			before.Annotations[initializedAnnotation] != after.Annotations[initializedAnnotation] ||
 			before.Annotations[topology.BootstrapErrorAnnotation] != after.Annotations[topology.BootstrapErrorAnnotation] ||
 			isPodReady(before) != isPodReady(after) ||
+			podStarted(before) != podStarted(after) ||
 			podProblem(before, nil) != podProblem(after, nil)
 	},
 }
