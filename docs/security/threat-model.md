@@ -9,7 +9,7 @@ Numbers such as [C1](controls.md#what-bestgres-does) refer to the list of contro
 | Asset | Where it is |
 |---|---|
 | Data | Volumes, memory of the database pods, connections, and the backup bucket |
-| Database passwords | A Secret for each cluster, and the environment of its pods. For the pooler, also a Secret of its own |
+| Database passwords | Secrets for each cluster and for each user in `spec.users`, and files in its pods. For the pooler, also a Secret of its own |
 | Credentials and passphrase of the backup bucket | The Secrets you create, the Secret `<cluster>-pgbackrest`, and a file in the database pods |
 | The decision which instance is the primary | ConfigMaps that Patroni writes |
 | The images and the chart | GitHub, and the registry ghcr.io |
@@ -61,7 +61,7 @@ flowchart LR
 | Reading traffic between clients and the database | TLS is on, 1.2 or newer | Clients may connect without it, to the database and to the pooler, also as superuser. Use `sslmode=require` in every client until this is enforced (C1) |
 | Pretending to be the database | | The certificate is self-signed, so clients cannot check it (C1) |
 | Reading replication and shard traffic | Replicas and Citus members connect with TLS | They do not verify each other's certificate (C1) |
-| Guessing passwords | Generated passwords have 16 random letters and digits | No limit on attempts. Passwords that you set for your own users are not checked for strength. Failed logins are in the log |
+| Guessing passwords | Generated passwords have 16 random letters and digits | No limit on attempts. Passwords only change on a schedule if you set `rotateEvery` (C2). Passwords that you set for your own users are not checked for strength. Failed logins are in the log |
 | Reaching ports that applications do not need | NetworkPolicies let only pods in the namespace connect, and only to PostgreSQL and the pooler (C4). Calls to Patroni that change the cluster need a password and must come from a member | Without a network plugin that enforces the policies, every pod in the Kubernetes cluster can connect. Patroni's API and the metrics use plain HTTP. Whoever can reach them can read them, and see the names of databases and members and the settings, but no rows ([G4](controls.md#gaps)) |
 | Too many connections or expensive queries | A pooler, `max_connections`, and alerts | No limits per user or time by default. Set `resources`, `CONNECTION LIMIT` and `statement_timeout` |
 
@@ -69,16 +69,16 @@ flowchart LR
 
 | Threat | Today | What remains |
 |---|---|---|
-| SQL injection in an application | | It gets all rights of the role that the application uses. Give each application its own role, never `postgres` or `admin` |
+| SQL injection in an application | | It gets all rights of the role that the application uses. Give each application its own entry in `spec.users` with only the rights it needs, never `postgres` or `admin` |
 | A database user who wants more rights | Only `postgres` is a superuser. It cannot log in through the pooler | `postgres` can log in over the network. `admin` can create roles and databases |
-| A superuser who leaves the database | The container has no root, capabilities, writable root filesystem, bash, coreutils or package manager | **A superuser can run programs in the pod.** That gives access to the environment with all generated passwords, the credentials of the backup bucket and the service account. See the next section |
+| A superuser who leaves the database | The container has no root, capabilities, writable root filesystem, bash, coreutils or package manager | **A superuser can run programs in the pod.** That gives access to the passwords of the built-in roles and of the users in `spec.users`, the credentials of the backup bucket and the service account. See the next section |
 | Doing something without a trace | With `audit: {}`, logins, reads and changes are recorded. Errors and failed logins always are | Off by default. A superuser can turn it off for their own session. Someone who can change the log after it left the pod can hide what they did, so send it to storage that database administrators cannot change (C3) |
 
 ### From a database pod that was taken over
 
 | Threat | Today | What remains |
 |---|---|---|
-| Reading Secrets through the API, starting pods, or getting rights in the cluster | The Role does not allow it | |
+| Reading Secrets through the API, starting pods, or getting rights in the cluster | The Role only allows to read the two Secrets with the passwords of its own cluster | It can read those two, and they also have the passwords of the users in `spec.users` |
 | Disturbing other database clusters in the namespace | The Role only lets the pod change the pods, the Patroni ConfigMaps, the backups and the status of its own cluster, and in a sharded cluster its restore points | The pod can list all pods and ConfigMaps in the namespace, and create ConfigMaps, also with names that a new cluster will need. Some pods can also read backups, clusters, restore points and StatefulSets of others, which name their Secrets but do not contain them ([G1](controls.md#gaps)). By default it can also connect to PostgreSQL of the other clusters, where it needs a password. Put clusters that must not affect each other in different namespaces, each with its own operator |
 | Destroying backups | Nothing by default. If you [lock the bucket and limit the credentials](../backup-protection.md), stored backups stay until the lock ends, and you can restore from the bucket as it was before | The pod can still hide backups, put other files in their place, and stop new ones (C8). Attacks that you notice too late, and closing the storage account, are not covered |
 | Reading backups | | The pod has the bucket credentials and the passphrase, and can use the KMS key. Use separate credentials and a separate path for each cluster |
