@@ -292,8 +292,8 @@ func (r *BGClusterReconciler) ensureCA(ctx context.Context, bgCluster *bestgresv
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: bgCluster.Namespace, Labels: map[string]string{tlsGroupLabel: patroniScope(bgCluster)}},
 		Type:       corev1.SecretTypeTLS, Data: data,
 	}
-	// It must outlive a member that is removed
-	if owner := metav1.GetControllerOf(bgCluster); owner != nil {
+	// It must outlive a member of a sharded cluster that is removed
+	if owner := metav1.GetControllerOf(bgCluster); owner != nil && owner.Kind == "BGShardedCluster" {
 		secret.OwnerReferences = []metav1.OwnerReference{*owner}
 	} else if err := ctrl.SetControllerReference(bgCluster, secret, r.Scheme); err != nil {
 		return certs.Pair{}, err
