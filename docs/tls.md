@@ -35,6 +35,10 @@ spec:
 - The issuer has to put its CA into `ca.crt` of the Secrets. CA and Vault issuers do. Public issuers such as Let's Encrypt do not, and cannot issue names inside Kubernetes.
 - **Use a CA that is only for databases.** Instances have changing addresses, so they recognise each other by the CA. Anyone who can get a certificate from it can pose as one of them.
 
+## Certificates from HashiCorp Vault
+
+Bestgres can get certificates from Vault's PKI engine without cert-manager, and renews them itself. See [HashiCorp Vault](vault.md#certificates).
+
 ## Your own certificate
 
 ```yaml

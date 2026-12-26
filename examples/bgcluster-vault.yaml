@@ -1,0 +1,30 @@
+# Passwords and certificates from HashiCorp Vault. docs/vault.md says how to set up Vault for it.
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: shop
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: 10Gi
+  vault:
+    address: https://vault.vault.svc:8200
+    role: shop
+    caConfigMap: {name: vault-ca}
+  credentials:
+    vault: {path: shop/builtin}
+  tls:
+    vault: {mount: pki-databases, role: db}
+  users:
+    - name: app             # holds the rights of the short-lived users
+      login: none
+    - name: reporting       # its password is in Vault
+      memberOf: [pg_read_all_data]
+      vault: {path: shop/reporting}
+    - name: batch           # its password is rotated by Bestgres, without Vault
+      rotateEvery: 720h
+    - name: vault           # creates the short-lived users
+      createRole: true
+      adminOf: [app]
+      rotateEvery: 720h
+      vaultConnection: {name: shop, allowedRoles: [shop-app]}

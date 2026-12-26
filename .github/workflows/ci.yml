@@ -102,6 +102,7 @@ jobs:
           - {test: sso}
           - {test: users}
           - {test: tls}
+          - {test: vault}
           - {test: audit}
           - {test: audit-sharded}
           - {test: network}

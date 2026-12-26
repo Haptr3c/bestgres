@@ -34,7 +34,7 @@ const (
 
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
 	spec := sharded.Spec.Coordinator
-	spec.Extensions, spec.Audit, spec.TLS, spec.Users = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users
+	spec.Extensions, spec.Audit, spec.TLS, spec.Users, spec.Vault = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users, sharded.Spec.Vault
 	spec.Authentication = sharded.Spec.Authentication
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
@@ -64,7 +64,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 			}
 		}
 		spec := sharded.Spec.Workers
-		spec.Extensions, spec.Audit, spec.TLS, spec.Users = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users
+		spec.Extensions, spec.Audit, spec.TLS, spec.Users, spec.Vault = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users, sharded.Spec.Vault
 		spec.Authentication = sharded.Spec.Authentication
 		// More workers than the source had start empty
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
