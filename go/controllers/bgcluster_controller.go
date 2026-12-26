@@ -96,12 +96,12 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	case state.problem != nil:
 		return ctrl.Result{}, state.problem
 	case !state.rollout.done || state.budgetHeld || upgradeRunning(bgCluster):
-		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
+		return ctrl.Result{RequeueAfter: soonest(rolloutPollInterval, state.next)}, nil
 	case state.volumeProblem != "":
 		// The solution can be outside the cluster, such as in the StorageClass
-		return ctrl.Result{RequeueAfter: volumeRetryInterval}, nil
+		return ctrl.Result{RequeueAfter: soonest(volumeRetryInterval, state.next)}, nil
 	}
-	return ctrl.Result{RequeueAfter: state.tls.wait}, nil
+	return ctrl.Result{RequeueAfter: soonest(state.next, state.tls.wait)}, nil
 }
 
 // reconcileResources creates and updates everything that belongs to the cluster, and replaces
@@ -137,7 +137,11 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
 		{"replica Service", r.reconcileReplicaService},
-		{"credentials Secret", r.reconcileSecret},
+		{"credentials Secret", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			next, err := r.reconcileSecret(ctx, bgCluster)
+			state.next = soonest(state.next, next)
+			return err
+		}},
 		{"ServiceAccount", r.reconcileServiceAccount},
 		{"Role", r.reconcileRole},
 		{"RoleBinding", r.reconcileRoleBinding},
@@ -152,9 +156,16 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 			return err
 		}},
 		{"connection pooler", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
-			return r.reconcilePooler(ctx, bgCluster, state.tls.verify)
+			next, err := r.reconcilePooler(ctx, bgCluster, state.tls.verify)
+			state.next = soonest(state.next, next)
+			return err
 		}},
 		{"disruption budget of the pooler", r.reconcilePoolerBudget},
+		{"database users", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+			users, next, err := r.reconcileUsers(ctx, bgCluster)
+			state.users, state.next = users, soonest(state.next, next)
+			return err
+		}},
 	} {
 		if err := step.reconcile(ctx, bgCluster); err != nil {
 			state.problem = fmt.Errorf("cannot apply the %s: %w", step.name, err)

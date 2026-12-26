@@ -553,11 +553,11 @@ func (r *RestoreDrillReconciler) runJob(ctx context.Context, drill *bestgresv1.B
 			{Name: dbjob.SpecVariable, Value: string(encoded)},
 			{Name: dbjob.HostVariable, Value: target.Name},
 			{Name: "PGUSER", Value: "postgres"},
-			{Name: "PGPASSWORD", ValueFrom: superuserPassword(target)},
 		})
 		if err != nil {
 			return nil, err
 		}
+		mountSuperuserPassword(job, target)
 		if err := ctrl.SetControllerReference(drill, job, r.Scheme); err != nil {
 			return nil, err
 		}

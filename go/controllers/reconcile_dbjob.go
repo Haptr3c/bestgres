@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"bestgres/access"
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/dbjob"
 	"bestgres/topology"
@@ -163,14 +164,24 @@ func createDbJob(name string, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1
 	if err != nil {
 		return nil, err
 	}
-	return createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
+	job, err := createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
 		{Name: "MODE", Value: "job"},
 		{Name: dbjob.SpecVariable, Value: string(encoded)},
 		{Name: dbjob.HostVariable, Value: serviceHost(bgCluster.Name, bgCluster.Namespace)},
 		{Name: dbjob.ReplicaHostVariable, Value: serviceHost(bgCluster.Name+"-repl", bgCluster.Namespace)},
 		{Name: "PGUSER", Value: "postgres"},
-		{Name: "PGPASSWORD", ValueFrom: superuserPassword(bgCluster)},
 	})
+	if err == nil {
+		mountSuperuserPassword(job, bgCluster)
+	}
+	return job, err
+}
+
+// mountSuperuserPassword lets the main container of a Job log in to the database
+func mountSuperuserPassword(job *batchv1.Job, bgCluster *bestgresv1.BGCluster) {
+	pod := &job.Spec.Template.Spec
+	pod.Volumes = append(pod.Volumes, credentialsVolume(bgCluster, access.SuperuserKey))
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, credentialsMount)
 }
 
 // verifyServer lets a Job only connect to servers with a certificate of the cluster
@@ -181,12 +192,6 @@ func verifyServer(pod *corev1.PodSpec, bgCluster *bestgresv1.BGCluster) {
 	container := &pod.Containers[0]
 	container.VolumeMounts = append(container.VolumeMounts, certificateVolumeMount)
 	container.Env = append(container.Env, verifyEnv()...)
-}
-
-func superuserPassword(bgCluster *bestgresv1.BGCluster) *corev1.EnvVarSource {
-	return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password",
-	}}
 }
 
 func jobLabels(bgCluster *bestgresv1.BGCluster) map[string]string {

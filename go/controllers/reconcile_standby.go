@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	bestgresv1 "bestgres/api/v1"
 
@@ -32,16 +33,6 @@ func sourcePassword(ctx context.Context, c client.Client, namespace, name, key s
 		return nil, fmt.Errorf("standby.credentialsSecret %s %w %q", name, errNoSuchKey, key)
 	}
 	return secret.Data[key], nil
-}
-
-// standbyPassword is the source's password, or a new one for the pooler if the source has none, as
-// before Bestgres had a pooler. The controller sets that one when the standby is promoted.
-func standbyPassword(ctx context.Context, c client.Client, namespace, name, key string) ([]byte, error) {
-	password, err := sourcePassword(ctx, c, namespace, name, key)
-	if key == poolerPasswordKey && errors.Is(err, errNoSuchKey) {
-		return randomPassword(key)
-	}
-	return password, err
 }
 
 // reconcileStandbyStatus shows that a standby is being created, or why it cannot be. Once it runs,
@@ -79,8 +70,7 @@ func ownerOf(object client.Object, kind string) []ctrl.Request {
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: object.GetNamespace()}}}
 }
 
-// clustersOfSecret finds the owner of a Secret, the standbys that wait for their source's passwords, and
-// the clusters that use a certificate
+// clustersOfSecret finds the owner of a Secret, and the clusters that take passwords or a certificate from it
 func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
 	requests := ownerOf(secret, "BGCluster")
 	clusters := &bestgresv1.BGClusterList{}
@@ -89,9 +79,20 @@ func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret clien
 		return requests
 	}
 	for i := range clusters.Items {
-		if standby := clusters.Items[i].Spec.Standby; standby != nil && standby.CredentialsSecret == secret.GetName() {
+		spec := &clusters.Items[i].Spec
+		// The pooler of a sharded cluster belongs to a member, which does not own the Secret
+		if usesSecret(spec.Standby != nil && spec.Standby.CredentialsSecret == secret.GetName(), spec.Credentials, spec.Users, secret.GetName()) ||
+			spec.Pooler != nil && len(requests) == 0 && credentialsSecretName(&clusters.Items[i]) == secret.GetName() {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
 		}
 	}
 	return append(requests, clustersInTLSGroup(secret, clusters)...)
+}
+
+// usesSecret tells whether a cluster takes passwords from a Secret
+func usesSecret(byStandby bool, credentials *bestgresv1.CredentialsSpec, users []bestgresv1.UserSpec, secret string) bool {
+	return byStandby || credentials != nil && credentials.Secret == secret ||
+		slices.ContainsFunc(users, func(user bestgresv1.UserSpec) bool {
+			return user.PasswordSecret != nil && user.PasswordSecret.Name == secret
+		})
 }

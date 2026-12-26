@@ -38,6 +38,8 @@ func (r *BGClusterReconciler) podRules(ctx context.Context, bgCluster *bestgresv
 		rule("", "pods", pods, "get", "patch", "update"),
 		rule("bestgres.io", "bgclusters", self, "get"),
 		rule("bestgres.io", "bgclusters/status", self, "get", "patch"),
+		// Passwords change while the pods run, see the package access
+		rule("", "secrets", []string{credentialsSecretName(bgCluster), rolesSecretName(credentialsSecretName(bgCluster))}, "get"),
 	}
 
 	if shardedCluster := bgCluster.Labels[bgClusterPartOfLabel]; shardedCluster != "" {

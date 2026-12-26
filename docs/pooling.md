@@ -14,7 +14,7 @@ spec:
 
 Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with the same user and password. For a sharded cluster, set `coordinator.pooler` and connect to `<name>-coordinator-pooler`.
 
-- **Users** need no setup. PgBouncer looks up each user in the database, so new users and passwords work at once.
+- **Users** need no setup. PgBouncer looks up each user in the database, so new users and passwords work at once. Let Bestgres create them with [`spec.users`](users.md).
 - **Superusers and replication users** cannot log in through the pooler. Use the Service `<name>` for administration.
 - **Encryption** is required, as for the database. See [TLS](./tls.md).
 - **Failover:** the pooler follows the primary, and clients wait in the meantime. Transactions that were running are lost, as without a pooler.
@@ -24,7 +24,7 @@ Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with th
 
 ## Users of sharded clusters
 
-Citus nodes log in to each other as the user who runs the query, and need the password for that. This is set up for `admin`. For another user, create it on the coordinator, and then run this as `postgres` on the coordinator and on every worker, also on workers that you add later:
+Citus nodes log in to each other as the user who runs the query, and need the password for that. This is set up for `admin` and for the users in [`spec.users`](users.md). For a user that you create in SQL, run this as `postgres` on the coordinator and on every worker, also on workers that you add later:
 
 ```sql
 INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) VALUES (0, 'app', 'password=<password>');
@@ -45,6 +45,6 @@ The database sees at most `instances × poolSize` connections for each user and 
 
 ## Security
 
-PgBouncer is part of the database image and passes the same vulnerability scan. The pods run without root, without a writable root filesystem and without access to the Kubernetes API. PgBouncer logs in as `bestgres_pooler`, which can only look up the password hashes of ordinary users.
+PgBouncer is part of the database image and passes the same vulnerability scan. The pods run without root, without a writable root filesystem and without access to the Kubernetes API. PgBouncer logs in as `bestgres_pooler` or `bestgres_pooler_2`, which can only look up the password hashes of ordinary users. The two take turns when [the passwords change](users.md#built-in-passwords), so no pod restarts and no client notices.
 
 Set `pooler.image` to use another image. It needs `pgbouncer` and `psql`.

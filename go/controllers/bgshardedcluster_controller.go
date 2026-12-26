@@ -110,10 +110,17 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 	}
 
 	// The shared credentials must exist before any member starts
-	if err := r.reconcileSecret(ctx, bgShardedCluster); err != nil {
+	nextRotation, err := r.reconcileSecret(ctx, bgShardedCluster)
+	if err != nil {
 		logger.Error(err, "Failed to reconcile credentials Secret")
 		return ctrl.Result{}, err
 	}
+	users, nextUsers, err := r.reconcileUsers(ctx, bgShardedCluster)
+	if err != nil {
+		logger.Error(err, "Failed to reconcile the database users")
+		return ctrl.Result{}, err
+	}
+	nextAccess := soonest(nextRotation, nextUsers)
 
 	report, err := readReport(ctx, r.Client, bgShardedCluster.Namespace, bgShardedCluster.Name)
 	if err != nil {
@@ -144,7 +151,7 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 		if len(retiring) > 0 {
 			next = standbyRetirementInterval
 		}
-		return ctrl.Result{RequeueAfter: next}, r.reconcileStandby(ctx, bgShardedCluster, workerClusters)
+		return ctrl.Result{RequeueAfter: soonest(next, nextAccess)}, r.reconcileStandby(ctx, bgShardedCluster, workerClusters)
 	}
 
 	next, err := r.reconcileRestorePoints(ctx, bgShardedCluster)
@@ -155,12 +162,12 @@ func (r *BGShardedClusterReconciler) reconcileCluster(ctx context.Context, bgSha
 	}
 
 	// Update status
-	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report, problem); err != nil {
+	if err := r.updateStatus(ctx, bgShardedCluster, workerClusters, retiring, report, users, problem); err != nil {
 		logger.Error(err, "Failed to update BGShardedCluster status")
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{RequeueAfter: next}, err
+	return ctrl.Result{RequeueAfter: soonest(next, nextAccess)}, err
 }
 
 // dropOldRebalanceRequest removes the request of an operation that has finished or was deleted. The
@@ -184,7 +191,7 @@ func (r *BGShardedClusterReconciler) dropOldRebalanceRequest(ctx context.Context
 	return r.Update(ctx, coordinator)
 }
 
-func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report, problem string) error {
+func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster, workerClusters []string, retiring []int, report *topology.Report, users []bestgresv1.UserStatus, problem string) error {
 	status := &bestgresv1.BGShardedClusterStatus{
 		Status:             shardedClusterReady,
 		CoordinatorCluster: topology.CoordinatorName(bgShardedCluster.Name),
@@ -193,6 +200,7 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		Standby:            bgShardedCluster.Status.Standby,
 		RestoreDrill:       bgShardedCluster.Status.RestoreDrill,
 		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
+		Users:              users,
 	}
 	available := true
 	notAudited := []string{}
@@ -281,6 +289,9 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, true, "PrimariesReady", "the coordinator and all workers accept writes")
 	} else {
 		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAvailable, false, "PrimaryMissing", "the coordinator or a worker does not accept writes")
+	}
+	if status.Message == "" {
+		status.Message = userProblem(users)
 	}
 	if bgShardedCluster.Spec.Audit == nil {
 		meta.RemoveStatusCondition(&status.Conditions, bestgresv1.ConditionAudited)

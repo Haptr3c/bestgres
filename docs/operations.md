@@ -189,7 +189,7 @@ spec:
 ## Create a cluster again on its old volumes
 
 Deleting a cluster keeps its volumes. A new cluster of the same kind, with the same name and in the same namespace, continues with
-their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby` and `admin` to match.
+their data. It gets a new Secret, and the primary changes the passwords of `postgres`, `standby`, `admin` and the [users](users.md) in the specification to match.
 Delete the PersistentVolumeClaims `pgdata-<name>-*` and `controller-<name>-*` first if you want an empty database.
 
 The Patroni ConfigMaps `<name>-config`, `-leader` and `-sync` stay as long as one of these volumes. They say which instances have all

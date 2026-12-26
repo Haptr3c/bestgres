@@ -41,8 +41,8 @@ func RunPooler() {
 		}
 	}()
 	go serveMetrics()
-	go certs.Watch(context.Background(), []string{certs.CertificateFile, certs.PrivateKeyFile, certs.TrustFile}, func() error {
-		log.Println("Reloading PgBouncer, because its certificates changed")
+	go watchFiles(func() error {
+		log.Println("Reloading PgBouncer, because its configuration, users or certificates changed")
 		return cmd.Process.Signal(syscall.SIGHUP)
 	})
 
@@ -51,4 +51,13 @@ func RunPooler() {
 		log.Printf("PgBouncer ended: %v", err)
 	}
 	os.Exit(max(cmd.ProcessState.ExitCode(), 0))
+}
+
+// watchFiles tells PgBouncer to read its files again when one of them changes. Connections stay open.
+func watchFiles(reload func() error) {
+	files := []string{certs.CertificateFile, certs.PrivateKeyFile, certs.TrustFile}
+	for _, key := range []string{pgbouncer.ConfigKey, pgbouncer.UsersKey} {
+		files = append(files, pgbouncer.ConfigDir+"/"+key)
+	}
+	certs.Watch(context.Background(), files, reload)
 }

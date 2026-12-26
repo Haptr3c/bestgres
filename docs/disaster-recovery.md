@@ -32,6 +32,12 @@ kubectl --context region-a get secret shop -o json \
   | kubectl --context region-b apply -f -
 ```
 
+Do this again whenever [the source's passwords change](users.md#built-in-passwords). The standby then changes along. If a
+secret store fills the Secrets in both regions, this happens by itself.
+
+The Secrets of the source's [users](users.md) are not copied. List the same `users` in the standby. They get new
+passwords when it is promoted, or keep them if they come from a secret store.
+
 [examples/bgcluster-standby.yaml](../examples/bgcluster-standby.yaml) is a complete example. The part that matters:
 
 ```yaml

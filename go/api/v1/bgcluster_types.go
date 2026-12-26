@@ -93,6 +93,15 @@ type BGClusterSpec struct {
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
+	// Passwords of the built-in users
+	// +kubebuilder:validation:Optional
+	Credentials *CredentialsSpec `json:"credentials,omitempty"`
+	// Database users. A user that is removed here can no longer log in, but keeps its tables and rights.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=200
+	// +kubebuilder:validation:Optional
+	Users []UserSpec `json:"users,omitempty"`
 	// Encryption and certificates. Without this, the operator creates the certificates, and clients
 	// have to encrypt their connections.
 	// +kubebuilder:validation:Optional
@@ -236,6 +245,9 @@ type BGClusterStatus struct {
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionStatus `json:"extensions,omitempty"`
+	// State of each entry of spec.users. For a sharded cluster, see the BGShardedCluster.
+	// +kubebuilder:validation:Optional
+	Users []UserStatus `json:"users,omitempty"`
 	// The database image in use. It follows spec.image when that was checked and the database upgraded.
 	// +kubebuilder:validation:Optional
 	Image string `json:"image,omitempty"`
@@ -329,6 +341,8 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Extensions = copyExtensions(in.Extensions)
 	out.Audit = in.Audit.DeepCopy()
 	out.Pooler = in.Pooler.DeepCopy()
+	out.Credentials = in.Credentials.DeepCopy()
+	out.Users = copyUsers(in.Users)
 	out.TLS = in.TLS.DeepCopy()
 	out.NetworkPolicy = in.NetworkPolicy.DeepCopy()
 }

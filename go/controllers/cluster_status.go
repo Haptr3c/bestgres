@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/audit"
@@ -42,6 +43,10 @@ type clusterState struct {
 	budgetHeld bool
 	// upgrade is what a change of the database image is doing
 	upgrade string
+	// users is the state of spec.users
+	users []bestgresv1.UserStatus
+	// next is when a password has to change, or when to look again at something the pods do
+	next time.Duration
 }
 
 // updateStatus adds the pods to the state of the cluster, and reports it
@@ -240,7 +245,23 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 			message = "extension " + extension.Name + ": " + extension.Message
 		}
 	}
+	if state.problem == nil {
+		status.Users = state.users
+	}
+	if message == "" && initialized {
+		message = userProblem(status.Users)
+	}
 	status.Message = shorten(message)
+}
+
+// userProblem returns why a user cannot log in yet
+func userProblem(users []bestgresv1.UserStatus) string {
+	for _, user := range users {
+		if !user.Ready {
+			return "user " + user.Name + ": " + user.Message
+		}
+	}
+	return ""
 }
 
 func setCondition(conditions *[]metav1.Condition, generation int64, conditionType string, value bool, reason, message string) {

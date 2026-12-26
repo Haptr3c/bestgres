@@ -1,0 +1,27 @@
+---
+# Database users with only the rights they need. See docs/users.md
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: shop
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: "1Gi"
+  credentials:
+    rotateEvery: 2160h # 90 days, for postgres, standby and admin
+  bootstrapSQL:
+    - CREATE SCHEMA shop
+  users:
+    # Its login is in the Secret shop-user-app. Read the user name from there too.
+    - name: app
+      memberOf: [shop_owner]
+      rotateEvery: 720h # 30 days
+      gracePeriod: 24h
+    - name: reporting
+      memberOf: [pg_read_all_data]
+      connectionLimit: 10
+    # Holds the rights of the application. Grant it the schema with
+    # ALTER SCHEMA shop OWNER TO shop_owner
+    - name: shop_owner
+      login: none
