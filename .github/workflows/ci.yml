@@ -96,6 +96,7 @@ jobs:
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
           - {test: users}
+          - {test: network}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}

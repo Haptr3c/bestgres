@@ -177,6 +177,10 @@ func mountSuperuserPassword(job *batchv1.Job, bgCluster *bestgresv1.BGCluster) {
 	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, credentialsMount)
 }
 
+func jobLabels(bgCluster *bestgresv1.BGCluster) map[string]string {
+	return map[string]string{"app.kubernetes.io/managed-by": "bestgres-operator", "app.kubernetes.io/instance": bgCluster.Name}
+}
+
 // createDatabaseImageJob returns a Job that runs our own binary in the database image, which has the
 // PostgreSQL programs.
 func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retries int32, env []corev1.EnvVar) (*batchv1.Job, error) {
@@ -194,7 +198,7 @@ func createDatabaseImageJob(name string, bgCluster *bestgresv1.BGCluster, retrie
 	initContainer := r.createInitContainer(bgCluster)
 	initContainer.Name = "init"
 	// These must not look like pods of the cluster, which Services and Patroni select by label
-	labels := map[string]string{"app.kubernetes.io/managed-by": "bestgres-operator", "app.kubernetes.io/instance": bgCluster.Name}
+	labels := jobLabels(bgCluster)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: bgCluster.Namespace, Labels: labels},
 		Spec: batchv1.JobSpec{
