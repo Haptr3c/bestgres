@@ -20,6 +20,7 @@ start_regions
 step "Region A: a cluster with backups"
 cluster src 2 "backup: {repository: $(repository)}"
 wait_for 300 Completed field bgbackup src-initial '{.status.phase}'
+wait_for 90 true field bgcluster src '{.status.backup.archiving}'
 src_path="$(field bgcluster src '{.status.backup.path}')"
 wait_for 180 2 field bgcluster src '{.status.readyInstances}'
 sql src "CREATE TABLE t (id serial, name text); INSERT INTO t (name) VALUES ('one')"
