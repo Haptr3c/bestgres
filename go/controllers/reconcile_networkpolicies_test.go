@@ -109,6 +109,10 @@ func TestNetworkPoliciesAdmitOnlyWhoNeedsIt(t *testing.T) {
 					t.Errorf("port %d: expected %v", port, expected)
 				}
 			}
+			// Only members, also when others may read the metrics
+			if expected := test.patroni && (test.settings == nil || len(test.settings.Monitoring) == 0); admits(t, policy, test.sameNamespace, test.pod, 8009) != expected {
+				t.Errorf("port 8009: expected %v", expected)
+			}
 		})
 	}
 }
