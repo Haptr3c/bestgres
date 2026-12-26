@@ -101,6 +101,7 @@ jobs:
           - {test: network}
           - {test: operations}
           - {test: rollout}
+          - {test: drain, nodes: test/failure/kind.yaml}
           - {test: upgrade}
           - {test: upgrade-sharded}
           - {test: pooler, fips: -fips}
@@ -130,7 +131,7 @@ jobs:
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
       - name: Create cluster
         run: |
-          kind create cluster --wait 120s
+          kind create cluster --wait 120s ${{ matrix.nodes && format('--config {0}', matrix.nodes) }}
           kind load docker-image "$OPERATOR_IMAGE" "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |

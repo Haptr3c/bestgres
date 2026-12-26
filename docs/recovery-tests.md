@@ -11,10 +11,10 @@ During a run:
 - the operator crashes before or after a write, and sometimes two operators run at once, as in a rolling update
 - requests fail, or succeed without an answer
 - the cache of each kind falls behind on its own, or skips changes
-- pods die or stop being ready, Patroni fails over, and shard moves fail
+- pods die or stop being ready, node drains evict them if the disruption budget allows it, Patroni fails over, and shard moves fail
 - a user adds and removes shards and instances, restarts, rebalances, and deletes clusters and creates them again
 
-Some rules are checked at every write of the operator. For example, it must not delete a volume that holds a shard, change a password, or restart an instance while another one is still down. Then the faults stop. The cluster has to become what the user asked for within 45 simulated minutes, with all shards, and the operator has to stop writing. An instance that becomes the primary must have every write that was confirmed since the cluster was first ready.
+Some rules are checked at every write of the operator. For example, it must not delete a volume that holds a shard, change a password, or restart an instance while another one is still down or could be evicted. Then the faults stop. The cluster has to become what the user asked for within 45 simulated minutes, with all shards, and the operator has to stop writing. An instance that becomes the primary must have every write that was confirmed since the cluster was first ready.
 
 | Test | What it does |
 | --- | --- |
