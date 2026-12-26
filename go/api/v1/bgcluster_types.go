@@ -90,9 +90,13 @@ type BGClusterSpec struct {
 	// Single sign-on. Setting this up restarts the instances one after the other.
 	// +kubebuilder:validation:Optional
 	Authentication *AuthenticationSpec `json:"authentication,omitempty"`
+	// Passwords of the built-in users
+	// +kubebuilder:validation:Optional
+	Credentials *CredentialsSpec `json:"credentials,omitempty"`
+	// Database users. A user that is removed here can no longer log in, but keeps its tables and rights.
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:MaxItems=500
+	// +kubebuilder:validation:MaxItems=200
 	// +kubebuilder:validation:Optional
 	Users []UserSpec `json:"users,omitempty"`
 }
@@ -225,6 +229,9 @@ type BGClusterStatus struct {
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionStatus `json:"extensions,omitempty"`
+	// State of each entry of spec.users. For a sharded cluster, see the BGShardedCluster.
+	// +kubebuilder:validation:Optional
+	Users []UserStatus `json:"users,omitempty"`
 	// The database image in use. It follows spec.image when that was checked and the database upgraded.
 	// +kubebuilder:validation:Optional
 	Image string `json:"image,omitempty"`
@@ -317,6 +324,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Extensions = copyExtensions(in.Extensions)
 	out.Pooler = in.Pooler.DeepCopy()
 	out.Authentication = in.Authentication.DeepCopy()
+	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
 }
 

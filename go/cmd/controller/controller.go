@@ -35,6 +35,7 @@ func RunController() {
 		superviseSelf()
 	}
 
+	useMountedCredentials()
 	c := createClient()
 	bgCluster := getResources(podName, namespace, c)
 	
@@ -76,8 +77,8 @@ func RunController() {
 		primary, err = waitForDatabase(5 * time.Minute)
 	}
 
-	passwordsDone := primary && ensurePasswords(isPartOfShardedCluster(bgCluster))
-	go keepPasswords(isPartOfShardedCluster(bgCluster), passwordsDone)
+	// Before the cluster is reported as initialized, so that logins work from then on
+	newAccessManager(c, bgCluster).start(primary)
 	retry("record that the database is complete", data.complete)
 	if isPartOfShardedCluster(bgCluster) && bgCluster.Spec.Restore != nil {
 		retry("connect the restored member to the others", func(ctx context.Context) error {
@@ -91,11 +92,6 @@ func RunController() {
 		go newCitusManager(bgCluster, c).run()
 		go runRestorePointLoop(c, bgCluster)
 	}
-	// Before the cluster is reported as initialized, so that logins work from then on
-	access := &accessManager{client: c, bgCluster: bgCluster}
-	access.update(context.Background())
-	go access.run()
-
 	bootstrapBGCluster(bgCluster, c, primary)
 
 	if bgCluster.Spec.Standby != nil || bgCluster.Status.Standby != nil {

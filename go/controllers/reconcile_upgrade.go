@@ -646,13 +646,11 @@ func createUpgradeJob(name string, bgCluster *bestgresv1.BGCluster, op string) (
 	}
 	switch op {
 	case dbjob.OpUpgradeFinish:
-		env = append(env, corev1.EnvVar{Name: dbjob.HostVariable, Value: bgCluster.Name},
-			corev1.EnvVar{Name: "PGPASSWORD", ValueFrom: superuserPassword(bgCluster)})
+		env = append(env, corev1.EnvVar{Name: dbjob.HostVariable, Value: bgCluster.Name})
 	case dbjob.OpQuiesce:
 		// The headless Service has the addresses of all pods, also while clients are kept out
 		env = append(env, corev1.EnvVar{Name: dbjob.HostVariable, Value: bgCluster.Name + "-config"},
-			corev1.EnvVar{Name: "PGTARGETSESSIONATTRS", Value: "read-write"},
-			corev1.EnvVar{Name: "PGPASSWORD", ValueFrom: superuserPassword(bgCluster)})
+			corev1.EnvVar{Name: "PGTARGETSESSIONATTRS", Value: "read-write"})
 	}
 
 	job, err := createDatabaseImageJob(name, bgCluster, upgradeJobRetries, env)
@@ -683,6 +681,9 @@ func createUpgradeJob(name string, bgCluster *bestgresv1.BGCluster, op string) (
 	emptyDir := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	data := corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: dataVolume + "-" + bgCluster.Name + "-0"}}
 
+	if op == dbjob.OpUpgradeFinish || op == dbjob.OpQuiesce {
+		mountSuperuserPassword(job, bgCluster)
+	}
 	mountExtensions := func(specs []bestgresv1.ExtensionSpec, root string) {
 		volumes, mounts := extensions.Mounts(specs, root)
 		pod.Volumes = append(pod.Volumes, volumes...)

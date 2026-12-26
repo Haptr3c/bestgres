@@ -67,7 +67,8 @@ func RunPooler() {
 }
 
 // watchFiles tells PgBouncer to read its files again when one of them has changed. That can be a rule
-// for a user, or a certificate. A change of pgbouncer.ini replaces the pods.
+// for a user, or a certificate. A change of the other settings also
+// replaces the pods.
 func watchFiles(reload func() error) {
 	for loaded := hashFiles(pgbouncer.ConfigDir); ; time.Sleep(filesInterval) {
 		current := hashFiles(pgbouncer.ConfigDir)

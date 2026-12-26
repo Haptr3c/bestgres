@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type roleCredentials struct{ name, password string }
@@ -26,42 +25,10 @@ SET log_min_duration_statement = -1;
 SET synchronous_commit = 'local';
 SET citus.enable_ddl_propagation = off;
 SET citus.enable_alter_role_propagation = off;
+SET citus.enable_alter_role_set_propagation = off;
+SET citus.enable_create_role_propagation = off;
+SET pgaudit.log_statement = off;
 `
-
-// passwordInterval is how soon an instance that becomes the primary checks the passwords
-const passwordInterval = 2 * time.Second
-
-// keepPasswords checks the passwords each time this instance becomes the primary. After a start, all
-// instances are replicas until one of them gets the leader lock, which can take a while. done tells
-// whether the passwords were already checked.
-func keepPasswords(sharded, done bool) {
-	for {
-		done = checkPasswords(patroniAnswersOK("/primary"), done, func() bool { return ensurePasswords(sharded) })
-		time.Sleep(passwordInterval)
-	}
-}
-
-func checkPasswords(primary, done bool, ensure func() bool) bool {
-	return primary && (done || ensure())
-}
-
-// ensurePasswords gives the roles of the primary the passwords of the Secret. They differ when a
-// BGCluster was deleted and created again while its volumes remained. The Secret is new then, and
-// neither clients nor replicas could log in. It returns true when that is done, or false when this
-// instance is not the primary any more.
-func ensurePasswords(sharded bool) bool {
-	for {
-		err := setPasswords(rolesFromEnvironment(), sharded)
-		if err == nil {
-			return true
-		}
-		log.Printf("Failed to check the passwords, trying again: %v", err)
-		time.Sleep(5 * time.Second)
-		if !patroniAnswersOK("/primary") {
-			return false
-		}
-	}
-}
 
 // rolesFromEnvironment returns the superuser last. Its password tells whether everything was done.
 func rolesFromEnvironment() []roleCredentials {

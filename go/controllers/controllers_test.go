@@ -131,14 +131,14 @@ func TestCredentialsStayStable(t *testing.T) {
 	cluster := newCluster("db", 1)
 	c, scheme := newFakeClient(t, cluster)
 	r := &BGClusterReconciler{Client: c, Scheme: scheme}
-	if err := r.reconcileSecret(context.Background(), cluster); err != nil {
+	if _, err := r.reconcileSecret(context.Background(), cluster); err != nil {
 		t.Fatal(err)
 	}
 	first := get(t, c, "db", &corev1.Secret{})
 	if len(first.Data) != len(credentialKeys) || !metav1.IsControlledBy(first, cluster) {
 		t.Fatalf("unexpected secret: %d keys, owners %v", len(first.Data), first.OwnerReferences)
 	}
-	if err := r.reconcileSecret(context.Background(), cluster); err != nil {
+	if _, err := r.reconcileSecret(context.Background(), cluster); err != nil {
 		t.Fatal(err)
 	}
 	// An unneeded write would trigger the reconciler again, forever
@@ -173,9 +173,15 @@ func TestShardedClusterSharesCredentialsAndReportsReadiness(t *testing.T) {
 		if _, err := members.Reconcile(ctx, request(name)); err != nil {
 			t.Fatal(err)
 		}
-		for _, env := range get(t, c, name, &appsv1.StatefulSet{}).Spec.Template.Spec.Containers[0].Env {
-			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name != "sh-credentials" {
-				t.Errorf("%s reads %s from secret %s", name, env.Name, env.ValueFrom.SecretKeyRef.Name)
+		pod := get(t, c, name, &appsv1.StatefulSet{}).Spec.Template.Spec
+		for _, volume := range pod.Volumes {
+			if volume.Secret != nil && volume.Secret.SecretName != "sh-credentials" {
+				t.Errorf("%s mounts the secret %s", name, volume.Secret.SecretName)
+			}
+		}
+		for _, env := range pod.Containers[0].Env {
+			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil {
+				t.Errorf("%s has the password %s in its environment", name, env.Name)
 			}
 		}
 

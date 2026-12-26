@@ -28,10 +28,10 @@ host all all all scram-sha-256
 
 func TestConfigChangesOnlyWithSingleSignOn(t *testing.T) {
 	pooler := &bestgresv1.PoolerSpec{Mode: "transaction", PoolSize: 1, MaxClientConnections: 2}
-	if config := Config(pooler, "db", false); !strings.Contains(config, "\nauth_type = scram-sha-256\n") || strings.Contains(config, "ca_file") || strings.Contains(config, "%!") {
+	if config := Config(pooler, "db", User, false); !strings.Contains(config, "\nauth_type = scram-sha-256\n") || strings.Contains(config, "ca_file") || strings.Contains(config, "%!") {
 		t.Errorf("got\n%s", config)
 	}
-	if config := Config(pooler, "db", true); !strings.Contains(config, "\nauth_type = hba\n") || !strings.Contains(config, "client_tls_ca_file = /etc/pgbouncer/user-ca.crt\n") || strings.Contains(config, "%!") {
+	if config := Config(pooler, "db", User, true); !strings.Contains(config, "\nauth_type = hba\n") || !strings.Contains(config, "client_tls_ca_file = /etc/pgbouncer/user-ca.crt\n") || strings.Contains(config, "%!") {
 		t.Errorf("got\n%s", config)
 	}
 }

@@ -339,7 +339,7 @@ func (r *BGShardedClusterReconciler) retireStandbyWorker(ctx context.Context, sh
 	return r.markAndDeleteWorker(ctx, worker, group)
 }
 
-// clustersOfSecret finds the owner of a Secret, and the standbys that wait for their source's passwords
+// clustersOfSecret finds the owner of a Secret, and the clusters that take passwords from it
 func (r *BGShardedClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
 	requests := ownerOf(secret, "BGShardedCluster")
 	clusters := &bestgresv1.BGShardedClusterList{}
@@ -348,7 +348,8 @@ func (r *BGShardedClusterReconciler) clustersOfSecret(ctx context.Context, secre
 		return requests
 	}
 	for i := range clusters.Items {
-		if standby := clusters.Items[i].Spec.Standby; standby != nil && standby.CredentialsSecret == secret.GetName() {
+		spec := &clusters.Items[i].Spec
+		if usesSecret(spec.Standby != nil && spec.Standby.CredentialsSecret == secret.GetName(), spec.Credentials, spec.Users, secret.GetName()) {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
 		}
 	}

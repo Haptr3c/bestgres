@@ -2,6 +2,7 @@
 package job
 
 import (
+	"bestgres/access"
 	"bestgres/dbjob"
 	"bytes"
 	"context"
@@ -122,7 +123,7 @@ func program(name string) string {
 	return found[len(found)-1]
 }
 
-// database is a connection target. User and password come from PGUSER and PGPASSWORD.
+// database is a connection target. The user comes from PGUSER, and the password from a file.
 type database struct {
 	host    string
 	name    string
@@ -149,6 +150,10 @@ func (d database) command(ctx context.Context, name string, args ...string) *exe
 	}
 	cmd.Env = append(os.Environ(), "PGHOST="+d.host, "PGDATABASE="+d.name, "PGOPTIONS="+options,
 		"PGCONNECT_TIMEOUT=10", "PGAPPNAME=bestgres "+name)
+	// Read each time, because it can change while the Job runs
+	if password, err := os.ReadFile(filepath.Join(access.CredentialsDir, access.SuperuserKey)); err == nil {
+		cmd.Env = append(cmd.Env, "PGPASSWORD="+string(password))
+	}
 	return cmd
 }
 

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bestgres/access"
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/topology"
 	"context"
@@ -35,6 +36,9 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 		return err
 	}
 	sts := r.createStatefulSetObject(bgCluster, image)
+	if err := r.restartForPasswords(ctx, bgCluster, sts); err != nil {
+		return err
+	}
 
 	if err := ctrl.SetControllerReference(bgCluster, sts, r.Scheme); err != nil {
 		return err
@@ -68,6 +72,22 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 
 	// Check if all pods are initialized and update BGCluster annotation
 	return r.reconcileBGClusterInitialization(ctx, bgCluster, foundSts)
+}
+
+// restartForPasswords replaces the pods after a rotation if they cannot change the passwords of a running
+// Patroni. Our image can, but others like Spilo read them only when they start.
+func (r *BGClusterReconciler) restartForPasswords(ctx context.Context, bgCluster *bestgresv1.BGCluster, sts *appsv1.StatefulSet) error {
+	if !bgCluster.Spec.Image.RunAsRoot {
+		return nil
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: credentialsSecretName(bgCluster), Namespace: bgCluster.Namespace}, secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if rotatedAt := secret.Annotations[access.RotatedAtAnnotation]; rotatedAt != "" {
+		sts.Spec.Template.Annotations[access.RotatedAtAnnotation] = rotatedAt
+	}
+	return nil
 }
 
 // nextReplicas is the number of pods on the way to the wanted one. The StatefulSet itself starts and stops
@@ -262,7 +282,7 @@ func (r *BGClusterReconciler) createPodTemplateSpec(bgCluster *bestgresv1.BGClus
 			SecurityContext:               createPodSecurityContext(bgCluster),
 			Containers:                    []corev1.Container{r.createMainContainer(bgCluster, image)},
 			InitContainers:                []corev1.Container{r.createInitContainer(bgCluster)},
-			Volumes:                       slices.Concat(createScratchVolumes(bgCluster), backupVolumes(bgCluster), extensionVolumes(bgCluster), authenticationVolumes(bgCluster)),
+			Volumes:                       slices.Concat(createScratchVolumes(bgCluster), []corev1.Volume{credentialsVolume(bgCluster)}, backupVolumes(bgCluster), extensionVolumes(bgCluster), authenticationVolumes(bgCluster)),
 		},
 	}
 	addScheduling(&template.Spec, bgCluster)
@@ -320,6 +340,18 @@ func createContainerSecurityContext(bgCluster *bestgresv1.BGCluster) *corev1.Sec
 	}
 }
 
+// credentialsMount and credentialsVolume give a pod the passwords as files. Environment variables would show
+// up wherever the environment of a process does, and could not change while the pod runs.
+var credentialsMount = corev1.VolumeMount{Name: "credentials", MountPath: access.CredentialsDir, ReadOnly: true}
+
+func credentialsVolume(bgCluster *bestgresv1.BGCluster, keys ...string) corev1.Volume {
+	source := &corev1.SecretVolumeSource{SecretName: credentialsSecretName(bgCluster), DefaultMode: ptr.To[int32](0440)}
+	for _, key := range keys {
+		source.Items = append(source.Items, corev1.KeyToPath{Key: key, Path: key})
+	}
+	return corev1.Volume{Name: "credentials", VolumeSource: corev1.VolumeSource{Secret: source}}
+}
+
 // createScratchVolumes returns the writable directories that Postgres needs next to its data.
 func createScratchVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
@@ -366,6 +398,7 @@ func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster
 		{Name: dataVolume, MountPath: "/home/postgres/pgdata"},
 		{Name: "controller", MountPath: "/app"},
 		{Name: "dshm", MountPath: "/dev/shm"},
+		credentialsMount,
 	}
 	if !bgCluster.Spec.Image.RunAsRoot {
 		mounts = append(mounts,
@@ -398,10 +431,8 @@ func (r *BGClusterReconciler) createEnvironmentVariables(bgCluster *bestgresv1.B
 		{Name: "KUBERNETES_LEADER_LABEL_VALUE", Value: primaryRole},
 		{Name: "KUBERNETES_STANDBY_LEADER_LABEL_VALUE", Value: primaryRole},
 		{Name: "PGUSER_ADMIN", Value: "admin"},
-		{Name: "PGPASSWORD_SUPERUSER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password"}}},
-		{Name: "PGPASSWORD_STANDBY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "replication-password"}}},
-		{Name: "PGPASSWORD_ADMIN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "admin-password"}}},
-		{Name: "PGPASSWORD_POOLER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: poolerPasswordKey}}},
+		{Name: access.CredentialsVariable, Value: credentialsSecretName(bgCluster)},
+		{Name: access.RolesVariable, Value: rolesSecretName(credentialsSecretName(bgCluster))},
 		{Name: "PGROOT", Value: "/home/postgres/pgdata/pgroot"},
 		{Name: "SPILO_CONFIGURATION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bgCluster.Name + "-postgres-config"}, Key: "postgres.yaml"}}},
 	}

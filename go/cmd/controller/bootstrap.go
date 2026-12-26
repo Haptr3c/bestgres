@@ -46,6 +46,7 @@ func startCommand(command []string, workingDir string) (<-chan int, error) {
 		signal.Stop(signals)
 		return nil, err
 	}
+	mainProcess = cmd.Process
 
 	go func() {
 		for s := range signals {
