@@ -66,6 +66,8 @@ psql "host=db.example.com dbname=postgres user=reports sslmode=verify-full sslce
 
 The Secret in `caSecret` holds the CA that issues the certificates. A new CA in the Secret is used within a few minutes. Put the old and the new one there while you replace certificates.
 
+If an intermediate CA issues the certificates, put both the intermediate and its root into the Secret, one after the other. The intermediate alone is not enough. Certificates from every other CA below the same root are then accepted too, so use a root that only issues for this purpose.
+
 Everybody with a certificate from this CA can try to log in, and only the common name decides as whom. Use a CA that checks names, and not one that issues certificates for whatever name it is asked for.
 
 ## What works where
