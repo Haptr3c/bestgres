@@ -16,6 +16,16 @@ kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/best
 helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n my-team --skip-crds
 ```
 
+## What database pods may do
+
+Every `BGCluster` gets its own ServiceAccount and Role, because Patroni keeps its state in ConfigMaps and on its pods. A
+database pod can only change the pods, the Patroni ConfigMaps, the backups and the status of its own cluster. It cannot read Secrets.
+
+RBAC cannot limit some actions to names, so these cover the namespace: a database pod can **list** all pods and ConfigMaps,
+and **create** ConfigMaps, but not change those that exist. A cluster with backups can also list backups, and a
+coordinator can read all clusters, restore points and StatefulSets. If that is too much, for example
+because ConfigMaps hold something confidential, put clusters in different namespaces, each with its own operator.
+
 ## Options
 
 | Value | Default | |

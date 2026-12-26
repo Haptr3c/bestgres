@@ -21,6 +21,9 @@ import (
 const (
 	postgresPort int32 = 5432
 	patroniPort  int32 = 8008
+	// patroniTLSPort is where Patroni will serve its API with TLS. Members keep calling each other on both
+	// ports during an upgrade.
+	patroniTLSPort int32 = 8009
 )
 
 // networkPolicySettings returns the settings of the cluster, with those that the operator was installed
@@ -83,7 +86,7 @@ func (r *BGClusterReconciler) reconcileNetworkPolicies(ctx context.Context, bgCl
 	postgres, metrics := tcpPorts(postgresPort), tcpPorts(topology.MetricsPort)
 
 	instancesIngress := []networkingv1.NetworkPolicyIngressRule{
-		{From: podPeers(members), Ports: tcpPorts(postgresPort, patroniPort)},
+		{From: podPeers(members), Ports: tcpPorts(postgresPort, patroniPort, patroniTLSPort)},
 		{From: podPeers(poolerLabels(bgCluster), jobLabels(bgCluster)), Ports: postgres},
 		{From: settings.Clients, Ports: postgres},
 	}
@@ -97,7 +100,7 @@ func (r *BGClusterReconciler) reconcileNetworkPolicies(ctx context.Context, bgCl
 	var instancesEgress, otherEgress []networkingv1.NetworkPolicyEgressRule
 	if len(settings.Egress) > 0 {
 		instancesEgress = append([]networkingv1.NetworkPolicyEgressRule{
-			dnsRule(), {To: podPeers(members), Ports: tcpPorts(postgresPort, patroniPort)},
+			dnsRule(), {To: podPeers(members), Ports: tcpPorts(postgresPort, patroniPort, patroniTLSPort)},
 		}, settings.Egress...)
 		otherEgress = []networkingv1.NetworkPolicyEgressRule{
 			dnsRule(), {To: podPeers(labelsForBGCluster(bgCluster)), Ports: postgres},

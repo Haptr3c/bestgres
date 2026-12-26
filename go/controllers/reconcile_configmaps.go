@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"strconv"
 	"strings"
 	"context"
 	"fmt"
@@ -35,6 +36,10 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 	}
 
 	if err := r.reconcileReplicationMode(ctx, bgCluster); err != nil {
+		return err
+	}
+
+	if err := r.reservePatroniConfigMaps(ctx, bgCluster); err != nil {
 		return err
 	}
 
@@ -112,6 +117,38 @@ func (r *BGClusterReconciler) reconcileConfigMaps(ctx context.Context, bgCluster
 		}
 	}
 
+	return nil
+}
+
+// reservePatroniConfigMaps creates the ConfigMaps that Patroni itself may only create much later, or never.
+// Pods can create ConfigMaps with any name, which RBAC cannot limit, but not change those of other
+// clusters. So without these, a pod of another cluster could ask this one to switch over. For Patroni an
+// empty one means the same as none: it empties them too, instead of deleting them.
+func (r *BGClusterReconciler) reservePatroniConfigMaps(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
+	labels := map[string]string{"application": "spilo", "cluster-name": patroniScope(bgCluster)}
+	if group, sharded := citusGroup(bgCluster); sharded {
+		labels[topology.GroupLabel] = strconv.Itoa(group)
+	}
+	for _, suffix := range []string{"-sync", "-failover"} {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: patroniObjectPrefix(bgCluster) + suffix, Namespace: bgCluster.Namespace, Labels: labels,
+		}}
+		if err := r.getCurrent(ctx, client.ObjectKeyFromObject(cm), &corev1.ConfigMap{}); !errors.IsNotFound(err) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := r.checkExists(ctx, bgCluster); err != nil {
+			return err
+		}
+		if err := ctrl.SetControllerReference(bgCluster, cm, r.Scheme); err != nil {
+			return err
+		}
+		if err := r.Create(ctx, cm); client.IgnoreAlreadyExists(err) != nil {
+			return err
+		}
+	}
 	return nil
 }
 
