@@ -52,6 +52,11 @@ kubectl wait --for=condition=Ready bgcluster/ha --timeout=120s
 kubectl wait --for=condition=Available bgcluster/ha --timeout=10s
 [[ "$(field bgcluster ha '{.status.phase} {.status.primary}')" == "Ready $(kubectl get pod -l bgcluster.bestgres.io/name=ha,role=master -o 'jsonpath={.items[0].metadata.name}')" ]] || fail "wrong status"
 
+step "Connections without encryption are refused"
+[[ "$(sql ha "$HA_PASSWORD" "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")" == t ]] || fail "connections are not encrypted"
+plaintext="$(kubectl exec client -- env PGPASSWORD="$HA_PASSWORD" PGCONNECT_TIMEOUT=5 PGSSLMODE=disable psql -h ha -U postgres -d postgres -w -Atqc "SELECT 1" 2>&1 || true)"
+[[ "$plaintext" == *"no encryption"* ]] || fail "expected a refusal, but got: $plaintext"
+
 step "The status explains what is wrong"
 kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
