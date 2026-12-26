@@ -43,12 +43,15 @@ With the Prometheus operator, the chart sets up scraping and the alerts:
 ```bash
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres \
   --version $version --reset-then-reuse-values \
-  --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
+  --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
+  --set 'networkPolicy.monitoring[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=monitoring'
 ```
+
+The last line lets the namespace of your Prometheus, here `monitoring`, reach the metrics. By default [nobody can](./network.md).
 
 If your Prometheus selects these resources by label, set `metrics.labels`, for example to `{release: kube-prometheus-stack}`.
 
-Without the Prometheus operator, scrape the ports above and use [alerts.yaml](../go/deploy/helm/bestgres-operator/files/alerts.yaml) as a rule file. The alerts expect the labels `namespace` and `pod`.
+Without the Prometheus operator, set `networkPolicy.monitoring` too, scrape the ports above and use [alerts.yaml](../go/deploy/helm/bestgres-operator/files/alerts.yaml) as a rule file. The alerts expect the labels `namespace` and `pod`.
 
 | Metrics | What they show |
 |---|---|
@@ -61,4 +64,4 @@ Without the Prometheus operator, scrape the ports above and use [alerts.yaml](..
 
 The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
-The metrics contain the names of databases, but no data or queries. They have no password, so use a NetworkPolicy if other workloads must not read them.
+The metrics contain the names of databases, but no data or queries. They have no password, so only what you list in `networkPolicy.monitoring` can read them.
