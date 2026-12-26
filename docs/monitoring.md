@@ -27,12 +27,13 @@ The conditions are made for scripts and GitOps tools:
 | `Ready` | Everything in the specification is running |
 | `Available` | The database accepts writes. For a sharded cluster, the coordinator and all workers do |
 | `Bootstrapped` | `spec.bootstrapSQL` succeeded. It runs only once, so fix a failure by hand. Only on a `BGCluster` with bootstrap SQL |
+| `Audited` | All instances record what `spec.audit` asks for. Only with [audit logging](./audit.md) |
 
 ```bash
 kubectl wait --for=condition=Ready bgcluster/db --timeout=10m
 ```
 
-A `BGShardedCluster` has `Ready` and `Available` too, and its message names the member it is waiting for. `kubectl describe` shows when the status or the primary changed.
+A `BGShardedCluster` has `Ready`, `Available` and `Audited` too, and its message names the member it is waiting for. `kubectl describe` shows when the status or the primary changed.
 
 ## Metrics and alerts
 
@@ -61,6 +62,6 @@ Without the Prometheus operator, set `networkPolicy.monitoring` too, scrape the 
 | `bestgres_pooler_*` | Client and server connections, queues and traffic, for every [pooler](./pooling.md) pod |
 | `bestgres_volume_*` | Size and free space of the data volume |
 
-The alerts cover clusters without a primary or with missing instances, failing archiving and backups, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
+The alerts cover clusters without a primary or with missing instances, failing archiving and backups, backups that are not locked, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
 The metrics contain the names of databases, but no data or queries. They have no password, so only what you list in `networkPolicy.monitoring` can read them.

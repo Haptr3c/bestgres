@@ -5,6 +5,7 @@ import (
 )
 
 // BackupSpec turns on continuous WAL archiving and base backups for a cluster.
+// +kubebuilder:validation:XValidation:rule="!has(self.objectLock) || !has(self.retention) || !has(self.retention.days) || self.objectLock.days > self.retention.days",message="objectLock.days must be more than retention.days, or backups are unlocked while they are still needed"
 // +kubebuilder:object:generate=true
 type BackupSpec struct {
 	// Where backups and archived WAL are stored
@@ -17,11 +18,38 @@ type BackupSpec struct {
 	// How long to keep backups, and the WAL needed to restore them
 	// +kubebuilder:default={}
 	Retention BackupRetention `json:"retention,omitempty"`
+	// Check that the bucket protects backups with S3 Object Lock, and report it in
+	// status.backup.objectLock. This does not change the bucket, whose default retention does the locking.
+	// +kubebuilder:validation:Optional
+	ObjectLock *BackupObjectLock `json:"objectLock,omitempty"`
 	// Number of processes used to compress and transfer files
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=999
 	// +kubebuilder:default=2
 	ProcessMax int32 `json:"processMax,omitempty"`
+}
+
+// ObjectLockMode is who can remove a lock. In governance mode, users with a special permission can.
+// In compliance mode, nobody can.
+// +kubebuilder:validation:Enum=compliance;governance
+type ObjectLockMode string
+
+const (
+	ObjectLockCompliance ObjectLockMode = "compliance"
+	ObjectLockGovernance ObjectLockMode = "governance"
+)
+
+// BackupObjectLock is the protection that backups are expected to have.
+// +kubebuilder:object:generate=true
+type BackupObjectLock struct {
+	// How many days new files must be locked for. A backup is needed for longer than
+	// retention.days, so add the days between two full backups and a few more.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=36500
+	Days int32 `json:"days"`
+	// The weakest mode to accept
+	// +kubebuilder:default=compliance
+	Mode ObjectLockMode `json:"mode,omitempty"`
 }
 
 // BackupRepository locates one cluster's backups in object storage.
@@ -60,6 +88,12 @@ type S3Repository struct {
 	// Secret whose "ca.crt" key is trusted for the endpoint's certificate
 	// +kubebuilder:validation:Optional
 	CASecret string `json:"caSecret,omitempty"`
+	// ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+	// permission to use the key, but not this setting.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9:/_-]+$`
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Optional
+	KMSKeyID string `json:"kmsKeyId,omitempty"`
 }
 
 // BackupType is how much of the database a backup copies.
@@ -118,6 +152,10 @@ type RestoreSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9A-Fa-f]+/[0-9A-Fa-f]+$`
 	// +kubebuilder:validation:Optional
 	TargetLSN string `json:"targetLSN,omitempty"`
+	// Read the repository as it was at this moment, to restore after stored backups were deleted or
+	// overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+	// +kubebuilder:validation:Optional
+	RepositoryTime *metav1.Time `json:"repositoryTime,omitempty"`
 	// Follow this timeline instead of the newest one. Every failover starts a new timeline.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Optional
@@ -148,6 +186,21 @@ type ClusterBackupStatus struct {
 	LastArchivedTime *metav1.Time `json:"lastArchivedTime,omitempty"`
 	// Label of the newest backup
 	LastBackup string `json:"lastBackup,omitempty"`
+	// How the bucket protects the backups. Only with spec.backup.objectLock, once there is a backup.
+	ObjectLock *ObjectLockStatus `json:"objectLock,omitempty"`
+}
+
+// ObjectLockStatus is what the storage service says about the locks on stored backups.
+// +kubebuilder:object:generate=true
+type ObjectLockStatus struct {
+	// Whether the newest backup is locked as spec.backup.objectLock asks, and the oldest one is still locked
+	Locked bool `json:"locked"`
+	// Lock mode of the newest backup
+	Mode ObjectLockMode `json:"mode,omitempty"`
+	// Until when the newest backup is locked
+	LockedUntil *metav1.Time `json:"lockedUntil,omitempty"`
+	// Why the backups do not count as locked
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true
