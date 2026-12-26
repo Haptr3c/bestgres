@@ -4,7 +4,7 @@ This helps you answer an auditor's questions about a system that uses Bestgres. 
 
 > **Bestgres is not certified, audited or compliant with anything, and using it does not make you compliant.** An audit covers your organization and your system. Bestgres can support some of the controls in it. This list was written by the project itself, and nobody outside has checked it.
 
-It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have audit logging, the network policies, the disruption budgets, the narrow Role of database pods (G1), the checks of Object Lock and `kmsKeyId` yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
+It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have audit logging, the network policies, the disruption budgets, the narrow Role of database pods (G1), restore drills, FIPS mode, the checks of Object Lock and `kmsKeyId` yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
 
 | Status | Meaning |
 |---|---|
@@ -27,14 +27,14 @@ It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3
 | C6 | Encryption of volumes | You | Uses the storage class you choose | Bestgres does not encrypt data files. The `pgcrypto` extension can encrypt columns | |
 | C7 | Encryption of backups | Set | AES-256 with `encryptionSecret`, and encryption by the storage service with your own KMS key with `kmsKeyId` | Off by default. The passphrase cannot be changed. The database can use the KMS key, so KMS does not stop someone who has the storage credentials of the database. Not tested against AWS | [guide](../backup-protection.md), [pgbackrest](../../go/pgbackrest/config.go) |
 | C8 | Backups and protection against deletion | Set | Full, differential and incremental backups, continuous archiving, and restore to any moment. Sharded clusters restore to restore points. Alerts if archiving or backups fail. In a bucket with S3 Object Lock, stored backups cannot be deleted while they are locked, and a restore can read the bucket as it was before an attack. With `objectLock`, Bestgres checks the lock of the newest and the oldest backup, and an alert reports a missing one | Off until you name a bucket. You set up the lock and the limited credentials yourself. Without them, the database pod can delete its own backups. Tested against SeaweedFS, not against AWS | [guide](../backup-protection.md), [test of an attack](../../test/e2e/backup-locked.sh), [test of backups](../../test/e2e/backup.sh) |
-| C9 | Tested restores | Planned | CI restores backups of test clusters on every change | Automatic restore drills of your own backups | [CI](../../.github/workflows/ci.yml) |
+| C9 | Tested restores | Set | With `restoreDrill`, a schedule restores the newest backup into a temporary cluster, looks for damage, runs your own checks and records the result. Alerts report a drill that failed or did not happen | Off by default. It does not test older backups, or your own copies of the passphrase and credentials. Only the last three scheduled drills that succeeded and that failed are kept, so collect the results | [guide](../backup.md#restore-drills), [test](../../test/e2e/restore-drill.sh) |
 | C10 | Availability | Set | With two or more instances: failover with synchronous replication, instances on separate nodes where possible, and node drains that stop one instance at a time and wait until the others are in sync. Also [standbys in another region](../disaster-recovery.md) | One instance is the default, so set `instances` to 2 or more. Deleting pods by hand does not ask the disruption budget | [replication](../replication.md), [drains](../operations.md#node-drains-and-kubernetes-upgrades), [test](../../test/e2e/drain.sh), [failure tests](../../test/failure/README.md) |
-| C11 | Monitoring and alerts | Set | Status, events, metrics and 21 alerts for availability, replication, backups, volumes and connections | No alerts for security events, such as many failed logins | [guide](../monitoring.md), [alerts](../../go/deploy/helm/bestgres-operator/files/alerts.yaml) |
+| C11 | Monitoring and alerts | Set | Status, events, metrics and 23 alerts for availability, replication, backups, restore drills, volumes and connections | No alerts for security events, such as many failed logins | [guide](../monitoring.md), [alerts](../../go/deploy/helm/bestgres-operator/files/alerts.yaml) |
 | C12 | Known vulnerabilities | Partly | Images are scanned with Trivy and Grype, and not published while a finding has a fix. The database image is rebuilt every week. `govulncheck` runs on every change | Released operator images are not scanned again, and running clusters do not get new images by themselves (G6) | [scan.sh](../../images/postgres/scan.sh), [image.yml](../../.github/workflows/image.yml) |
 | C13 | Supply chain | Partly | Sources pinned to commits and hashes. The operator image and the chart have a signed statement of how they were built. An SBOM of the operator with each release | No such statement or lasting SBOM for the database and extension images (G3) | [Dockerfile](../../images/postgres/Dockerfile), [release.yml](../../.github/workflows/release.yml) |
 | C14 | Changes to Bestgres | Partly | Pull requests and passing tests are required on `main`, also for administrators. Tests on real clusters, with injected failures, and with simulated crashes | No required review (G5) | [ci.yml](../../.github/workflows/ci.yml), [recovery tests](../recovery-tests.md), [models](../../formal/README.md) |
 | C15 | Changes to your clusters | Set | Everything is a Kubernetes object, so Git and the API audit log can record who changed what. Images and settings roll out one instance at a time, and stop if one fails | You have to turn on the API audit log | [operations](../operations.md) |
-| C16 | FIPS 140-3 cryptography | Planned | None. The images use OpenSSL from Ubuntu and Go's standard library, not in a validated mode | All of it | |
+| C16 | FIPS 140-3 cryptography | Set | With `fips: true` in the chart, the images use the validated modules OpenSSL FIPS Provider 3.5.9 (certificate 5586) and Go Cryptographic Module v1.26.0 (certificate 5581). **Bestgres itself is not validated** | Off by default. Neither certificate lists Ubuntu 26.04, which the images use, so your assessor has to accept that. Not covered: the encryption of backups with `encryptionSecret`, `hmac()` and the `pgp_` functions of pgcrypto, volumes, and clients. Nodes should run in FIPS mode too | [what it covers](../fips.md), [test](../../images/postgres/tests/fips.sh) |
 | C17 | Integrity of stored data | Yes | Data checksums are on. pgBackRest checks backups with its own checksums | | [entrypoint.py](../../images/postgres/rootfs/usr/local/lib/bestgres/entrypoint.py) |
 
 ## Gaps
@@ -78,6 +78,7 @@ Also:
 - Use `sslmode=require` or stricter in every client.
 - Name the allowed clients and outgoing connections in [`networkPolicy`](../network.md).
 - Lock the backup bucket, and limit its credentials, as in [Protect backups](../backup-protection.md).
+- Turn on [`restoreDrill`](../backup.md#restore-drills) with checks of your own.
 - Set `instances: 3`, `backup` with `encryptionSecret`, `resources`, and an encrypted storage class.
 - Send container logs to a system where the database's administrators cannot change them, and keep them as long as your framework asks.
 - Create a role for each application and person. Keep `postgres` and `admin` for emergencies.
@@ -106,6 +107,8 @@ kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT usename, applic
 kubectl get networkpolicies -n bestgres -o yaml
 # Whether every instance records what you asked for
 kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.conditions[?(@.type=="Audited")]}'
+# Results of restore drills
+kubectl get bgrestoredrills -n bestgres -o yaml
 # Backups, and whether they are locked
 kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.backup}'
 kubectl get bgbackups -n bestgres
@@ -140,7 +143,7 @@ Version 1.0.1. Numbers with a star are from the benchmark for PostgreSQL 17, ver
 | 5.5 Connection limits for each account | You | `ALTER ROLE ... CONNECTION LIMIT` |
 | 5.6 Password complexity | No | Generated passwords are random. `passwordcheck` is in the image, but not loaded |
 | 6.2 to 6.6 Runtime parameters | You | Parameters that Bestgres manages cannot be changed |
-| 6.7 FIPS | Planned | C16 |
+| 6.7 FIPS | Set | C16, with its limits |
 | 6.8 TLS | Partly | On, with a self-signed certificate (C1) |
 | 6.9 No TLS 1.0 or 1.1 | Yes | |
 | 6.10 No weak ciphers | Set | `ssl_ciphers` has PostgreSQL's default, which also allows medium ones |
@@ -192,7 +195,7 @@ There is no STIG for PostgreSQL 18 or for Bestgres. The closest one is *Crunchy 
 | 003800 | Passwords stored as salted hashes | Yes | SCRAM-SHA-256 |
 | 003900 | Passwords never sent in clear text | Yes | SCRAM does not send the password, also without TLS |
 | 004100 | Protection of private keys | Yes | Mode 0600, in memory |
-| 004400, 008300, 012200, 012300 | Validated cryptography | Planned | C16. FIPS 140-2 certificates became historical on 2026-09-21, so aim for 140-3 |
+| 004400, 008300, 012200, 012300 | Validated cryptography | Set | `fips: true`, with the limits in C16. The modules have FIPS 140-3 certificates. Those for 140-2 became historical on 2026-09-21 |
 | 008400 | Certificates from an approved authority | Planned | C1 |
 | 008800, 008900 | Protection of data on the network | Partly | C1 |
 | 004700, 006200 | End of sessions | Set | `tcp_keepalives_idle`, `idle_session_timeout` |
@@ -242,7 +245,7 @@ Trust Services Criteria of 2017 with the points of focus of 2022. The AICPA has 
 | CC9.2 Vendors | [Security policy](../../SECURITY.md), G7 | Assess Bestgres as a supplier |
 | A1.1 Capacity | C11 | Plan for growth |
 | A1.2 Backups and recovery | C8, C10 | Turn on backups, use 3 instances |
-| A1.3 Testing recovery | C9 | Restore regularly, and keep the results |
+| A1.3 Testing recovery | C9 | Turn on `restoreDrill`, and keep the results |
 | C1.1, C1.2 Confidential data and its disposal | C6, C7 | Volumes and backups stay after you delete a cluster, so delete them yourself |
 | PI1.5 Stored data is complete and correct | C10, C17 | |
 
@@ -256,7 +259,7 @@ The Security Rule in force, 45 CFR part 164, subpart C. The changes proposed in 
 | 164.308(a)(4) Access management | C2, C5 | Decide who gets access |
 | 164.308(a)(5)(ii)(C), (D) Login monitoring, passwords | C2, C3 | Watch failed logins |
 | 164.308(a)(7)(ii)(A), (B) Backup and recovery plans | C8, C10 | Turn on backups, write the plan |
-| 164.308(a)(7)(ii)(D) Testing the plans | C9 | Restore regularly |
+| 164.308(a)(7)(ii)(D) Testing the plans | C9 | Turn on `restoreDrill`, and practise the rest of the plan yourself |
 | 164.312(a)(1), (a)(2)(i) Access control, unique users | C2 | A role for each person |
 | 164.312(a)(2)(ii) Access in an emergency | C2 | Decide who may use `postgres` |
 | 164.312(a)(2)(iii) Automatic logoff | [Settings](#settings-you-can-change-today) | Set `idle_session_timeout` |
@@ -293,7 +296,7 @@ Version 4.0.1.
 | 10.7.2 Failure of security controls | C11 | Watch that logs arrive |
 | 11.3.1 Vulnerability scans | C12 | Scan the running images |
 | 11.5.2 Detecting changed files | C5 | The root filesystem is read-only, but nothing watches the files |
-| 12.3.3 Cryptography in use | C1, C7, C16 | TLS 1.2 and 1.3, SCRAM-SHA-256, AES-256 for backups |
+| 12.3.3 Cryptography in use | C1, C7, C16 | TLS 1.2 and 1.3, SCRAM-SHA-256, AES-256 for backups. [FIPS mode](../fips.md) narrows the choice |
 
 ## Keep this current
 

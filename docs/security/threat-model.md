@@ -94,7 +94,7 @@ Treat these rights as access to the data:
 | Read Secrets | All database passwords and the bucket credentials |
 | `pods/exec` in a database pod | Superuser without a password, because the local socket accepts the pod's own user as `postgres` |
 | Create pods | Any Secret in the namespace |
-| Create or change `bestgres.io` objects | Any image can run as a database, also as root with `runAsRoot`, and use the Secrets that the object names. `bootstrapSQL` runs as superuser. `BGCluster` objects are not a safe way to let people who you do not trust order a database |
+| Create or change `bestgres.io` objects | Any image can run as a database, also as root with `runAsRoot`, and use the Secrets that the object names. `bootstrapSQL` and the checks of a restore drill run as superuser. `BGCluster` objects are not a safe way to let people who you do not trust order a database |
 | Delete `bestgres.io` objects | An outage. The volumes stay, but someone who can delete those too can destroy the data |
 | Control the operator | It can read and write all Secrets in its namespace |
 
@@ -113,7 +113,7 @@ PostgreSQL's log does not show who used these rights. The audit log of the Kuber
 
 ### Loss without an attacker
 
-By default a failover loses no confirmed write, within the limits in [replication](../replication.md). [Failure tests](../../test/failure/README.md), [recovery tests](../recovery-tests.md) and [checked models](../../formal/README.md) say what was tested, and what was not. [Backups](../backup.md) and [standbys](../disaster-recovery.md) cover the loss of volumes and of a region. A node drain stops one instance at a time (C10). Restores are not tested automatically (C9).
+By default a failover loses no confirmed write, within the limits in [replication](../replication.md). [Failure tests](../../test/failure/README.md), [recovery tests](../recovery-tests.md) and [checked models](../../formal/README.md) say what was tested, and what was not. [Backups](../backup.md) and [standbys](../disaster-recovery.md) cover the loss of volumes and of a region. A node drain stops one instance at a time (C10). Restore drills test the backups regularly if you turn them on (C9).
 
 ## What Bestgres relies on
 
