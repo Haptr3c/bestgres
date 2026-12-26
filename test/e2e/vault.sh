@@ -248,8 +248,17 @@ wait_for 90 0 is_admin
 step "No password from Vault is in the status or the log of the operator"
 if { kubectl get bgcluster db -o yaml; kubectl logs deployment/bestgres-operator; } | grep -E "reporting-(one|two)|super-two|admin-one"; then fail "found a password"; fi
 
-step "A sharded cluster gets its passwords from Vault"
+step "A sharded cluster gets its passwords and certificates from Vault"
 kubectl delete bgcluster db
+vault secrets enable -path=team/kv -version=1 kv
+vault kv put -mount=team/kv batch password=batch-one
+vault policy write bestgres - <<'HCL'
+path "secret/data/databases/*"      { capabilities = ["read"] }
+path "team/kv/batch"                { capabilities = ["read"] }
+path "pki-databases/sign/sharded"   { capabilities = ["create", "update"] }
+HCL
+vault write pki-databases/roles/sharded allowed_domains='sharded-*,*.default,*.default.svc,*.default.svc.cluster.local' \
+  allow_glob_domains=true key_type=ec key_bits=256 max_ttl=72h ttl=72h > /dev/null
 kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
@@ -260,6 +269,8 @@ spec:
   credentials: {vault: {path: databases/builtin}}
   users:
   - {name: reporting, vault: {path: databases/reporting}}
+  - {name: batch, vault: {mount: team/kv, path: batch, version: 1}}
+  tls: {vault: {mount: pki-databases, role: sharded}}
   coordinator: &member
     instances: 1
     volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}
@@ -267,8 +278,15 @@ spec:
   workers: *member
 YAML
 wait_for 600 Ready field bgshardedcluster sharded '{.status.status}'
-wait_for 60 "reporting " ready_users bgshardedcluster sharded
+wait_for 60 "reporting batch " ready_users bgshardedcluster sharded
 [[ "$(sql sharded-coordinator reporting reporting-two "SELECT current_user")" == reporting ]] || fail "wrong password in a sharded cluster"
+[[ "$(sql sharded-worker-0 batch batch-one "SELECT current_user")" == batch ]] || fail "wrong password from version 1 of the engine"
+kubectl get configmap sharded-coordinator-ca -o 'jsonpath={.data.ca\.crt}' | kubectl exec -i client -- sh -c 'cat > /tmp/ca.crt'
+for member in sharded-coordinator sharded-worker-0; do
+  [[ "$(issued_by "$member")" == "Test Databases" ]] || fail "the certificate of $member is not from Vault"
+done
+sql sharded-coordinator postgres super-two "CREATE TABLE spread (id int); SELECT create_distributed_table('spread', 'id'); INSERT INTO spread SELECT generate_series(1, 100)" > /dev/null
+[[ "$(sql sharded-coordinator postgres super-two "SELECT count(*) FROM spread")" == 100 ]] || fail "members cannot connect to each other"
 vault kv put -mount=secret databases/reporting password=reporting-three
 wait_for 180 reporting sql sharded-worker-0 reporting reporting-three "SELECT current_user"
 
