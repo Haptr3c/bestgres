@@ -33,6 +33,9 @@ type BGCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.standby)",message="set restore or standby, not both"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
+// +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'oauth') || (has(self.authentication) && has(self.authentication.oauth))",message="users with the login oauth need authentication.oauth"
+// +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'certificate') || (has(self.authentication) && has(self.authentication.clientCertificates))",message="users with the login certificate need authentication.clientCertificates"
+// +kubebuilder:validation:XValidation:rule="!has(self.authentication) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="authentication needs the Bestgres database image"
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || has(self.backup)",message="restoreDrill needs backup"
 // +kubebuilder:validation:XValidation:rule="has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault)) && (!has(self.tls) || !has(self.tls.vault)))",message="credentials.vault and tls.vault need spec.vault"
 // +kubebuilder:validation:XValidation:rule="has(self.vault) || !has(self.users) || self.users.all(user, !has(user.vault) && !has(user.vaultConnection))",message="users with vault or vaultConnection need spec.vault"
@@ -95,6 +98,9 @@ type BGClusterSpec struct {
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
+	// Single sign-on. Setting this up restarts the instances one after the other.
+	// +kubebuilder:validation:Optional
+	Authentication *AuthenticationSpec `json:"authentication,omitempty"`
 	// HashiCorp Vault, for the passwords and certificates that come from there
 	// +kubebuilder:validation:Optional
 	Vault *VaultSpec `json:"vault,omitempty"`
@@ -346,6 +352,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Extensions = copyExtensions(in.Extensions)
 	out.Audit = in.Audit.DeepCopy()
 	out.Pooler = in.Pooler.DeepCopy()
+	out.Authentication = in.Authentication.DeepCopy()
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
 	out.TLS = in.TLS.DeepCopy()

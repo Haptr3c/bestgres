@@ -44,8 +44,9 @@ The SBOM and the scan reports are attached to the workflow run.
 | Required variables | `SCOPE`, `POD_NAME`, `POD_IP`, `PGPASSWORD_SUPERUSER`, `PGPASSWORD_STANDBY` |
 | Optional variables | `POD_NAMESPACE`, `PGROOT`, `PGUSER_ADMIN` with `PGPASSWORD_ADMIN`, `PGUSER_SUPERUSER`, `PGUSER_STANDBY`, `KUBERNETES_*` |
 | Extra configuration | `SPILO_CONFIGURATION`, YAML that is merged over the generated Patroni configuration. `PATRONI_*` variables win over both |
-| TLS | Required for network connections. Self-signed certificate by default, set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use another one, as the operator does |
-| Access | Local socket as `postgres` by peer authentication, everything else by SCRAM password |
+| TLS | Required for network connections. Self-signed certificate by default, set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use another one, as the operator does. `SSL_CA_FILE` is the CA for client certificates |
+| Access | Local socket as `postgres` by peer authentication, everything else by SCRAM password. `sso_hba.conf` and `sso_ident.conf` in `/run/postgresql` can add [rules](../../docs/single-sign-on.md) before these |
+| OAuth | The library `bestgres_oauth` asks a program at the socket `/run/postgresql/.bestgres-oauth` about each token, see [its source](validator/bestgres_oauth.c) |
 | Patroni API | Reads are open. Calls that change the cluster need a password that is derived from the superuser's, and all but `/failsafe` must come from a cluster member. `patronictl` inside the pod does that by itself |
 
 The variable names follow Spilo, but data directories do not carry over from a Spilo cluster. Move data with `pg_dump` or logical replication.

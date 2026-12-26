@@ -9,7 +9,12 @@ import (
 	"strings"
 
 	"bestgres/access"
+	"bestgres/sso"
 )
+
+// nodeCertificate is how Citus logs in to other nodes for users without a password. Every pod has its certificate
+// at the same path, so this also works after a failover.
+const nodeCertificate = "sslcert=" + sso.Dir + "/" + sso.CertificateKey + " sslkey=" + sso.Dir + "/" + sso.KeyKey
 
 // existingRole is what the database knows about a role
 type existingRole struct {
@@ -192,9 +197,18 @@ END $do$`, quoteLiteral("GRANT "+quoteIdentifier(group)+" TO "+quoteIdentifier(r
 		}
 	}
 
-	if node := "password=" + quoteConnectionValue(role.Password); sharded && role.Nodes && base.Node != node {
+	node := ""
+	switch {
+	case role.NodeCertificate:
+		node = nodeCertificate
+	case role.Nodes:
+		node = "password=" + quoteConnectionValue(role.Password)
+	}
+	if sharded && node != "" && base.Node != node {
 		statements = append(statements, fmt.Sprintf(`INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) VALUES (0, %s, %s)
 ON CONFLICT (nodeid, rolename) DO UPDATE SET authinfo = excluded.authinfo`, quoteLiteral(role.Name), quotePassword(node)))
+	} else if sharded && node == "" && base.Node == nodeCertificate {
+		statements = append(statements, "DELETE FROM pg_dist_authinfo WHERE nodeid = 0 AND rolename = "+quoteLiteral(role.Name))
 	}
 
 	for _, login := range role.Logins {

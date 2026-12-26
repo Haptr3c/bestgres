@@ -58,3 +58,32 @@ ALTER ROLE "app_1" SET role = 'app'`
 		t.Errorf("closing takes %q", closed)
 	}
 }
+
+func TestNodesUseCertificatesForUsersWithoutPassword(t *testing.T) {
+	role := access.Role{Name: "alice", Login: true, NodeCertificate: true}
+	existing := existingRole{Name: "alice", Login: true, ConnectionLimit: -1, MemberOf: []string{access.ManagedRole}, Node: "password=old"}
+	statements := func(sharded bool) string {
+		t.Helper()
+		current := existing
+		result, err := roleStatements(role, map[string]*existingRole{"alice": &current}, sharded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(result, "\n")
+	}
+	if got := statements(true); !strings.Contains(got, "sslcert=/etc/bestgres/client-tls/tls.crt sslkey=/etc/bestgres/client-tls/tls.key") {
+		t.Errorf("got %q", got)
+	}
+	if got := statements(false); got != "" {
+		t.Errorf("without Citus: %q", got)
+	}
+	existing.Node = nodeCertificate
+	if got := statements(true); got != "" {
+		t.Errorf("again: %q", got)
+	}
+	// The user became a role that only holds rights
+	role.NodeCertificate = false
+	if got := statements(true); got != "DELETE FROM pg_dist_authinfo WHERE nodeid = 0 AND rolename = 'alice'" {
+		t.Errorf("got %q", got)
+	}
+}

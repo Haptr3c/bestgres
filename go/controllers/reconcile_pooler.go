@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"reflect"
 	"time"
 
@@ -66,15 +67,24 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 	configFor := func(user string) string {
 		return pgbouncer.Config(bgCluster.Spec.Pooler, serviceHost(bgCluster.Name, bgCluster.Namespace), pgbouncer.Options{
 			User: user, PlaintextAllowed: bgCluster.Spec.TLS.PlaintextAllowed(), VerifyServer: verify, Audited: bgCluster.Spec.Audit != nil,
+			SingleSignOn: bgCluster.Spec.Authentication != nil,
 		})
 	}
 	config := configFor(pgbouncer.UserIn(users))
 	// The pods load a new user and password without a restart
 	hash := sha256.Sum256([]byte(configFor(pgbouncer.User)))
 
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); client.IgnoreNotFound(err) != nil {
+		return 0, err
+	}
+	data, err := r.poolerAuthentication(ctx, bgCluster, secret.Data)
+	if err != nil {
+		return 0, err
+	}
 	if err := r.apply(ctx, bgCluster, secret, func() {
 		secret.Labels = poolerLabels(bgCluster)
 		secret.Data = map[string][]byte{pgbouncer.ConfigKey: []byte(config), pgbouncer.UsersKey: []byte(users)}
+		maps.Copy(secret.Data, data)
 	}); err != nil {
 		return 0, err
 	}

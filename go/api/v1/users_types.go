@@ -10,6 +10,9 @@ const (
 	LoginPassword = "password"
 	// LoginNone makes a role that only holds rights
 	LoginNone = "none"
+	// LoginCertificate and LoginOAuth need spec.authentication
+	LoginCertificate = "certificate"
+	LoginOAuth       = "oauth"
 )
 
 // CredentialsSpec says where the passwords of the built-in users come from: postgres, standby and admin
@@ -39,15 +42,26 @@ type CredentialsSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.vaultConnection) || !(has(self.passwordSecret) || has(self.vault))",message="vaultConnection needs a password that Bestgres generates, without passwordSecret or vault"
 // +kubebuilder:validation:XValidation:rule="!has(self.memberOf) || !has(self.adminOf) || !self.memberOf.exists(role, role in self.adminOf)",message="a role can be in memberOf or adminOf, not both"
 // +kubebuilder:validation:XValidation:rule="!has(self.login) || self.login == 'password' || (!has(self.passwordSecret) && !has(self.vault) && !has(self.vaultConnection) && !has(self.rotateEvery) && !has(self.gracePeriod))",message="passwordSecret, vault, vaultConnection, rotateEvery and gracePeriod need login: password"
+// +kubebuilder:validation:XValidation:rule="!has(self.identities) || (has(self.login) && self.login in ['certificate', 'oauth'])",message="identities need login: certificate or oauth"
+// +kubebuilder:validation:XValidation:rule="!has(self.replication) || !self.replication || !has(self.login) || !(self.login in ['certificate', 'oauth'])",message="replication needs login: password"
 // +kubebuilder:object:generate=true
 type UserSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z_][a-z0-9_]*$`
 	// +kubebuilder:validation:MaxLength=61
 	Name string `json:"name"`
 	// How the user logs in. none makes a role that only holds rights, for other users to be a member of.
-	// +kubebuilder:validation:Enum=password;none
+	// certificate and oauth need the same entry in authentication, and users with them have no password.
+	// +kubebuilder:validation:Enum=password;none;certificate;oauth
 	// +kubebuilder:default=password
 	Login string `json:"login,omitempty"`
+	// Who may log in as this user, for the logins certificate and oauth: the common name of the
+	// certificate, or the value of the token's claim. The default is the name of the user.
+	// +kubebuilder:validation:MaxItems=100
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=256
+	// +kubebuilder:validation:items:Pattern=`^[^/\x00-\x1f\x7f][^\x00-\x1f\x7f]*$`
+	// +kubebuilder:validation:Optional
+	Identities []string `json:"identities,omitempty"`
 	// Secret with the password, that you manage. Without it, Bestgres generates a password and writes
 	// it to the Secret <cluster>-user-<name>, together with the user name to log in with.
 	// +kubebuilder:validation:Optional

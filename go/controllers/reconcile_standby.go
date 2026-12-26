@@ -70,7 +70,7 @@ func ownerOf(object client.Object, kind string) []ctrl.Request {
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: owner.Name, Namespace: object.GetNamespace()}}}
 }
 
-// clustersOfSecret finds the owner of a Secret, and the clusters that take passwords or a certificate from it
+// clustersOfSecret finds the owner of a Secret, and the clusters that take passwords, a CA or a certificate from it
 func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret client.Object) []ctrl.Request {
 	requests := ownerOf(secret, "BGCluster")
 	clusters := &bestgresv1.BGClusterList{}
@@ -82,6 +82,7 @@ func (r *BGClusterReconciler) clustersOfSecret(ctx context.Context, secret clien
 		spec := &clusters.Items[i].Spec
 		// The pooler of a sharded cluster belongs to a member, which does not own the Secret
 		if usesSecret(spec.Standby != nil && spec.Standby.CredentialsSecret == secret.GetName(), spec.Credentials, spec.Users, secret.GetName()) ||
+			usesCASecret(&clusters.Items[i], secret.GetName()) ||
 			spec.Pooler != nil && len(requests) == 0 && credentialsSecretName(&clusters.Items[i]) == secret.GetName() {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
 		}

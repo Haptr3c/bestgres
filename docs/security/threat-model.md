@@ -10,6 +10,7 @@ Numbers such as [C1](controls.md#what-bestgres-does) refer to the list of contro
 |---|---|
 | Data | Volumes, memory of the database pods, connections, and the backup bucket |
 | Database passwords | Secrets for each cluster and for each user in `spec.users`, and files in its pods. For the pooler, also a Secret of its own |
+| Keys of the CA for client certificates between pods | The Secret `<name>-client-ca`. Only the operator reads it. Whoever has it can log in as users with single sign-on |
 | Credentials and passphrase of the backup bucket | The Secrets you create, the Secret `<cluster>-pgbackrest`, and a file in the database pods |
 | The decision which instance is the primary | ConfigMaps that Patroni writes |
 | The images and the chart | GitHub, and the registry ghcr.io |
@@ -45,7 +46,7 @@ flowchart LR
 
 | Boundary | What enforces it |
 |---|---|
-| Network to database | NetworkPolicies, if your network plugin enforces them, and passwords (SCRAM-SHA-256) |
+| Network to database | NetworkPolicies, if your network plugin enforces them, and passwords (SCRAM-SHA-256), tokens or client certificates |
 | Application to other data | Roles and grants in PostgreSQL, which you manage |
 | Database pod to its node | No root, no capabilities, `RuntimeDefault` seccomp, read-only root filesystem |
 | Database pod to the Kubernetes API | A Role that only lets it change objects of its own cluster. It cannot read Secrets, create pods or run commands in pods |
@@ -62,6 +63,7 @@ flowchart LR
 | Pretending to be the database | | The certificate is self-signed, so clients cannot check it (C1) |
 | Reading replication and shard traffic | Replicas and Citus members connect with TLS | They do not verify each other's certificate (C1) |
 | Guessing passwords | Generated passwords have 16 random letters and digits | No limit on attempts. Passwords only change on a schedule if you set `rotateEvery` (C2). Passwords that you set for your own users are not checked for strength. Failed logins are in the log |
+| Using a stolen or foreign token or certificate | Tokens need the right issuer, audience, signature and time, and their identity must be listed for the user. Certificates must come from the CA you name. Both only over TLS | A stolen token works until it expires. Revoked certificates still work until you remove the identity. Whoever runs the identity provider or that CA can log in as these users, but not as `postgres` ([limits](../single-sign-on.md#know-the-limits)) |
 | Reaching ports that applications do not need | NetworkPolicies let only pods in the namespace connect, and only to PostgreSQL and the pooler (C4). Calls to Patroni that change the cluster need a password and must come from a member | Without a network plugin that enforces the policies, every pod in the Kubernetes cluster can connect. Patroni's API and the metrics use plain HTTP. Whoever can reach them can read them, and see the names of databases and members and the settings, but no rows ([G4](controls.md#gaps)) |
 | Too many connections or expensive queries | A pooler, `max_connections`, and alerts | No limits per user or time by default. Set `resources`, `CONNECTION LIMIT` and `statement_timeout` |
 
