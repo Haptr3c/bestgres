@@ -4,7 +4,7 @@ This helps you answer an auditor's questions about a system that uses Bestgres. 
 
 > **Bestgres is not certified, audited or compliant with anything, and using it does not make you compliant.** An audit covers your organization and your system. Bestgres can support some of the controls in it. This list was written by the project itself, and nobody outside has checked it.
 
-It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have the network policies, the checks of Object Lock and `kmsKeyId` yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
+It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have audit logging, the network policies, the checks of Object Lock and `kmsKeyId` yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
 
 | Status | Meaning |
 |---|---|
@@ -21,7 +21,7 @@ It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3
 |---|---|---|---|---|---|
 | C1 | Encryption in transit | Partly | PostgreSQL and PgBouncer offer TLS 1.2 or newer. Replicas, Citus members, and PgBouncer's connections to the database use it. Backups are sent over HTTPS | **Planned:** refusing connections without TLS, and certificates that clients can check, from cert-manager. Today both the database and the pooler accept plain connections, and certificates are self-signed. The Patroni API and metrics use HTTP (G4) | [entrypoint.py](../../images/postgres/rootfs/usr/local/lib/bestgres/entrypoint.py), [pgbouncer](../../go/pgbouncer/config.go) |
 | C2 | Authentication and database users | Partly | SCRAM-SHA-256 for every connection over the network. A random password for each of the four built-in roles, in a Secret. No default password. Separate roles for replication and pooling | **Planned:** password rotation, users declared in Kubernetes, external secret stores, client certificates and OAuth. Today the operator never changes a password, and `postgres` can log in over the network | [reconcile_secrets.go](../../go/controllers/reconcile_secrets.go), [access.go](../../go/cmd/controller/access.go) |
-| C3 | Audit logging | Partly | Errors, failed logins and restarts go to the log of the container. You can turn on logging of connections and statements, see [below](#settings-you-can-change-today) | **Planned:** pgAudit. Without it there is no record of who read or changed which table | [log settings](#collect-proof-from-your-cluster) |
+| C3 | Audit logging | Set | With `audit: {}`, pgAudit records who read or changed which table, changes of roles and of the schema, and logins, as JSON in the log of the container. Parameters are only recorded if you ask. The condition `Audited` says if it works. Without it, only errors, failed logins and restarts are logged | Off by default. Keeping and protecting the log is up to your log system, and entries can be lost if a node crashes. A superuser can turn it off for their own session, and `Audited` does not show that. No entry says whether a transaction was committed | [guide](../audit.md), [test](../../test/e2e/audit.sh) |
 | C4 | Network isolation | Yes | NetworkPolicies for every cluster. By default only pods in its namespace can connect, and only to PostgreSQL and the pooler. Patroni's port is open to members only, and metrics to nobody. You can choose the clients, and limit outgoing connections | **They need a network plugin that enforces them**, and the operator cannot tell if yours does. Outgoing connections are not limited by default | [guide](../network.md), [test](../../test/e2e/network.sh) |
 | C5 | Hardened containers and least privilege in Kubernetes | Partly | No root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, a read-only root filesystem, no host access. No cluster-wide permissions, webhooks or `pods/exec`. The operator, clusters, sharded clusters, poolers, extensions and a vacuum ran in a namespace that enforces the Pod Security level `restricted` | The Role of a database pod covers other clusters in its namespace (G1). Passwords are environment variables (G2). No resource limits by default | [reconcile_statefulsets.go](../../go/controllers/reconcile_statefulsets.go), [reconcile_rbac.go](../../go/controllers/reconcile_rbac.go), [role.yaml](../../go/deploy/helm/bestgres-operator/templates/role.yaml) |
 | C6 | Encryption of volumes | You | Uses the storage class you choose | Bestgres does not encrypt data files. The `pgcrypto` extension can encrypt columns | |
@@ -53,7 +53,9 @@ Nobody works on these yet. What is *planned* above is not repeated here.
 
 ## Settings you can change today
 
-These log connections and changes to the schema, and tighten sessions. We ran a cluster with them. They restart the pods.
+**Audit logging** is `audit: {}`, see [the guide](../audit.md). It records logins and changes to the schema too, so leave out the lines with `log_` below if you use it.
+
+Otherwise, these log connections and changes to the schema, and tighten sessions. We ran a cluster with them. They restart the pods.
 
 ```yaml
 spec:
@@ -102,6 +104,8 @@ kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT rolname, rolsup
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT usename, application_name, client_addr FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE NOT ssl AND client_addr IS NOT NULL'
 # Who can reach the pods. This only shows the rules, so also test them as in docs/network.md
 kubectl get networkpolicies -n bestgres -o yaml
+# Whether every instance records what you asked for
+kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.conditions[?(@.type=="Audited")]}'
 # Backups, and whether they are locked
 kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.backup}'
 kubectl get bgbackups -n bestgres
@@ -126,7 +130,7 @@ Version 1.0.1. Numbers with a star are from the benchmark for PostgreSQL 17, ver
 | 3.1.14 to 3.1.19 Messages, failing statements, debug output | Yes | Defaults of PostgreSQL |
 | 3.1.20, 3.1.21, 3.1.22, 3.1.24, 3.1.25 Connections, disconnections, verbosity, prefix, statements | Set | [Settings](#settings-you-can-change-today). `log_error_verbosity` can be set too |
 | 3.1.23, 3.1.26 Host names, time zone | Yes | Off, and UTC |
-| 3.2 pgAudit | Planned | C3 |
+| 3.2 pgAudit | Set | C3 |
 | 4.1, 4.2 Interactive login, sudo | Yes | There is no login service and no sudo. `kubectl exec` is controlled by Kubernetes |
 | 4.3 to 4.7, 4.9 Privileges, unused accounts, row-level security, predefined roles | You | `postgres` is the only superuser that Bestgres creates |
 | 4.8 set_user | No | Not in the image |
@@ -172,14 +176,16 @@ There is no STIG for PostgreSQL 18 or for Bestgres. The closest one is *Crunchy 
 
 | Rules | Subject | Status | |
 |---|---|---|---|
-| 000500, 000700, 000800, 000900, 001000, 001200, 001300, 001400, 001500, 001600, 007900, 009400, 009500, 009600, 009700, 009800, 009900, 010000, 010100, 010200, 010300, 010400, 010500, 010600, 010700, 010800, 010900, 011000, 011100, 011400, 011500, 011800, 011900 | Audit records and what they contain | Planned | C3. Statements that fail are already logged |
+| 000500, 000900, 001000, 001200, 001300, 001500, 001600, 007900, 009400, 009500, 009600, 009700, 009800, 009900, 010000, 010100, 010200, 010300, 010400, 010500, 010600, 010700, 010800, 010900, 011000, 011100, 011400, 011500, 011800, 011900 | Audit records and what they contain | Set | `audit: {}` (C3). Statements that fail are in the log as errors |
+| 000700, 000800 | Records of reading privileges | Set | Also needs `catalog: true` in `audit` |
+| 001400 | Records with the outcome | Partly | Errors are logged, but no entry says whether a transaction was committed |
 | 011200, 011600, 011700, 012000 | Records of logins and sessions | Set | [Settings](#settings-you-can-change-today) |
 | 011300 | Records of failed logins | Yes | |
 | 001100, 007500, 007600 | Time stamps | Yes | UTC, in milliseconds |
-| 000600, 002000, 002100, 002200, 002300, 002400, 002500 | Protection of the audit log and its settings | You | The log leaves the pod as container output. Only superusers and people with rights on the `BGCluster` can change the settings |
+| 000600, 002000, 002100, 002200, 002300, 002400, 002500 | Protection of the audit log and its settings | You | The log leaves the pod as container output. Only superusers and people with rights on the `BGCluster` can change the settings. A superuser can do so unnoticed for their own session (C3) |
 | 001700, 001800 | What happens when there is no space for the log | No | PostgreSQL does not stop. Kubernetes rotates container logs and deletes the oldest |
 | 007000, 007200, 007300, 007400, 012400 | Central storage of the log, capacity and warnings | You | Collect the container output. The STIG expects syslog |
-| 000400 | Users cannot deny what they did | Planned | C3, and a role for each person |
+| 000400 | Users cannot deny what they did | Set | C3, and a role for each person |
 | 000100 | Limit of sessions | You | `ALTER ROLE ... CONNECTION LIMIT` |
 | 000200, 004000, 004200 | Central accounts, and login with certificates | Planned | C2 |
 | 000300, 003600, 004500, 004600, 008100 | Authorization, one identity for each user, separate administration, logging in again | You | |
@@ -255,7 +261,7 @@ The Security Rule in force, 45 CFR part 164, subpart C. The changes proposed in 
 | 164.312(a)(2)(ii) Access in an emergency | C2 | Decide who may use `postgres` |
 | 164.312(a)(2)(iii) Automatic logoff | [Settings](#settings-you-can-change-today) | Set `idle_session_timeout` |
 | 164.312(a)(2)(iv) Encryption of stored data | C6, C7 | Encrypted storage class, `encryptionSecret` |
-| 164.312(b) Audit controls | C3 | Today there is no record of who read which table |
+| 164.312(b) Audit controls | C3 | Turn on `audit`, and keep the log outside the cluster |
 | 164.312(c)(1), (c)(2) Integrity | C17 | |
 | 164.312(d) Authentication | C2 | |
 | 164.312(e)(1), (e)(2) Transmission security | C1 | Require TLS in every client |
@@ -281,7 +287,7 @@ Version 4.0.1.
 | 8.3.6, 8.3.9 Strength and change of passwords | C2 | Generated ones have 16 random letters and digits, but about 6% of them have no digit, which 8.3.6 asks for. Others are not checked |
 | 8.4.2 More than one factor | C2 | In front of the database, for example at a VPN or access proxy |
 | 8.6.1, 8.6.2, 8.6.3 Accounts of applications | C2 | Changing the built-in passwords is planned |
-| 10.2.1, 10.2.1.1, 10.2.1.2, 10.2.1.4, 10.2.1.5, 10.2.2 Audit logs | C3 | Failed logins are logged. Access to card data is not |
+| 10.2.1, 10.2.1.1, 10.2.1.2, 10.2.1.4, 10.2.1.5, 10.2.2 Audit logs | C3 | Turn on `audit`. Without it, access to card data is not recorded |
 | 10.3.2, 10.3.3, 10.4.1, 10.5.1 Protecting, reviewing and keeping logs | | Your log system. Keep 12 months |
 | 10.6.1 Clocks | | Your nodes |
 | 10.7.2 Failure of security controls | C11 | Watch that logs arrive |

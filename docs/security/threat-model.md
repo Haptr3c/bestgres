@@ -72,7 +72,7 @@ flowchart LR
 | SQL injection in an application | | It gets all rights of the role that the application uses. Give each application its own role, never `postgres` or `admin` |
 | A database user who wants more rights | Only `postgres` is a superuser. It cannot log in through the pooler | `postgres` can log in over the network. `admin` can create roles and databases |
 | A superuser who leaves the database | The container has no root, capabilities, writable root filesystem, bash, coreutils or package manager | **A superuser can run programs in the pod.** That gives access to the environment with all generated passwords, the credentials of the backup bucket and the service account. See the next section |
-| Doing something without a trace | Errors and failed logins are logged | Successful logins, reads and changes are not logged by default (C3) |
+| Doing something without a trace | With `audit: {}`, logins, reads and changes are recorded. Errors and failed logins always are | Off by default. A superuser can turn it off for their own session. Someone who can change the log after it left the pod can hide what they did, so send it to storage that database administrators cannot change (C3) |
 
 ### From a database pod that was taken over
 
