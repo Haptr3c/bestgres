@@ -351,7 +351,7 @@ func TestDrillMemberSpecOnlyHasKnownFields(t *testing.T) {
 	if spec.VolumeSpec.StorageClass != "cheap" || spec.VolumeSpec.PersistentVolumeSize != "1Gi" {
 		t.Errorf("wrong volumes: %+v", spec.VolumeSpec)
 	}
-	copied, known := []string{}, []string{"Instances", "ReplicationMode", "VolumeSpec", "Image", "PatroniLogLevel", "Resources", "Postgresql", "Scheduling"}
+	copied, known := []string{}, []string{"Instances", "ReplicationMode", "VolumeSpec", "Image", "PatroniLogLevel", "Resources", "Postgresql", "Scheduling", "NetworkPolicy"}
 	value = reflect.ValueOf(spec)
 	for i := range value.NumField() {
 		if !value.Field(i).IsZero() {

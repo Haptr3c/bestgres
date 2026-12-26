@@ -392,6 +392,8 @@ func drillMemberSpec(source *bestgresv1.BGCluster, settings *bestgresv1.RestoreD
 		Resources:       given.Resources,
 		Postgresql:      given.Postgresql,
 		Scheduling:      given.Scheduling,
+		// The copy holds the same data
+		NetworkPolicy: given.NetworkPolicy,
 	}
 	// The one that the source runs, also when a newer one was refused
 	if source.Status.Image != "" {

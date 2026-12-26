@@ -28,7 +28,7 @@ drill_ends() {
 temporary_cluster() { field bgrestoredrill "$1" '{.status.cluster}'; }
 # leftovers <temporary cluster>: prints everything of it that still exists, except for the Jobs
 leftovers() {
-  kubectl get bgshardedclusters,bgclusters,statefulsets,pods,pvc,services,secrets,configmaps,serviceaccounts,roles,rolebindings,endpoints -o name 2>/dev/null |
+  kubectl get bgshardedclusters,bgclusters,statefulsets,pods,pvc,services,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies -o name 2>/dev/null |
     grep "/.*$1" | grep -v -e '-mark-' -e '-verify-' | sort | tr '\n' ' ' || true
 }
 

@@ -198,8 +198,8 @@ by default) fails.
 
 **What it leaves alone.** The source gets one restore point and one WAL switch, and keeps running. The temporary cluster has no settings to
 write to a repository and does not archive. It does not start logical replication or `pg_cron` jobs, which would act on other systems.
-Background jobs of other extensions do run in it, and so do triggers that your checks cause. It holds real data, so
-the rules for who may access the namespace matter for it too. Checks run as
+Background jobs of other extensions do run in it, and so do triggers that your checks cause. It holds real data, and
+has the same [network policy](network.md) as the source. Checks run as
 the superuser, so whoever may create a `BGRestoreDrill` can read all data of the clusters in the namespace.
 
 **What it does not prove.** It tests the newest backup, not older ones. It uses the credentials and the passphrase that are in

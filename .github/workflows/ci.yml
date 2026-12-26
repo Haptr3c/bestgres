@@ -98,6 +98,7 @@ jobs:
           - {test: restore-drill-sharded, database: app}
           - {test: restore-drill-sharded, database: postgres}
           - {test: pooler}
+          - {test: network}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}
