@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,6 +49,7 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
@@ -107,6 +109,8 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 		name      string
 		reconcile func(context.Context, *bestgresv1.BGCluster) error
 	}{
+		// Before there are pods to protect
+		{"NetworkPolicies", r.reconcileNetworkPolicies},
 		{"headless Service", r.reconcileHeadlessService},
 		// Pods read their configuration when they start, so it has to be there before the StatefulSet changes
 		{"ConfigMaps", r.reconcileConfigMaps},
@@ -172,6 +176,7 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		// Kubernetes updates the status whenever a pod becomes ready, which the watch of the pods sees too
 		Owns(&policyv1.PodDisruptionBudget{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.clusterOfPatroniSync), builder.WithPredicates(synchronousReplicasChanged)).

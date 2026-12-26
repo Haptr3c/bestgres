@@ -524,7 +524,7 @@ func (s *simulation) user() {
 			s.server.must(s.server.delete(standalone, nil))
 		}
 	case 9:
-		kind := pick(s.random, []string{"Service", "RoleBinding", "Role", "ServiceAccount", "PodDisruptionBudget"})
+		kind := pick(s.random, []string{"Service", "RoleBinding", "Role", "ServiceAccount", "NetworkPolicy", "PodDisruptionBudget"})
 		if names := s.server.names(kind); len(names) > 0 {
 			name := pick(s.random, names)
 			s.log("user deletes %s %s", kind, name)
@@ -755,7 +755,7 @@ func (s *simulation) checkMember(name string, instances int32, problem func(stri
 	if !reflect.DeepEqual(nodes, pods) || member.Status.ReadyInstances != instances {
 		problem("the status of %s has the pods %v, %d ready", name, nodes, member.Status.ReadyInstances)
 	}
-	for _, kind := range []string{"Service", "Role", "RoleBinding", "ServiceAccount"} {
+	for _, kind := range []string{"Service", "Role", "RoleBinding", "ServiceAccount", "NetworkPolicy"} {
 		if object := s.server.objects[kind][name]; object == nil || !metav1.IsControlledBy(object, member) {
 			problem("%s has no %s", name, kind)
 		}
