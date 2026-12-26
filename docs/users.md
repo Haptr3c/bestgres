@@ -76,11 +76,14 @@ If a password leaked, use `revoke` instead. It ends the previous login and its s
 kubectl annotate secret shop-user-app bestgres.io/rotate=revoke
 ```
 
-## Take passwords from Vault or another secret store
+## Take passwords from HashiCorp Vault
+
+Bestgres can read passwords from Vault directly, and Vault can create short-lived users. See [HashiCorp Vault](vault.md).
+
+## Take passwords from another secret store
 
 Bestgres reads passwords from Kubernetes Secrets, and follows them when they change. The
-[External Secrets Operator](https://external-secrets.io) can fill them from HashiCorp Vault, AWS Secrets Manager, Azure Key
-Vault, Google Secret Manager and others:
+[External Secrets Operator](https://external-secrets.io) can fill them from AWS Secrets Manager, Azure Key Vault, Google Secret Manager and others:
 
 ```yaml
 apiVersion: external-secrets.io/v1
@@ -89,7 +92,7 @@ metadata:
   name: shop-app-password
 spec:
   refreshInterval: 5m
-  secretStoreRef: {kind: SecretStore, name: vault}
+  secretStoreRef: {kind: SecretStore, name: company}
   target: {name: shop-app-password}
   data:
     - secretKey: password
@@ -118,7 +121,8 @@ spec:
     rotateEvery: 2160h          # 90 days
     # or take them from a Secret of yours, with any of the keys
     # superuser-password, replication-password and admin-password:
-    # secret: shop-credentials-from-vault
+    # secret: shop-credentials
+    # or from HashiCorp Vault, see vault.md
 ```
 
 `kubectl annotate secret shop bestgres.io/rotate=true` changes all passwords that Bestgres generated.

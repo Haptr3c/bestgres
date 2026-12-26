@@ -25,6 +25,8 @@ type existingRole struct {
 	// MemberOf are the roles that postgres granted to it, without the right to pass them on. A role that a
 	// user with createRole made is granted to that user with this right, and is not our business.
 	MemberOf []string `json:"memberof"`
+	// AdminOf are the managed roles that postgres lets it give to others
+	AdminOf []string `json:"adminof"`
 	// Node is what Citus nodes log in to each other with
 	Node string `json:"node"`
 }
@@ -46,10 +48,13 @@ SELECT coalesce(json_agg(json_build_object(
   'settings', (SELECT s.setconfig FROM pg_db_role_setting s WHERE s.setrole = r.oid AND s.setdatabase = 0),
   'memberof', (SELECT json_agg(g.rolname) FROM pg_auth_members m JOIN pg_authid g ON g.oid = m.roleid
                 WHERE m.member = r.oid AND m.grantor = 10 AND NOT m.admin_option),
+  'adminof', (SELECT json_agg(g.rolname) FROM pg_auth_members m JOIN pg_authid g ON g.oid = m.roleid
+               WHERE m.member = r.oid AND m.grantor = 10 AND m.admin_option AND EXISTS (
+                 SELECT FROM pg_auth_members n JOIN pg_authid h ON h.oid = n.roleid WHERE n.member = g.oid AND h.rolname = '%s')),
   'node', %s)), '[]')
   FROM pg_authid r
  WHERE r.rolname IN (%s) OR EXISTS (SELECT FROM pg_auth_members m JOIN pg_authid g ON g.oid = m.roleid
-                                     WHERE m.member = r.oid AND g.rolname = '%s')`, node, strings.Join(literals, ", "), access.ManagedRole)
+                                     WHERE m.member = r.oid AND g.rolname = '%s')`, access.ManagedRole, node, strings.Join(literals, ", "), access.ManagedRole)
 }
 
 // endClosedSessions ends the sessions of managed users that may not log in any more
@@ -157,6 +162,12 @@ func roleStatements(role access.Role, existing map[string]*existingRole, sharded
 	if !slices.Contains(base.MemberOf, access.ManagedRole) {
 		statements = append(statements, "GRANT "+access.ManagedRole+" TO "+quoteIdentifier(role.Name))
 	}
+	for _, group := range base.AdminOf {
+		if !slices.Contains(role.AdminOf, group) {
+			// This also takes the role away from the users that it was given to
+			statements = append(statements, "REVOKE "+quoteIdentifier(group)+" FROM "+quoteIdentifier(role.Name)+" CASCADE")
+		}
+	}
 	for _, group := range role.MemberOf {
 		if !slices.Contains(base.MemberOf, group) {
 			statements = append(statements, "GRANT "+quoteIdentifier(group)+" TO "+quoteIdentifier(role.Name))
@@ -165,6 +176,19 @@ func roleStatements(role access.Role, existing map[string]*existingRole, sharded
 	for _, group := range base.MemberOf {
 		if group != access.ManagedRole && !slices.Contains(role.MemberOf, group) {
 			statements = append(statements, "REVOKE "+quoteIdentifier(group)+" FROM "+quoteIdentifier(role.Name))
+		}
+	}
+	for _, group := range role.AdminOf {
+		if !slices.Contains(base.AdminOf, group) {
+			// Before PostgreSQL 16, a role that can be given to others also counts for the user itself
+			statements = append(statements, fmt.Sprintf(`DO $do$ BEGIN
+  IF current_setting('server_version_num')::int >= 160000 THEN
+    EXECUTE %s;
+  ELSE
+    EXECUTE %s;
+  END IF;
+END $do$`, quoteLiteral("GRANT "+quoteIdentifier(group)+" TO "+quoteIdentifier(role.Name)+" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"),
+				quoteLiteral("GRANT "+quoteIdentifier(group)+" TO "+quoteIdentifier(role.Name)+" WITH ADMIN OPTION")))
 		}
 	}
 

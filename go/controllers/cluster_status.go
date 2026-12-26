@@ -39,6 +39,8 @@ type clusterState struct {
 	volumeProblem string
 	rollout       rolloutStep
 	tls           tlsState
+	// credentialsProblem is why passwords from outside do not arrive
+	credentialsProblem string
 	// budgetHeld means that no instance may be evicted, and that this can change without an event
 	budgetHeld bool
 	// upgrade is what a change of the database image is doing
@@ -193,6 +195,9 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 		message = state.volumeProblem
 	}
 
+	if message == "" {
+		message = state.credentialsProblem
+	}
 	if state.tls.problem != "" && state.problem == nil {
 		// The pods are not there yet because of it, or keep their old certificate until it expires
 		if message == "" || state.tls.missing {

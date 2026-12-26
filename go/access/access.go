@@ -55,8 +55,10 @@ type Role struct {
 	// Nodes tells that the members of a sharded cluster log in to each other with the password
 	Nodes bool `json:"nodes,omitempty"`
 	// Logins act as this role, and exist so that two passwords can work at the same time
-	Logins          []Login  `json:"logins,omitempty"`
-	MemberOf        []string `json:"memberOf,omitempty"`
+	Logins   []Login  `json:"logins,omitempty"`
+	MemberOf []string `json:"memberOf,omitempty"`
+	// AdminOf are the roles that it can give to others, but does not have itself
+	AdminOf         []string `json:"adminOf,omitempty"`
 	CreateDatabase  bool     `json:"createDatabase,omitempty"`
 	CreateRole      bool     `json:"createRole,omitempty"`
 	Replication     bool     `json:"replication,omitempty"`

@@ -34,6 +34,8 @@ type BGCluster struct {
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.standby) || !has(self.standby)",message="standby can only be set when the cluster is created"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || has(self.backup)",message="restoreDrill needs backup"
+// +kubebuilder:validation:XValidation:rule="has(self.vault) || ((!has(self.credentials) || !has(self.credentials.vault)) && (!has(self.tls) || !has(self.tls.vault)))",message="credentials.vault and tls.vault need spec.vault"
+// +kubebuilder:validation:XValidation:rule="has(self.vault) || !has(self.users) || self.users.all(user, !has(user.vault) && !has(user.vaultConnection))",message="users with vault or vaultConnection need spec.vault"
 // +kubebuilder:validation:XValidation:rule="!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="audit logging needs the Bestgres database image, not one that runs as root"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
@@ -93,6 +95,9 @@ type BGClusterSpec struct {
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
+	// HashiCorp Vault, for the passwords and certificates that come from there
+	// +kubebuilder:validation:Optional
+	Vault *VaultSpec `json:"vault,omitempty"`
 	// Passwords of the built-in users
 	// +kubebuilder:validation:Optional
 	Credentials *CredentialsSpec `json:"credentials,omitempty"`
@@ -344,6 +349,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
 	out.TLS = in.TLS.DeepCopy()
+	out.Vault = in.Vault.DeepCopy()
 	out.NetworkPolicy = in.NetworkPolicy.DeepCopy()
 }
 

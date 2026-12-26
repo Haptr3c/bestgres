@@ -46,18 +46,22 @@ type credentialsPlan struct {
 	labels map[string]string
 	// source is a Secret to copy passwords from, and field is where the user set it
 	source, field string
+	// vault has the passwords, and session is the way there
+	vault   *bestgresv1.VaultSecret
+	session *vaultSession
 	// follow is set for a standby. Its roles are a copy of the source's, so no password can be its own.
 	standby, follow bool
 	rotateEvery     time.Duration
 	sharded         bool
 }
 
-func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) (time.Duration, error) {
+func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *bestgresv1.BGCluster) (credentialsState, error) {
 	// Members of a sharded cluster use the Secret owned by the BGShardedCluster
 	if bgCluster.Labels[bgClusterPartOfLabel] != "" {
-		return 0, nil
+		return credentialsState{}, nil
 	}
 	plan := planCredentials(bgCluster.Spec.Credentials)
+	plan.session = r.vaultSession(ctx, bgCluster)
 	plan.name, plan.labels = credentialsSecretName(bgCluster), labelsForBGCluster(bgCluster)
 	if standby := bgCluster.Spec.Standby; standby != nil {
 		plan.followStandby(standby.CredentialsSecret, followsSource(bgCluster))
@@ -65,8 +69,9 @@ func (r *BGClusterReconciler) reconcileSecret(ctx context.Context, bgCluster *be
 	return reconcileCredentials(ctx, r.Client, r.Scheme, bgCluster, plan, time.Now())
 }
 
-func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) (time.Duration, error) {
+func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShardedCluster *bestgresv1.BGShardedCluster) (credentialsState, error) {
 	plan := planCredentials(bgShardedCluster.Spec.Credentials)
+	plan.session = r.vaultSession(ctx, bgShardedCluster)
 	plan.name, plan.sharded = shardedCredentialsSecretName(bgShardedCluster.Name), true
 	plan.labels = map[string]string{bgClusterPartOfLabel: bgShardedCluster.Name}
 	if standby := bgShardedCluster.Spec.Standby; standby != nil {
@@ -78,7 +83,7 @@ func (r *BGShardedClusterReconciler) reconcileSecret(ctx context.Context, bgShar
 func planCredentials(spec *bestgresv1.CredentialsSpec) credentialsPlan {
 	plan := credentialsPlan{field: "credentials.secret", rotateEvery: spec.GetRotateEvery()}
 	if spec != nil {
-		plan.source = spec.Secret
+		plan.source, plan.vault = spec.Secret, spec.Vault
 	}
 	return plan
 }
@@ -86,19 +91,28 @@ func planCredentials(spec *bestgresv1.CredentialsSpec) credentialsPlan {
 // followStandby takes the passwords of the source cluster. After the promotion they only matter for
 // a Secret that has to be created again, unless spec.credentials names another one.
 func (p *credentialsPlan) followStandby(secret string, following bool) {
-	if following || p.source == "" {
+	if following || p.source == "" && p.vault == nil {
+		p.vault = nil
 		p.source, p.field, p.standby, p.follow = secret, "standby.credentialsSecret", true, following
 	}
 }
 
+// credentialsState is the result of reconcileCredentials
+type credentialsState struct {
+	// next is when to look again
+	next time.Duration
+	// problem is why the cluster keeps the passwords it has
+	problem string
+}
+
 // reconcileCredentials creates the Secret with the passwords of the built-in users, copies the ones that
 // come from another Secret, and replaces the generated ones when it is time. The pods read the Secret and
-// change the passwords in the database. It returns when to look again.
-func reconcileCredentials(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, plan credentialsPlan, now time.Time) (time.Duration, error) {
+// change the passwords in the database.
+func reconcileCredentials(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, plan credentialsPlan, now time.Time) (state credentialsState, err error) {
 	secret := &corev1.Secret{}
-	err := c.Get(ctx, client.ObjectKey{Name: plan.name, Namespace: owner.GetNamespace()}, secret)
+	err = c.Get(ctx, client.ObjectKey{Name: plan.name, Namespace: owner.GetNamespace()}, secret)
 	if client.IgnoreNotFound(err) != nil {
-		return 0, err
+		return state, err
 	}
 	exists := err == nil
 	if !exists {
@@ -112,24 +126,31 @@ func reconcileCredentials(ctx context.Context, c client.Client, scheme *runtime.
 		secret.Data = map[string][]byte{}
 	}
 
-	given, err := givenPasswords(ctx, c, owner.GetNamespace(), plan)
+	unknown := false
+	given, poll, err := givenPasswords(ctx, c, owner.GetNamespace(), plan)
 	if err != nil {
 		complete := !slices.ContainsFunc(sharedCredentialKeys, func(key string) bool { return len(secret.Data[key]) == 0 })
 		if !complete {
-			return 0, err
+			return state, err
 		}
-		if !apierrors.IsNotFound(err) && !errors.Is(err, errNoSuchKey) {
-			return 0, err
+		if plan.vault == nil && !apierrors.IsNotFound(err) && !errors.Is(err, errNoSuchKey) {
+			return state, err
+		}
+		if !errors.Is(err, errVaultPending) {
+			state.problem = "the passwords of the built-in users are not updated: " + err.Error()
 		}
 		// The cluster keeps the passwords it has
 		ctrl.LoggerFrom(ctx).Info("Not updating the passwords", "Reason", err.Error())
-		given = nil
+		given, unknown = nil, true
 	}
 	if !plan.standby || plan.follow || !exists {
 		maps.Copy(secret.Data, given)
 	}
 
-	generated := func(key string) bool { return !plan.follow && (plan.standby || len(given[key]) == 0) }
+	generated := func(key string) bool {
+		// While the given ones cannot be read, nobody knows which ones they are
+		return !plan.follow && (plan.standby || len(given[key]) == 0 && (!unknown || key == access.PoolerKey))
+	}
 	lastRotation := access.RotatedAt(secret.Annotations)
 	if lastRotation.IsZero() {
 		lastRotation = secret.CreationTimestamp.Time
@@ -148,7 +169,7 @@ func reconcileCredentials(ctx context.Context, c client.Client, scheme *runtime.
 			secret.Data[access.PoolerUsernameKey] = []byte(pgbouncer.OtherUser(poolerUser(secret)))
 		}
 		if secret.Data[key], err = randomPassword(); err != nil {
-			return 0, err
+			return state, err
 		}
 	}
 	if rotate {
@@ -176,54 +197,58 @@ func reconcileCredentials(ctx context.Context, c client.Client, scheme *runtime.
 	}
 	if !metav1.IsControlledBy(secret, owner) {
 		if err := ctrl.SetControllerReference(owner, secret, scheme); err != nil {
-			return 0, err
+			return state, err
 		}
 	}
 
-	next := time.Duration(0)
+	state.next = poll
 	if plan.rotateEvery > 0 && !plan.follow {
 		if !exists {
 			lastRotation = now
 		}
-		next = max(lastRotation.Add(plan.rotateEvery).Sub(now), time.Second)
+		state.next = soonest(poll, max(lastRotation.Add(plan.rotateEvery).Sub(now), time.Second))
 	}
 	if !exists {
 		ctrl.LoggerFrom(ctx).Info("Creating credentials Secret", "Secret.Name", plan.name)
-		return next, c.Create(ctx, secret)
+		return state, c.Create(ctx, secret)
 	}
 	if reflect.DeepEqual(before, secret) {
-		return next, nil
+		return state, nil
 	}
-	return next, c.Update(ctx, secret)
+	return state, c.Update(ctx, secret)
 }
 
 // givenPasswords reads the passwords that come from another Secret. A standby needs all of them, except for
-// the one of the pooler, which its source lacks if it is from before Bestgres had a pooler.
-func givenPasswords(ctx context.Context, c client.Client, namespace string, plan credentialsPlan) (map[string][]byte, error) {
+// the one of the pooler, which its source lacks if it is from before Bestgres had a pooler. The duration is when to look
+// again.
+func givenPasswords(ctx context.Context, c client.Client, namespace string, plan credentialsPlan) (map[string][]byte, time.Duration, error) {
+	if plan.vault != nil {
+		return plan.session.readCredentials(*plan.vault)
+	}
 	if plan.source == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
 	source := &corev1.Secret{}
 	if err := c.Get(ctx, client.ObjectKey{Name: plan.source, Namespace: namespace}, source); err != nil {
-		return nil, fmt.Errorf("reading the passwords from %s: %w", plan.field, err)
+		return nil, 0, fmt.Errorf("reading the passwords from %s: %w", plan.field, err)
 	}
 	given := map[string][]byte{}
 	for _, key := range sharedCredentialKeys {
 		if len(source.Data[key]) > 0 {
 			given[key] = source.Data[key]
 		} else if plan.standby {
-			return nil, fmt.Errorf("%s %s %w %q", plan.field, plan.source, errNoSuchKey, key)
+			return nil, 0, fmt.Errorf("%s %s %w %q", plan.field, plan.source, errNoSuchKey, key)
 		}
 	}
 	if len(given) == 0 {
-		return nil, fmt.Errorf("%s %s %w %q, %q or %q", plan.field, plan.source, errNoSuchKey,
+		return nil, 0, fmt.Errorf("%s %s %w %q, %q or %q", plan.field, plan.source, errNoSuchKey,
 			access.SuperuserKey, access.ReplicationKey, access.AdminKey)
 	}
 	if plan.standby && len(source.Data[access.PoolerKey]) > 0 {
 		given[access.PoolerKey] = source.Data[access.PoolerKey]
 		given[access.PoolerUsernameKey] = []byte(poolerUser(source))
 	}
-	return given, nil
+	return given, 0, nil
 }
 
 // poolerUser is the role that PgBouncer logs in with. Secrets from before rotations do not name it.

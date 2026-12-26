@@ -4,19 +4,23 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"bestgres/access"
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 	"bestgres/pgbouncer"
 	"bestgres/topology"
+	"bestgres/vault"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,6 +56,10 @@ type userManager struct {
 	// following is set for a standby, which gets the roles of its source until the promotion
 	following bool
 
+	// vault has passwords, or gets a connection. trust is the ConfigMap with the CA of the cluster.
+	vault *vaultSession
+	trust string
+
 	host, poolerHost, database string
 	now                        time.Time
 }
@@ -68,6 +76,10 @@ func (r *BGClusterReconciler) reconcileUsers(ctx context.Context, bgCluster *bes
 		Client: r.Client, live: r.uncached(), scheme: r.Scheme, owner: bgCluster, users: bgCluster.Spec.Users,
 		rolesSecret: rolesSecretName(credentialsSecretName(bgCluster)), members: []string{bgCluster.Name},
 		following: followsSource(bgCluster), database: "postgres", now: time.Now(),
+		vault: r.vaultSession(ctx, bgCluster),
+	}
+	if managesCertificates(bgCluster) {
+		m.trust = trustConfigMapName(bgCluster)
 	}
 	m.setHosts(bgCluster.Name, bgCluster.Spec.Pooler != nil)
 	return m.reconcile(ctx)
@@ -79,6 +91,7 @@ func (r *BGShardedClusterReconciler) reconcileUsers(ctx context.Context, sharded
 		Client: r.Client, live: r.uncached(), scheme: r.Scheme, owner: sharded, users: sharded.Spec.Users,
 		rolesSecret: rolesSecretName(shardedCredentialsSecretName(sharded.Name)), members: []string{coordinator}, sharded: true,
 		following: followsShardedSource(sharded), database: sharded.Spec.GetDatabase(), now: time.Now(),
+		vault: r.vaultSession(ctx, sharded),
 	}
 	for index := range int(sharded.Spec.Shards) {
 		m.members = append(m.members, topology.WorkerName(sharded.Name, index))
@@ -152,6 +165,19 @@ func (m *userManager) reconcile(ctx context.Context) ([]bestgresv1.UserStatus, t
 			}
 			role.Password, role.Login, role.Nodes = password, true, m.sharded
 			role.Logins, role.Published, role.PublishedAt, role.Revoke = nil, "", nil, false
+		case user.Vault != nil:
+			password, poll, err := m.vault.readPassword(user.Vault)
+			next = soonest(next, poll)
+			if err != nil {
+				status.Message = err.Error()
+				if before != nil && before.Password != "" && errors.Is(err, errVaultPending) {
+					status.Message = "" // This only happens after a restart of the operator
+				}
+				role.Login, role.Nodes = before != nil && before.Login, before != nil && before.Nodes
+				break
+			}
+			role.Password, role.Login, role.Nodes = password, true, m.sharded
+			role.Logins, role.Published, role.PublishedAt, role.Revoke = nil, "", nil, false
 		default:
 			userSecret, err := m.userSecret(ctx, user.Name)
 			if err != nil {
@@ -181,12 +207,22 @@ func (m *userManager) reconcile(ctx context.Context) ([]bestgresv1.UserStatus, t
 			role.Login, role.Nodes = m.sharded, m.sharded
 			if role.Published != "" {
 				status.Secret = userSecret.Name
+				if user.VaultConnection != nil && !m.following {
+					poll, err := m.connectVault(ctx, user.VaultConnection, &role)
+					next = soonest(next, poll)
+					if err != nil {
+						status.Message = err.Error()
+					}
+				}
 			}
 		}
 		if before != nil && m.sharded && before.Password != "" && before.Password != role.Password {
 			nodePasswordChanged = true
 		}
 		wanted = append(wanted, role)
+		if status.Message == "" {
+			status.Message = adminProblem(user, m.users)
+		}
 
 		unchanged := before != nil && encode(before) == encode(role)
 		switch {
@@ -244,10 +280,43 @@ func (m *userManager) applied(ctx context.Context, secret *corev1.Secret) (bool,
 	return true, problems, nil
 }
 
+// connectVault lets Vault's database engine log in as this user
+func (m *userManager) connectVault(ctx context.Context, connection *bestgresv1.VaultConnection, role *access.Role) (time.Duration, error) {
+	address := cmp.Or(connection.Address, m.host+":5432")
+	written := vault.DatabaseConnection{
+		Mount: cmp.Or(connection.Mount, "database"), Name: connection.Name, AllowedRoles: connection.AllowedRoles,
+		URL: "postgresql://{{username}}:{{password}}@" + address + "/" + m.database + "?sslmode=require",
+	}
+	if m.trust != "" {
+		configMap := &corev1.ConfigMap{}
+		if err := m.Get(ctx, client.ObjectKey{Name: m.trust, Namespace: m.owner.GetNamespace()}, configMap); err != nil {
+			return vaultRetryInterval, client.IgnoreNotFound(err)
+		}
+		written.URL, written.CA = strings.TrimSuffix(written.URL, "require")+"verify-full", configMap.Data[certs.TrustKey]
+	}
+	for _, login := range role.Logins {
+		if login.Name == role.Published {
+			written.Username, written.Password = login.Name, login.Password
+		}
+	}
+	return m.vault.writeConnection(written)
+}
+
+// adminProblem finds roles in adminOf that Bestgres does not manage. It could not take those away again,
+// because it cannot tell them from the roles that the user created itself.
+func adminProblem(user *bestgresv1.UserSpec, users []bestgresv1.UserSpec) string {
+	for _, name := range user.AdminOf {
+		if !slices.ContainsFunc(users, func(other bestgresv1.UserSpec) bool { return other.Name == name }) {
+			return fmt.Sprintf("adminOf has %s, which is not in spec.users", name)
+		}
+	}
+	return ""
+}
+
 // roleOf returns the role without its passwords
 func roleOf(user *bestgresv1.UserSpec) access.Role {
 	return access.Role{
-		Name: user.Name, Login: user.Login != bestgresv1.LoginNone, MemberOf: user.MemberOf,
+		Name: user.Name, Login: user.Login != bestgresv1.LoginNone, MemberOf: user.MemberOf, AdminOf: user.AdminOf,
 		CreateDatabase: user.CreateDatabase, CreateRole: user.CreateRole, Replication: user.Replication, ConnectionLimit: user.ConnectionLimit,
 	}
 }
@@ -389,7 +458,7 @@ func (m *userManager) publish(ctx context.Context, rolesSecret *corev1.Secret, r
 				return err
 			}
 			if current.ResourceVersion != rolesSecret.ResourceVersion {
-				return errors.NewConflict(corev1.Resource("secrets"), rolesSecret.Name, fmt.Errorf("the cache is behind"))
+				return apierrors.NewConflict(corev1.Resource("secrets"), rolesSecret.Name, fmt.Errorf("the cache is behind"))
 			}
 			checked = true
 		}
