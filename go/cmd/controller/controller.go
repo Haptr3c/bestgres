@@ -43,7 +43,8 @@ func RunController() {
 		os.Exit(1)
 	}
 
-	auditing, err := configureAudit(c)
+	reason := newFailureReason(bgCluster)
+	auditing, err := configureAudit(c, reason)
 	if err != nil {
 		log.Printf("Failed to configure audit logging: %v", err)
 		os.Exit(1)
@@ -54,10 +55,11 @@ func RunController() {
 	retry("check the data directory", data.prepare)
 
 	// then we run the main container command
-	exited := startContainerCommand(bgCluster)
+	exited := startContainerCommand(bgCluster, reason)
 	go func() {
 		code := <-exited
 		auditing.closeLog()
+		reason.report(terminationLog)
 		log.Printf("Main process exited with code %d, stopping", code)
 		os.Exit(code)
 	}()

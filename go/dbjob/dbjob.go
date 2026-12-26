@@ -3,7 +3,11 @@
 // termination message of the pod.
 package dbjob
 
-import bestgresv1 "bestgres/api/v1"
+import (
+	"time"
+
+	bestgresv1 "bestgres/api/v1"
+)
 
 const (
 	// SpecVariable holds the JSON encoded Spec
@@ -26,6 +30,10 @@ const (
 	OpUpgradeCommit   = "upgrade-commit"
 	OpUpgradeRollback = "upgrade-rollback"
 	OpUpgradeFinish   = "upgrade-finish"
+
+	// The steps of a restore drill. The first one runs in the source and the second in the restored copy.
+	OpRestorePoint = "restore-point"
+	OpVerify       = "verify"
 
 	// Schema holds the tables of a benchmark
 	Schema = "bestgres_benchmark"
@@ -50,6 +58,22 @@ type Spec struct {
 	Benchmark *bestgresv1.BenchmarkSpec `json:"benchmark,omitempty"`
 	Repack    *bestgresv1.RepackSpec    `json:"repack,omitempty"`
 	Vacuum    *bestgresv1.VacuumSpec    `json:"vacuum,omitempty"`
+	Verify    *VerifySpec               `json:"verify,omitempty"`
+	// RestorePoint is the start of the name of the restore point to make
+	RestorePoint string `json:"restorePoint,omitempty"`
+}
+
+// VerifySpec tells what to check in a restored database
+type VerifySpec struct {
+	CheckData bool                           `json:"checkData,omitempty"`
+	Checks    []bestgresv1.RestoreDrillCheck `json:"checks,omitempty"`
+}
+
+// RestorePoint is a moment in the source that is in its backup repository
+type RestorePoint struct {
+	Name     string    `json:"name"`
+	Timeline int64     `json:"timeline"`
+	Time     time.Time `json:"time"`
 }
 
 // Result is the termination message of the pod
@@ -63,4 +87,8 @@ type Result struct {
 	CitusVersion string `json:"citusVersion,omitempty"`
 	// SystemID identifies the upgraded database
 	SystemID string `json:"systemID,omitempty"`
+
+	RestorePoint *RestorePoint `json:"restorePoint,omitempty"`
+	// DatabaseBytes is the size of the databases that were verified
+	DatabaseBytes int64 `json:"databaseBytes,omitempty"`
 }
