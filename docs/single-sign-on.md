@@ -47,7 +47,7 @@ At the identity provider, you need a public client that allows the device author
 
 | Setting | |
 |---|---|
-| `issuer` | Exactly as in the tokens. The database pods fetch `<issuer>/.well-known/openid-configuration` and the keys from there, so network policies must allow that |
+| `issuer` | Exactly as in the tokens. The database pods fetch `<issuer>/.well-known/openid-configuration` and the keys from there, so list it if you [limit outgoing connections](network.md) |
 | `audience` | Tokens for other audiences are refused. Use one that only the database has, or a token for another application also opens the database |
 | `scopes` | What clients ask for, by default `openid`. Some providers need more to add a claim, for example `email` |
 | `requiredScopes` | Scopes that a token must have, by default none |

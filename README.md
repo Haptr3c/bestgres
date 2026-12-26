@@ -8,6 +8,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
 - **Encrypted connections.** Plaintext is refused, and clients, replicas and shards can verify every server. Certificates come from the operator, from cert-manager or from you. See [TLS](docs/tls.md).
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
 - **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule.
@@ -59,7 +60,7 @@ Run a query on the primary:
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT version()'
 ```
 
-Applications in the cluster connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
+Applications in the same namespace connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
 
 ```bash
 kubectl get secret -n bestgres demo -o jsonpath='{.data.superuser-password}' | base64 -d
@@ -147,6 +148,10 @@ Let people and applications log in with tokens from your identity provider or wi
 ## Encryption
 
 Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
+
+## Network access
+
+By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
 
 ## Extensions
 
