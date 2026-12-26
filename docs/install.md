@@ -24,6 +24,7 @@ helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-op
 | `image.repository`, `image.tag` | the published operator image | |
 | `fips` | `false` | Use images with [FIPS 140-3 validated cryptography](fips.md). Adds `-fips` to both image tags |
 | `imagePullSecrets` | none | For a private registry. Also used for database pods |
+| `networkPolicy` | only pods in the same namespace connect | Who can reach the databases, see [Network access](./network.md) |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `labels` | | For the operator pod |
 
 ## Upgrade
@@ -42,6 +43,22 @@ This keeps the values you set before. To change a value in the same step, add `-
 An upgrade restarts the database pods one at a time, because each pod runs a part of the operator. Clusters
 without `spec.image.tag` also move to the database image of the new version. Set the tag to decide yourself
 when that happens. A new major version of PostgreSQL is never used without the tag. Clusters with a single instance are unavailable while their pod restarts.
+
+### From 0.3.0 or earlier
+
+The operator now creates [NetworkPolicies](./network.md), also for existing clusters. **Applications in other namespaces and Prometheus lose access** if your network plugin enforces them. List them during the upgrade:
+
+```yaml
+# values.yaml, for helm upgrade --reset-then-reuse-values -f values.yaml
+networkPolicy:
+  clients:
+    - podSelector: {}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: my-app}}
+  monitoring:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+```
+
+Or set `networkPolicy.enabled` to `false` to keep everything open. With `metrics.podMonitor.enabled`, the upgrade fails until `networkPolicy.monitoring` is set, so that monitoring does not stop unnoticed.
 
 ## Air-gapped clusters
 

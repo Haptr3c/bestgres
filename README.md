@@ -7,6 +7,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
+- **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
 - **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule.
@@ -58,7 +59,7 @@ Run a query on the primary:
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT version()'
 ```
 
-Applications in the cluster connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
+Applications in the same namespace connect to the service `demo`, which always points to the primary, or to `demo-repl` for the replicas. The passwords are in the Secret `demo`:
 
 ```bash
 kubectl get secret -n bestgres demo -o jsonpath='{.data.superuser-password}' | base64 -d
@@ -134,6 +135,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 ## Connection pooling
 
 Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
+
+## Network access
+
+By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
 
 ## FIPS 140-3
 

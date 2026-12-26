@@ -1,0 +1,26 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if and .Values.metrics.podMonitor.enabled (not .Values.networkPolicy.monitoring) }}
+{{- fail "metrics.podMonitor.enabled also needs networkPolicy.monitoring, or Prometheus cannot reach the pods. For example: --set 'networkPolicy.monitoring[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name=monitoring'" }}
+{{- end }}
+# The operator only serves metrics. The probes of the kubelet are always allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "selectorLabels" . | nindent 4 }}
+    {{- include "labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  {{- with .Values.networkPolicy.monitoring }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: 8080, protocol: TCP}
+  {{- end }}
+{{- end }}
