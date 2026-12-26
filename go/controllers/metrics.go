@@ -30,6 +30,7 @@ var (
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
 	certificateStartDesc = operatorDesc("cluster_certificate_start_time_seconds", "From when the server certificate is valid, as Unix time", "bgcluster", "server")
 	certificateEndDesc   = operatorDesc("cluster_certificate_end_time_seconds", "Until when the server certificate is valid, as Unix time", "bgcluster", "server")
+	backupLockedDesc     = operatorDesc("cluster_backup_locked", "Whether Object Lock protects the backups as asked. Only with spec.backup.objectLock, once there is a backup.", "bgcluster")
 
 	shardedReadyDesc     = operatorDesc("sharded_cluster_ready", "Whether all members are ready and no shard waits to be moved", "bgshardedcluster")
 	shardedAvailableDesc = operatorDesc("sharded_cluster_available", "Whether the coordinator and all workers accept writes", "bgshardedcluster")
@@ -47,7 +48,7 @@ type ClusterCollector struct {
 
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc,
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, backupLockedDesc,
 		certificateStartDesc, certificateEndDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 	} {
@@ -125,6 +126,9 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 			send(backupTimeDesc, float64(newest.Unix()), cluster.Name)
 		}
 		send(backupFailedDesc, boolValue(failed), cluster.Name)
+		if status := cluster.Status.Backup; cluster.Spec.Backup.ObjectLock != nil && status != nil && status.ObjectLock != nil {
+			send(backupLockedDesc, boolValue(status.ObjectLock.Locked), cluster.Name)
+		}
 	}
 
 	for i := range shardedClusters.Items {
