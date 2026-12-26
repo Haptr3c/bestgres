@@ -6,6 +6,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 
 - **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Encrypted connections.** Plaintext is refused, and clients, replicas and shards can verify every server. Certificates come from the operator, from cert-manager or from you. See [TLS](docs/tls.md).
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
 - **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
@@ -136,6 +137,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 
 Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
 
+## Encryption
+
+Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
+
 ## Audit logging
 
 Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. See [Audit logging](./docs/audit.md).
@@ -144,9 +149,17 @@ Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. S
 
 By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
 
+## FIPS 140-3
+
+`fips: true` in the chart switches to images in which FIPS 140-3 validated modules do the cryptography. See [what this covers and what it does not](./docs/fips.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
+
+## Security
+
+Report a vulnerability as described in the [security policy](./SECURITY.md). The [threat model](./docs/security/threat-model.md) says what Bestgres protects against and what it does not. For audits, [the list of controls](./docs/security/controls.md) relates it to CIS, STIG, SOC 2, HIPAA and PCI DSS, with the gaps. Bestgres itself is not certified for any of them.
 
 ## Testing
 

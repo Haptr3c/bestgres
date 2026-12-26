@@ -97,6 +97,15 @@ rules:
   verbs:
   - update
 - apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+  verbs:
+  - create
+  - delete
+  - get
+  - update
+- apiGroups:
   - events.k8s.io
   resources:
   - events

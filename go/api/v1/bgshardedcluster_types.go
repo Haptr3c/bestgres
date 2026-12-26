@@ -37,6 +37,7 @@ type BGShardedCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote",message="standby can only be removed after the cluster was promoted. Set standby.promote to promote it"
 // +kubebuilder:validation:XValidation:rule="!has(self.standby) || self.standby.promote || size(self.standby.workers) == self.shards",message="a standby needs as many shards as standby.workers has entries"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.extensions) && !has(self.workers.extensions)",message="use spec.extensions, because all members need the same extensions"
+// +kubebuilder:validation:XValidation:rule="!has(self.coordinator.tls) && !has(self.workers.tls)",message="use spec.tls, because all members have to trust each other"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.restoreDrill) && !has(self.workers.restoreDrill)",message="use spec.restoreDrill, which restores all members to the same point"
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || (has(self.coordinator.backup) && has(self.workers.backup))",message="restoreDrill needs coordinator.backup and workers.backup"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.audit) && !has(self.workers.audit)",message="use spec.audit, because clients can connect to every member"
@@ -85,6 +86,10 @@ type BGShardedClusterSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// Encryption and certificates of the coordinator and all workers. A certificate from secretName has
+	// to be valid for the names of every member, for example with *.<namespace>.svc.
+	// +kubebuilder:validation:Optional
+	TLS *TLSSpec `json:"tls,omitempty"`
 	// Record who read or changed what, on the coordinator and all workers. The workers also record what
 	// the coordinator asks them to do. Changing this restarts the instances of every member one after
 	// the other.
@@ -205,6 +210,7 @@ func (in *BGShardedClusterSpec) DeepCopyInto(out *BGShardedClusterSpec) {
 	out.Standby = in.Standby.DeepCopy()
 	out.RestoreDrill = in.RestoreDrill.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)
+	out.TLS = in.TLS.DeepCopy()
 	out.Audit = in.Audit.DeepCopy()
 }
 

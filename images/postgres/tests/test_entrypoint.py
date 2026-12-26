@@ -32,6 +32,13 @@ class BuildConfig(unittest.TestCase):
             if rule.startswith("host"):
                 self.assertTrue(rule.endswith("scram-sha-256"), rule)
 
+    def test_network_connections_are_always_encrypted(self):
+        postgresql = self.build()["postgresql"]
+        for rule in postgresql["pg_hba"]:
+            self.assertIn(rule.split()[0], ("local", "hostssl"), rule)
+        for login in postgresql["authentication"].values():
+            self.assertEqual(login["sslmode"], "require")
+
     def test_unsafe_api_calls_are_limited_to_members(self):
         restapi = self.build()["restapi"]
         self.assertTrue(restapi["allowlist_include_members"])
@@ -42,6 +49,13 @@ class BuildConfig(unittest.TestCase):
         self.assertEqual(password, self.build(POD_NAME="db-1", POD_IP="10.0.0.6")["restapi"]["authentication"]["password"])
         self.assertNotEqual(password, self.build(PGPASSWORD_SUPERUSER="other")["restapi"]["authentication"]["password"])
         self.assertNotIn("su", password)
+
+    def test_fips_mode_uses_only_algorithms_of_the_module(self):
+        name = "pgcrypto.builtin_crypto_enabled"
+        self.assertNotIn(name, self.build()["postgresql"]["parameters"])
+        parameters = self.build(BESTGRES_FIPS="1")["postgresql"]["parameters"]
+        self.assertEqual(parameters[name], "fips")
+        self.assertEqual(parameters["ssl_groups"], "prime256v1:secp384r1")
 
     def test_ipv6(self):
         self.assertEqual(self.build()["restapi"]["listen"], "0.0.0.0:8008")

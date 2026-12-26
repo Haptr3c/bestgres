@@ -5,8 +5,10 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -27,6 +29,8 @@ var (
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
 	restorableDesc       = operatorDesc("cluster_restorable", "Whether the repository holds a backup to restore from. Only once a backup completed.", "bgcluster")
+	certificateStartDesc = operatorDesc("cluster_certificate_start_time_seconds", "From when the server certificate is valid, as Unix time", "bgcluster", "server")
+	certificateEndDesc   = operatorDesc("cluster_certificate_end_time_seconds", "Until when the server certificate is valid, as Unix time", "bgcluster", "server")
 	backupLockedDesc     = operatorDesc("cluster_backup_locked", "Whether Object Lock protects the backups as asked. Only with spec.backup.objectLock, once there is a backup.", "bgcluster")
 	drillDescs           = newDrillDescs("cluster", "bgcluster")
 
@@ -60,6 +64,7 @@ type ClusterCollector struct {
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
 		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, restorableDesc, backupLockedDesc,
+		certificateStartDesc, certificateEndDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 		drillDescs.success, drillDescs.duration, drillDescs.failed, drillDescs.overdue,
 		shardedDrillDescs.success, shardedDrillDescs.duration, shardedDrillDescs.failed, shardedDrillDescs.overdue,
@@ -118,6 +123,23 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 		send(clusterInstancesDesc, float64(cluster.Spec.Instances), cluster.Name)
 		send(clusterReadyDesc, float64(cluster.Status.ReadyInstances), cluster.Name)
 		send(clusterAvailableDesc, boolValue(meta.IsStatusConditionTrue(cluster.Status.Conditions, bestgresv1.ConditionAvailable)), cluster.Name)
+
+		for _, server := range tlsServers(cluster) {
+			secret := &corev1.Secret{}
+			err := c.Client.Get(ctx, client.ObjectKey{Name: servedSecretName(server.name), Namespace: cluster.Namespace}, secret)
+			if client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			// Without a certificate, the status says why
+			if from, to, err := certs.Validity(secret.Data[certs.CertificateKey]); err == nil {
+				kind := "pooler"
+				if server.database {
+					kind = "database"
+				}
+				send(certificateStartDesc, float64(from.Unix()), cluster.Name, kind)
+				send(certificateEndDesc, float64(to.Unix()), cluster.Name, kind)
+			}
+		}
 
 		standby := cluster.Status.Standby
 		following := cluster.Spec.Standby != nil && (standby == nil || standby.Phase != bestgresv1.StandbyPromoted)

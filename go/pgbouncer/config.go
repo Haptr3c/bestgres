@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/certs"
 )
 
 const (
@@ -26,20 +27,33 @@ const (
 	ConfigKey = "pgbouncer.ini"
 	UsersKey  = "userlist.txt"
 
-	// RunDir holds the socket of the admin console and the certificate
-	RunDir          = "/run/pgbouncer"
-	CertificateFile = RunDir + "/server.crt"
-	KeyFile         = RunDir + "/server.key"
+	// RunDir holds the socket of the admin console
+	RunDir = "/run/pgbouncer"
 )
 
 // Name returns the name of everything that belongs to the pooler of a BGCluster
 func Name(cluster string) string { return cluster + "-pooler" }
 
-// Config returns pgbouncer.ini. host is the Service of the primary. With audited, the database sees the
-// addresses of the clients, in application_name.
-func Config(pooler *bestgresv1.PoolerSpec, host string, audited bool) string {
-	addHost := 0
-	if audited {
+// Options are settings that do not come from the PoolerSpec
+type Options struct {
+	// PlaintextAllowed lets clients connect without TLS
+	PlaintextAllowed bool
+	// VerifyServer is false as long as not all instances have a certificate that can be verified
+	VerifyServer bool
+	// Audited shows the addresses of the clients to the database, in application_name
+	Audited bool
+}
+
+// Config returns pgbouncer.ini. host is the Service of the primary.
+func Config(pooler *bestgresv1.PoolerSpec, host string, options Options) string {
+	clientMode, serverMode, addHost := "require", "require", 0
+	if options.PlaintextAllowed {
+		clientMode = "prefer"
+	}
+	if options.VerifyServer {
+		serverMode = "verify-full\nserver_tls_ca_file = " + certs.TrustFile
+	}
+	if options.Audited {
 		addHost = 1
 	}
 	return fmt.Sprintf(`; Written by the Bestgres operator
@@ -64,11 +78,10 @@ auth_user = %s
 auth_dbname = %s
 auth_query = SELECT username, password FROM %s.user_lookup($1)
 
-; Like the database itself: encrypted if the client wants it, with a self-signed certificate
-client_tls_sslmode = prefer
+client_tls_sslmode = %s
 client_tls_cert_file = %s
 client_tls_key_file = %s
-server_tls_sslmode = require
+server_tls_sslmode = %s
 
 ; Find the new primary soon after a failover. Clients wait in the meantime.
 server_login_retry = 2
@@ -84,7 +97,7 @@ application_name_add_host = %d
 log_connections = 0
 log_disconnections = 0
 `, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
-		ConfigDir, UsersKey, User, AuthDatabase, User, CertificateFile, KeyFile, addHost)
+		ConfigDir, UsersKey, User, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode, addHost)
 }
 
 // Users returns userlist.txt

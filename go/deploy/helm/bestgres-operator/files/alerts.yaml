@@ -31,6 +31,17 @@ groups:
     annotations:
       summary: The operator cannot apply the specification of {{ $labels.bgcluster }}
       description: The reason is in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
+  - alert: BestgresCertificateEndsSoon
+    # Certificates are normally renewed when a third of their time is left
+    expr: |
+      bestgres_cluster_certificate_end_time_seconds - time() < 14 * 86400
+        and (bestgres_cluster_certificate_end_time_seconds - time())
+          / (bestgres_cluster_certificate_end_time_seconds - bestgres_cluster_certificate_start_time_seconds) < 0.2
+    for: 15m
+    labels: {severity: critical}
+    annotations:
+      summary: The {{ $labels.server }} certificate of {{ $labels.bgcluster }} is not renewed
+      description: It ends in {{ $value | humanizeDuration }}. After that, replicas, shards and clients that verify it cannot connect. The reason can be in the MESSAGE column of "kubectl get bgcluster {{ $labels.bgcluster }}".
   - alert: BestgresOperatorMissing
     # Without the operator there are no metrics about clusters, so the alerts above are silent
     expr: count by (namespace) (bestgres_pg_up) unless count by (namespace) (bestgres_cluster_instances)

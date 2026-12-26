@@ -12,6 +12,10 @@ COPY . .
 
 ARG TARGETARCH
 ARG TARGETOS
+# v1.26.0 builds in the Go Cryptographic Module with FIPS 140-3 certificate 5581 and uses it by
+# default, see docs/fips.md. "certified" would select an older one in Go 1.27.
+ARG GOFIPS140=off
+ENV GOFIPS140=${GOFIPS140}
 # Build
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o operator ./cmd
 

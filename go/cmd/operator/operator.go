@@ -3,6 +3,7 @@
 package operator
 
 import (
+	"crypto/fips140"
 	"flag"
 	"fmt"
 	"os"
@@ -54,6 +55,7 @@ func RunOperator() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setupLog.Info("cryptography", "fipsMode", fips140.Enabled(), "goCryptographicModule", fips140.Version())
 
     namespace := os.Getenv("WATCH_NAMESPACE")
     if namespace == "" {

@@ -45,7 +45,8 @@ def is_true(value):
 def api_password(superuser_password):
     """All members know it without another Secret. It crosses the network
     unencrypted, so it must not reveal the password of the superuser."""
-    return hmac.new(superuser_password.encode(), b"patroni rest api", "sha256").hexdigest()
+    # Unlike hmac.new(), this is computed by OpenSSL as a whole
+    return hmac.digest(superuser_password.encode(), b"patroni rest api", "sha256").hex()
 
 
 def build_config(env):
@@ -111,24 +112,35 @@ def build_config(env):
                 "ssl_cert_file": env.get("SSL_CERTIFICATE_FILE", f"{RUN_DIR}/server.crt"),
                 "ssl_key_file": env.get("SSL_PRIVATE_KEY_FILE", f"{RUN_DIR}/server.key"),
             },
+            # The operator sets the same rules in reconcile_tls.go
             "pg_hba": [
                 "local all postgres peer",
                 "local all all scram-sha-256",
-                "host all all all scram-sha-256",
-                "host replication all all scram-sha-256",
+                "hostssl all all all scram-sha-256",
+                "hostssl replication all all scram-sha-256",
             ],
             "authentication": {
                 "superuser": {
                     "username": env.get("PGUSER_SUPERUSER", "postgres"),
                     "password": env["PGPASSWORD_SUPERUSER"],
+                    "sslmode": "require",
                 },
                 "replication": {
                     "username": env.get("PGUSER_STANDBY", "standby"),
                     "password": env["PGPASSWORD_STANDBY"],
+                    "sslmode": "require",
                 },
             },
         },
     }
+
+    if is_true(env.get("BESTGRES_FIPS")):
+        config["postgresql"]["parameters"].update({
+            # The default starts with X25519, which FIPS does not allow, and Postgres would not start
+            "ssl_groups": "prime256v1:secp384r1",
+            # pgcrypto has some algorithms of its own, next to those of OpenSSL
+            "pgcrypto.builtin_crypto_enabled": "fips",
+        })
 
     if is_true(env.get("DCS_ENABLE_KUBERNETES_API")) or "KUBERNETES_SERVICE_HOST" in env:
         config["kubernetes"] = {
@@ -169,9 +181,10 @@ def ensure_certificate(config):
     if not cert.startswith(RUN_DIR + "/") or os.path.exists(cert):
         return
     subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        # The request needs none of the settings in openssl.cnf, but OpenSSL itself does
+        ["openssl", "req", "-config", "/dev/null", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
          "-noenc", "-days", "3650", "-subj", f"/CN={config['name']}", "-keyout", key, "-out", cert],
-        check=True, stderr=subprocess.DEVNULL, env={**os.environ, "OPENSSL_CONF": "/dev/null"},
+        check=True, stderr=subprocess.DEVNULL,
     )
     os.chmod(key, 0o600)
 

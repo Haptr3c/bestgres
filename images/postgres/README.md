@@ -16,6 +16,12 @@ docker build $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t bestg
 - **Nothing is hidden from scanners.** Package metadata is kept, and `sbom.cdx.json` declares Citus, pgBackRest, pgAudit, pg_repack and PgBouncer, which scanners cannot recognise. The scan also checks that the SBOM lists all main components.
 - **Rebuilt every week.** CI scans on each change and every Monday, and fails if any finding, whatever its severity, already has a fix. Findings without a fix are reported in the job summary and do not fail the build.
 
+## FIPS image
+
+`--target fips` builds the same image, except that OpenSSL can use nothing but the validated OpenSSL FIPS Provider. [docs/fips.md](../../docs/fips.md) says what that covers. `tests/fips.sh <image>` checks it.
+
+The provider stays at the version of its certificate when OpenSSL is updated, so change `FIPS_PROVIDER_VERSION` only to another validated version. Scanners cannot tell which findings in OpenSSL apply to the provider, so the SBOM lists it as `openssl-fips-provider`, which they do not match. OpenSSL has [a list of those that do](https://www.openssl-library.org/news/fips-cve/).
+
 ## Published image
 
 Every change on `main` and every Monday run publishes the scanned image for amd64 and arm64 to `ghcr.io/haptr3c/bestgres/postgres`. Nothing is published if the scan fails.
@@ -24,6 +30,7 @@ Every change on `main` and every Monday run publishes the scanned image for amd6
 |---|---|
 | `18`, `19` | Latest build of a major version, moves with every publish |
 | `18.7-<date>.<run>.<attempt>` | One build, never reused. Use this or a digest in production |
+| Each of these with `-fips` | The [FIPS image](#fips-image) of the same build |
 
 The SBOM and the scan reports are attached to the workflow run.
 
@@ -37,7 +44,7 @@ The SBOM and the scan reports are attached to the workflow run.
 | Required variables | `SCOPE`, `POD_NAME`, `POD_IP`, `PGPASSWORD_SUPERUSER`, `PGPASSWORD_STANDBY` |
 | Optional variables | `POD_NAMESPACE`, `PGROOT`, `PGUSER_ADMIN` with `PGPASSWORD_ADMIN`, `PGUSER_SUPERUSER`, `PGUSER_STANDBY`, `KUBERNETES_*` |
 | Extra configuration | `SPILO_CONFIGURATION`, YAML that is merged over the generated Patroni configuration. `PATRONI_*` variables win over both |
-| TLS | Self-signed certificate by default. Set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use your own |
+| TLS | Required for network connections. Self-signed certificate by default, set `SSL_CERTIFICATE_FILE` and `SSL_PRIVATE_KEY_FILE` to use another one, as the operator does |
 | Access | Local socket as `postgres` by peer authentication, everything else by SCRAM password |
 | Patroni API | Reads are open. Calls that change the cluster need a password that is derived from the superuser's, and all but `/failsafe` must come from a cluster member. `patronictl` inside the pod does that by itself |
 
@@ -45,7 +52,7 @@ The variable names follow Spilo, but data directories do not carry over from a S
 
 ## Updating
 
-- PostgreSQL, Citus, pgBackRest, pgAudit, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if [the patch for Citus](patches/citus-stop-without-node.patch) no longer applies. Remove it once Citus has fixed the problem that it describes.
+- PostgreSQL, Citus, pgBackRest, pgAudit, pg_repack, PgBouncer: change the version and the commit in `Dockerfile`, and in `versions` for the other major versions. The image for 19 has no pg_repack, because PostgreSQL has its own `REPACK` command since then. The build fails if one of [the patches](patches) for PostgreSQL, Citus or PgBouncer no longer applies. Each one describes its problem. Remove it once upstream has fixed that.
 - Patroni: change `requirements.in` and compile it with the command written there. The build fails if one of [its patches](patches) no longer applies.
 - Ubuntu packages: rebuild with `--no-cache`.
 - Scanners: change the version and the hashes in `scan.sh`.

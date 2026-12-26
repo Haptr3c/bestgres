@@ -25,7 +25,7 @@ type patroniConfig struct {
 
 func readConfiguration(t *testing.T, cluster *bestgresv1.BGCluster) patroniConfig {
 	t.Helper()
-	text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+	text, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster, true)
 	if err != nil {
 		t.Fatal(err)
 	}
