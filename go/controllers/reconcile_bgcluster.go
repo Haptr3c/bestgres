@@ -35,6 +35,7 @@ const (
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
 	spec := sharded.Spec.Coordinator
 	spec.Extensions = sharded.Spec.Extensions
+	spec.Users = sharded.Spec.Users
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
 	}
@@ -64,6 +65,7 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 		}
 		spec := sharded.Spec.Workers
 		spec.Extensions = sharded.Spec.Extensions
+		spec.Users = sharded.Spec.Users
 		// More workers than the source had start empty
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
 			spec.Restore = &sharded.Spec.Restore.Workers[index]

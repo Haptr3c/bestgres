@@ -175,6 +175,25 @@ spec:
                     items:
                       type: string
                     type: array
+                  credentials:
+                    description: Passwords of the built-in users
+                    properties:
+                      rotateEvery:
+                        description: |-
+                          How often Bestgres replaces the passwords that it generated, such as 2160h for 90 days.
+                          Without it, only when you ask for it.
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be a duration of at least 1h, such as 2160h
+                          rule: duration(self) >= duration('1h')
+                      secret:
+                        description: |-
+                          Secret that you manage, with any of the keys "superuser-password", "replication-password" and
+                          "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
+                          a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                        type: string
+                    type: object
                   extensions:
                     description: |-
                       Extensions that are not in the database image. Each one is an image that is mounted next to it.
@@ -671,6 +690,107 @@ spec:
                       rule: '!oldSelf.promote || self.promote'
                     - message: force only works together with promote
                       rule: '!has(self.force) || !self.force || self.promote'
+                  users:
+                    description: Database users. A user that is removed here can no
+                      longer log in, but keeps its tables and rights.
+                    items:
+                      description: UserSpec is a database user, or a role that users
+                        can be a member of
+                      properties:
+                        connectionLimit:
+                          description: |-
+                            Number of connections at the same time. During a rotation, the previous and the new password have this
+                            number each. The default is no limit.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        createDatabase:
+                          description: Allow to create databases
+                          type: boolean
+                        createRole:
+                          description: Allow to create other roles
+                          type: boolean
+                        gracePeriod:
+                          description: How long the previous password still works
+                            after a rotation. The default is 24h.
+                          maxLength: 32
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a duration, such as 24h
+                            rule: duration(self) >= duration('0s')
+                        login:
+                          default: password
+                          description: How the user logs in. none makes a role that
+                            only holds rights, for other users to be a member of.
+                          enum:
+                          - password
+                          - none
+                          type: string
+                        memberOf:
+                          description: |-
+                            Roles whose rights the user has. This is the full list: roles that postgres granted to the user in
+                            another way are taken away. pg_read_all_data and pg_write_all_data allow to read and to change all tables.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
+                          x-kubernetes-validations:
+                          - message: users cannot be a member of postgres, standby
+                              or a role of Bestgres
+                            rule: self.all(role, role != 'postgres' && role != 'standby'
+                              && !role.startsWith('bestgres'))
+                        name:
+                          maxLength: 61
+                          pattern: ^[a-z_][a-z0-9_]*$
+                          type: string
+                        passwordSecret:
+                          description: |-
+                            Secret with the password, that you manage. Without it, Bestgres generates a password and writes
+                            it to the Secret <cluster>-user-<name>, together with the user name to log in with.
+                          properties:
+                            key:
+                              default: password
+                              type: string
+                            name:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        replication:
+                          description: Allow replication connections, for tools that
+                            capture changes. Such a user cannot use the pooler.
+                          type: boolean
+                        rotateEvery:
+                          description: How often Bestgres replaces the password that
+                            it generated, such as 720h for 30 days
+                          maxLength: 32
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a duration of at least 1h, such as 720h
+                            rule: duration(self) >= duration('1h')
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: this name is reserved
+                        rule: '!(self.name in [''postgres'', ''standby'', ''admin''])
+                          && !self.name.startsWith(''pg_'') && !self.name.startsWith(''bestgres'')'
+                      - message: Bestgres cannot rotate a password from passwordSecret.
+                          Change it in that Secret
+                        rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
+                      - message: 'passwordSecret, rotateEvery and gracePeriod need
+                          login: password'
+                        rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
+                          && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                    maxItems: 200
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:
@@ -700,6 +820,25 @@ spec:
                 - message: standby can only be removed after the cluster was promoted.
                     Set standby.promote to promote it
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+              credentials:
+                description: Passwords of the built-in users
+                properties:
+                  rotateEvery:
+                    description: |-
+                      How often Bestgres replaces the passwords that it generated, such as 2160h for 90 days.
+                      Without it, only when you ask for it.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a duration of at least 1h, such as 2160h
+                      rule: duration(self) >= duration('1h')
+                  secret:
+                    description: |-
+                      Secret that you manage, with any of the keys "superuser-password", "replication-password" and
+                      "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
+                      a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                    type: string
+                type: object
               database:
                 default: postgres
                 description: Database that Citus runs in. It is created if needed
@@ -1163,6 +1302,108 @@ spec:
                 - message: a promoted cluster cannot become a standby again. Create
                     a new standby instead
                   rule: '!oldSelf.promote || self.promote'
+              users:
+                description: |-
+                  Database users, on the coordinator and all workers. A user that is removed here can no longer log
+                  in, but keeps its tables and rights.
+                items:
+                  description: UserSpec is a database user, or a role that users can
+                    be a member of
+                  properties:
+                    connectionLimit:
+                      description: |-
+                        Number of connections at the same time. During a rotation, the previous and the new password have this
+                        number each. The default is no limit.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    createDatabase:
+                      description: Allow to create databases
+                      type: boolean
+                    createRole:
+                      description: Allow to create other roles
+                      type: boolean
+                    gracePeriod:
+                      description: How long the previous password still works after
+                        a rotation. The default is 24h.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be a duration, such as 24h
+                        rule: duration(self) >= duration('0s')
+                    login:
+                      default: password
+                      description: How the user logs in. none makes a role that only
+                        holds rights, for other users to be a member of.
+                      enum:
+                      - password
+                      - none
+                      type: string
+                    memberOf:
+                      description: |-
+                        Roles whose rights the user has. This is the full list: roles that postgres granted to the user in
+                        another way are taken away. pg_read_all_data and pg_write_all_data allow to read and to change all tables.
+                      items:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: set
+                      x-kubernetes-validations:
+                      - message: users cannot be a member of postgres, standby or
+                          a role of Bestgres
+                        rule: self.all(role, role != 'postgres' && role != 'standby'
+                          && !role.startsWith('bestgres'))
+                    name:
+                      maxLength: 61
+                      pattern: ^[a-z_][a-z0-9_]*$
+                      type: string
+                    passwordSecret:
+                      description: |-
+                        Secret with the password, that you manage. Without it, Bestgres generates a password and writes
+                        it to the Secret <cluster>-user-<name>, together with the user name to log in with.
+                      properties:
+                        key:
+                          default: password
+                          type: string
+                        name:
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    replication:
+                      description: Allow replication connections, for tools that capture
+                        changes. Such a user cannot use the pooler.
+                      type: boolean
+                    rotateEvery:
+                      description: How often Bestgres replaces the password that it
+                        generated, such as 720h for 30 days
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be a duration of at least 1h, such as 720h
+                        rule: duration(self) >= duration('1h')
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: this name is reserved
+                    rule: '!(self.name in [''postgres'', ''standby'', ''admin''])
+                      && !self.name.startsWith(''pg_'') && !self.name.startsWith(''bestgres'')'
+                  - message: Bestgres cannot rotate a password from passwordSecret.
+                      Change it in that Secret
+                    rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
+                  - message: 'passwordSecret, rotateEvery and gracePeriod need login:
+                      password'
+                    rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
+                      && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                maxItems: 200
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               workers:
                 description: Worker nodes configuration
                 properties:
@@ -1281,6 +1522,25 @@ spec:
                     items:
                       type: string
                     type: array
+                  credentials:
+                    description: Passwords of the built-in users
+                    properties:
+                      rotateEvery:
+                        description: |-
+                          How often Bestgres replaces the passwords that it generated, such as 2160h for 90 days.
+                          Without it, only when you ask for it.
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be a duration of at least 1h, such as 2160h
+                          rule: duration(self) >= duration('1h')
+                      secret:
+                        description: |-
+                          Secret that you manage, with any of the keys "superuser-password", "replication-password" and
+                          "admin-password". Bestgres copies the passwords from it, also when they change. Use this to take them from
+                          a secret store such as Vault, with the External Secrets Operator. Without it, Bestgres generates them.
+                        type: string
+                    type: object
                   extensions:
                     description: |-
                       Extensions that are not in the database image. Each one is an image that is mounted next to it.
@@ -1777,6 +2037,107 @@ spec:
                       rule: '!oldSelf.promote || self.promote'
                     - message: force only works together with promote
                       rule: '!has(self.force) || !self.force || self.promote'
+                  users:
+                    description: Database users. A user that is removed here can no
+                      longer log in, but keeps its tables and rights.
+                    items:
+                      description: UserSpec is a database user, or a role that users
+                        can be a member of
+                      properties:
+                        connectionLimit:
+                          description: |-
+                            Number of connections at the same time. During a rotation, the previous and the new password have this
+                            number each. The default is no limit.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        createDatabase:
+                          description: Allow to create databases
+                          type: boolean
+                        createRole:
+                          description: Allow to create other roles
+                          type: boolean
+                        gracePeriod:
+                          description: How long the previous password still works
+                            after a rotation. The default is 24h.
+                          maxLength: 32
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a duration, such as 24h
+                            rule: duration(self) >= duration('0s')
+                        login:
+                          default: password
+                          description: How the user logs in. none makes a role that
+                            only holds rights, for other users to be a member of.
+                          enum:
+                          - password
+                          - none
+                          type: string
+                        memberOf:
+                          description: |-
+                            Roles whose rights the user has. This is the full list: roles that postgres granted to the user in
+                            another way are taken away. pg_read_all_data and pg_write_all_data allow to read and to change all tables.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
+                          x-kubernetes-validations:
+                          - message: users cannot be a member of postgres, standby
+                              or a role of Bestgres
+                            rule: self.all(role, role != 'postgres' && role != 'standby'
+                              && !role.startsWith('bestgres'))
+                        name:
+                          maxLength: 61
+                          pattern: ^[a-z_][a-z0-9_]*$
+                          type: string
+                        passwordSecret:
+                          description: |-
+                            Secret with the password, that you manage. Without it, Bestgres generates a password and writes
+                            it to the Secret <cluster>-user-<name>, together with the user name to log in with.
+                          properties:
+                            key:
+                              default: password
+                              type: string
+                            name:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        replication:
+                          description: Allow replication connections, for tools that
+                            capture changes. Such a user cannot use the pooler.
+                          type: boolean
+                        rotateEvery:
+                          description: How often Bestgres replaces the password that
+                            it generated, such as 720h for 30 days
+                          maxLength: 32
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a duration of at least 1h, such as 720h
+                            rule: duration(self) >= duration('1h')
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: this name is reserved
+                        rule: '!(self.name in [''postgres'', ''standby'', ''admin''])
+                          && !self.name.startsWith(''pg_'') && !self.name.startsWith(''bestgres'')'
+                      - message: Bestgres cannot rotate a password from passwordSecret.
+                          Change it in that Secret
+                        rule: '!has(self.passwordSecret) || !has(self.rotateEvery)'
+                      - message: 'passwordSecret, rotateEvery and gracePeriod need
+                          login: password'
+                        rule: '!has(self.login) || self.login == ''password'' || (!has(self.passwordSecret)
+                          && !has(self.rotateEvery) && !has(self.gracePeriod))'
+                    maxItems: 200
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   volumeSpec:
                     description: VolumeSpec defines the volume configuration
                     properties:
@@ -1838,6 +2199,10 @@ spec:
                 == self.shards'
             - message: use spec.extensions, because all members need the same extensions
               rule: '!has(self.coordinator.extensions) && !has(self.workers.extensions)'
+            - message: use spec.users, because all members need the same users
+              rule: '!has(self.coordinator.users) && !has(self.workers.users)'
+            - message: use spec.credentials, because all members share their passwords
+              rule: '!has(self.coordinator.credentials) && !has(self.workers.credentials)'
           status:
             description: BGShardedClusterStatus defines the observed state of BGShardedCluster
             properties:
@@ -1993,6 +2358,29 @@ spec:
               status:
                 description: Ready, Progressing, Error or Unsupported
                 type: string
+              users:
+                description: State of each entry of spec.users
+                items:
+                  description: UserStatus is the state of an entry of spec.users
+                  properties:
+                    message:
+                      description: Why it is not ready, or what is happening
+                      type: string
+                    name:
+                      type: string
+                    ready:
+                      description: The user exists as specified, and its password
+                        works
+                      type: boolean
+                    secret:
+                      description: Secret with the user name and the password to log
+                        in with
+                      type: string
+                  required:
+                  - name
+                  - ready
+                  type: object
+                type: array
               workerClusters:
                 items:
                   type: string

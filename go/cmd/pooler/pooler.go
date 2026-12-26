@@ -24,6 +24,8 @@ import (
 // the Service needs a moment to stop sending them here
 const drainDelay = 5 * time.Second
 
+const reloadInterval = 5 * time.Second
+
 // RunPooler runs PgBouncer until it ends
 func RunPooler() {
 	log.SetOutput(os.Stdout)
@@ -52,12 +54,41 @@ func RunPooler() {
 		}
 	}()
 	go serveMetrics()
+	go reloadOnChange(cmd.Process, pgbouncer.ConfigDir+"/"+pgbouncer.ConfigKey, pgbouncer.ConfigDir+"/"+pgbouncer.UsersKey)
 
 	err := cmd.Wait()
 	if err != nil {
 		log.Printf("PgBouncer ended: %v", err)
 	}
 	os.Exit(max(cmd.ProcessState.ExitCode(), 0))
+}
+
+// reloadOnChange makes PgBouncer read its files again when they change, which happens after its password was
+// rotated. Connections stay open. A change of the other settings also replaces the pod.
+func reloadOnChange(process *os.Process, files ...string) {
+	read := func() string {
+		all := ""
+		for _, file := range files {
+			content, err := os.ReadFile(file)
+			if err != nil {
+				return ""
+			}
+			all += string(content)
+		}
+		return all
+	}
+	for before := read(); ; time.Sleep(reloadInterval) {
+		now := read()
+		if now == "" || now == before {
+			continue
+		}
+		log.Println("The configuration changed, loading it")
+		if err := process.Signal(syscall.SIGHUP); err != nil {
+			log.Printf("Failed to reload PgBouncer: %v", err)
+			continue
+		}
+		before = now
+	}
 }
 
 // writeCertificate creates a self-signed certificate. It encrypts traffic, but does not prove the

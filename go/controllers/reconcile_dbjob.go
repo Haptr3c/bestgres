@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"bestgres/access"
 	bestgresv1 "bestgres/api/v1"
 	"bestgres/dbjob"
 	"bestgres/topology"
@@ -156,20 +157,24 @@ func createDbJob(name string, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1
 	if err != nil {
 		return nil, err
 	}
-	return createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
+	job, err := createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
 		{Name: "MODE", Value: "job"},
 		{Name: dbjob.SpecVariable, Value: string(encoded)},
 		{Name: dbjob.HostVariable, Value: bgCluster.Name},
 		{Name: dbjob.ReplicaHostVariable, Value: bgCluster.Name + "-repl"},
 		{Name: "PGUSER", Value: "postgres"},
-		{Name: "PGPASSWORD", ValueFrom: superuserPassword(bgCluster)},
 	})
+	if err == nil {
+		mountSuperuserPassword(job, bgCluster)
+	}
+	return job, err
 }
 
-func superuserPassword(bgCluster *bestgresv1.BGCluster) *corev1.EnvVarSource {
-	return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: credentialsSecretName(bgCluster)}, Key: "superuser-password",
-	}}
+// mountSuperuserPassword lets the main container of a Job log in to the database
+func mountSuperuserPassword(job *batchv1.Job, bgCluster *bestgresv1.BGCluster) {
+	pod := &job.Spec.Template.Spec
+	pod.Volumes = append(pod.Volumes, credentialsVolume(bgCluster, access.SuperuserKey))
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, credentialsMount)
 }
 
 // createDatabaseImageJob returns a Job that runs our own binary in the database image, which has the

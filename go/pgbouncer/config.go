@@ -11,6 +11,8 @@ import (
 const (
 	// User is the role that PgBouncer looks up password hashes with, and the schema of the function for it
 	User = "bestgres_pooler"
+	// SecondUser takes turns with User, so that a new password does not lock out the poolers with the old one
+	SecondUser = User + "_2"
 	// AuthDatabase holds that function
 	AuthDatabase = "postgres"
 
@@ -35,11 +37,20 @@ const (
 // Name returns the name of everything that belongs to the pooler of a BGCluster
 func Name(cluster string) string { return cluster + "-pooler" }
 
-// Config returns pgbouncer.ini. host is the Service of the primary.
-func Config(pooler *bestgresv1.PoolerSpec, host string) string {
+// OtherUser returns the one of the two users that is not in use
+func OtherUser(user string) string {
+	if user == User {
+		return SecondUser
+	}
+	return User
+}
+
+// Config returns pgbouncer.ini. host is the Service of the primary, and user is User or SecondUser.
+func Config(pooler *bestgresv1.PoolerSpec, host, user string) string {
 	return fmt.Sprintf(`; Written by the Bestgres operator
 [databases]
-* = host=%s port=%d
+; auth_user is here and not below, because PgBouncer keeps the one below for a database it already knows
+* = host=%s port=%d auth_user=%s
 
 [pgbouncer]
 listen_addr = *
@@ -55,7 +66,6 @@ ignore_startup_parameters = extra_float_digits
 
 auth_type = scram-sha-256
 auth_file = %s/%s
-auth_user = %s
 auth_dbname = %s
 auth_query = SELECT username, password FROM %s.user_lookup($1)
 
@@ -76,11 +86,17 @@ tcp_user_timeout = 25000
 
 log_connections = 0
 log_disconnections = 0
-`, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
-		ConfigDir, UsersKey, User, AuthDatabase, User, CertificateFile, KeyFile)
+`, host, Port, user, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
+		ConfigDir, UsersKey, AuthDatabase, User, CertificateFile, KeyFile)
 }
 
 // Users returns userlist.txt
-func Users(password string) string {
-	return fmt.Sprintf("\"%s\" \"%s\"\n", User, strings.ReplaceAll(password, `"`, `""`))
+func Users(user, password string) string {
+	return fmt.Sprintf("\"%s\" \"%s\"\n", user, strings.ReplaceAll(password, `"`, `""`))
+}
+
+// UserIn returns the user in a userlist.txt
+func UserIn(users string) string {
+	name, _, _ := strings.Cut(strings.TrimPrefix(users, "\""), "\"")
+	return name
 }

@@ -77,6 +77,13 @@ func (r *BGClusterReconciler) reconcileRole(ctx context.Context, bgCluster *best
                 Resources: []string{"bgbackups/status", "bgrestorepoints/status"},
                 Verbs:     []string{"get", "patch"},
             },
+            {
+                // Passwords change while the pods run, see the package access
+                APIGroups: []string{""},
+                Resources: []string{"secrets"},
+                ResourceNames: []string{credentialsSecretName(bgCluster), rolesSecretName(credentialsSecretName(bgCluster))},
+                Verbs:     []string{"get"},
+            },
         },
     }
     
