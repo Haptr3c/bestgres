@@ -124,6 +124,15 @@ after="$(pod_uids ha)"
 [[ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ]] || fail "a pod was not restarted"
 wait_for 60 20 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
 
+step "The pods of a cluster may only change what belongs to it"
+may() { kubectl auth can-i "$1" "$2" --subresource="${3:-}" --as="system:serviceaccount:$(field serviceaccount ha '{.metadata.namespace}'):ha" 2>/dev/null || true; }
+[[ "$(may patch pod/ha-0) $(may patch configmap/ha-leader)" == "yes yes" ]] || fail "Patroni cannot do its work"
+for object in pod/client pod/other-0 configmap/other-leader configmap/ha-postgres-config bgbackup/other; do
+  for verb in patch update delete; do
+    [[ "$(may $verb $object)" == no ]] || fail "a database pod may $verb $object"
+  done
+done
+
 step "Failover: writes work after the primary is gone"
 kubectl delete pod -l bgcluster.bestgres.io/name=ha,role=master --wait=false
 sleep 5
@@ -317,5 +326,10 @@ SH_PASSWORD="$(password sh-credentials)"
 wait_for 180 1001 rows
 wait_for 180 ok sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d VALUES (1002) RETURNING 'ok'"
 wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'
+
+step "The pods have all the permissions that they use"
+for pod in $(kubectl get pods -l application=spilo -o name); do
+  if kubectl logs "$pod" --all-containers | grep -i "forbidden"; then fail "$pod misses a permission"; fi
+done
 
 echo; echo "All end-to-end checks passed"

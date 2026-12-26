@@ -5,7 +5,7 @@ The operator creates NetworkPolicies for every cluster. By default:
 | Port | Who can connect |
 |---|---|
 | 5432, PostgreSQL and the [pooler](./pooling.md) | Every pod in the namespace of the cluster |
-| 8008, Patroni | Only the instances of the cluster. In a sharded cluster, all members |
+| 8008 and 8009, Patroni | Only the instances of the cluster. In a sharded cluster, all members |
 | 9187, metrics | Nobody |
 | Everything else | Nobody |
 
@@ -67,4 +67,4 @@ DNS is allowed to any server on the ports 53, 5353 and 8053, so data can still l
 
 ## Your own policies
 
-NetworkPolicies add up: a connection is allowed if any policy allows it. So you can add your own next to these, for example for pods with the label `bgcluster.bestgres.io/name: <cluster>`. To only have your own, set `enabled: false`. They then have to let the instances reach each other on the ports 5432 and 8008, also while the Kubernetes API is down.
+NetworkPolicies add up: a connection is allowed if any policy allows it. So you can add your own next to these, for example for pods with the label `bgcluster.bestgres.io/name: <cluster>`. To only have your own, set `enabled: false`. They then have to let the instances reach each other on the ports 5432, 8008 and 8009, also while the Kubernetes API is down.
