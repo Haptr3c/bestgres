@@ -22,6 +22,7 @@ helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-op
 |---|---|---|
 | `databaseImage` | the image this version was tested with | Used by every cluster without `spec.image.tag`. Changing it restarts those clusters |
 | `image.repository`, `image.tag` | the published operator image | |
+| `fips` | `false` | Use images with [FIPS 140-3 validated cryptography](fips.md). Adds `-fips` to both image tags |
 | `imagePullSecrets` | none | For a private registry. Also used for database pods |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `labels` | | For the operator pod |
 

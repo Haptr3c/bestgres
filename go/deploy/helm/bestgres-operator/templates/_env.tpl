@@ -8,7 +8,7 @@
 - name: OPERATOR_IMAGE
   value: {{ include "operatorImage" . }}
 - name: DATABASE_IMAGE
-  value: {{ .Values.databaseImage | quote }}
+  value: {{ include "databaseImage" . }}
 {{- with .Values.imagePullSecrets }}
 {{- $names := list }}
 {{- range . }}{{ $names = append $names .name }}{{ end }}
