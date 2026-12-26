@@ -140,6 +140,10 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 
 List the database users of a cluster in `spec.users`. Bestgres creates them with only the rights you give them, writes their logins to Secrets, and changes passwords on a schedule while applications keep running. Passwords can also come from Vault or another secret store. See [Users and passwords](./docs/users.md).
 
+## Audit logging
+
+Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. See [Audit logging](./docs/audit.md).
+
 ## Network access
 
 By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
@@ -218,6 +222,7 @@ make test
 - [x] add controller handling for replicas of sharded clusters
 - [x] add database users, password rotation and external secret stores ([guide](./docs/users.md))
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
+- [x] add audit logging ([guide](./docs/audit.md))
 
 Prompt:
 

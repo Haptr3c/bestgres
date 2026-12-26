@@ -66,6 +66,30 @@ Before any instance gets a new image, a Job checks that the image starts and whi
 goes back, or the image does not work, nothing is changed and `status.message` says why. If the image has a newer version
 of Citus, extensions are updated after the rollout.
 
+## Node drains and Kubernetes upgrades
+
+`kubectl drain`, node upgrades and autoscalers stop one instance of a cluster at a time. The operator creates a
+PodDisruptionBudget for that, and there is nothing to set up.
+
+| Cluster | What a drain does |
+| --- | --- |
+| Two or more instances | One instance may go, also the primary. Then a replica takes over, and writes pause for a few seconds |
+| One instance | It is evicted, and the database is unavailable until its pod runs on another node. A budget would block the drain forever |
+| Poolers | One at a time, if there are two or more |
+
+- The next instance can go when all instances are ready again and have all confirmed commits. Kubernetes alone would only
+  wait until they are ready, and a replica that is ready but not in sync cannot take over. Until then the drain waits, also while the operator
+  restarts instances, a replica copies the database or a major version upgrade runs.
+- `kubectl get pdb` shows with `ALLOWED DISRUPTIONS` whether an instance can go now. If it stays at 0, `status.message` of the
+  `BGCluster` usually says why.
+- If volumes cannot move to another node, as with local disks, an evicted instance waits for its node. Uncordon a node
+  before you drain the next one.
+- With `replicationMode: strict` and two instances, writes stop while one of them is away. Use three.
+- In a sharded cluster, every member has its own budget.
+- Do not create another budget for these pods. Kubernetes refuses to evict a pod that has two. If you made your own for a cluster
+  from version 0.3.0 or older, delete it.
+- `kubectl delete pod` and the loss of a node do not ask the budget.
+
 ## Upgrade to a new major version
 
 Set an image with the new version, such as `ghcr.io/haptr3c/bestgres/postgres:19`:

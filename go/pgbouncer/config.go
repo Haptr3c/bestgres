@@ -45,8 +45,13 @@ func OtherUser(user string) string {
 	return User
 }
 
-// Config returns pgbouncer.ini. host is the Service of the primary, and user is User or SecondUser.
-func Config(pooler *bestgresv1.PoolerSpec, host, user string) string {
+// Config returns pgbouncer.ini. host is the Service of the primary, and user is User or SecondUser. With
+// audited, the database sees the addresses of the clients, in application_name.
+func Config(pooler *bestgresv1.PoolerSpec, host, user string, audited bool) string {
+	addHost := 0
+	if audited {
+		addHost = 1
+	}
 	return fmt.Sprintf(`; Written by the Bestgres operator
 [databases]
 ; auth_user is here and not below, because PgBouncer keeps the one below for a database it already knows
@@ -84,10 +89,12 @@ tcp_keepintvl = 5
 tcp_keepcnt = 3
 tcp_user_timeout = 25000
 
+application_name_add_host = %d
+
 log_connections = 0
 log_disconnections = 0
 `, host, Port, user, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
-		ConfigDir, UsersKey, AuthDatabase, User, CertificateFile, KeyFile)
+		ConfigDir, UsersKey, AuthDatabase, User, CertificateFile, KeyFile, addHost)
 }
 
 // Users returns userlist.txt

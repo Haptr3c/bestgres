@@ -17,17 +17,18 @@ import (
 
 type roleCredentials struct{ name, password string }
 
-// quietSession keeps passwords out of the log, and the statements on this instance. Replicas cannot
-// connect before their password is right, so waiting for one to confirm would never end.
+// quietSession keeps passwords out of the log and the audit log, and the statements on this instance. The
+// audit log still has entries for them, but without the text. Replicas cannot connect before their password
+// is right, so waiting for one to confirm would never end.
 const quietSession = `SET log_statement = 'none';
 SET log_min_error_statement = 'panic';
 SET log_min_duration_statement = -1;
+SET pgaudit.log_statement = off;
 SET synchronous_commit = 'local';
 SET citus.enable_ddl_propagation = off;
 SET citus.enable_alter_role_propagation = off;
 SET citus.enable_alter_role_set_propagation = off;
 SET citus.enable_create_role_propagation = off;
-SET pgaudit.log_statement = off;
 `
 
 // rolesFromEnvironment returns the superuser last. Its password tells whether everything was done.

@@ -33,6 +33,7 @@ It has the keys `username`, `password`, `host`, `port`, `database` and `uri`, an
 
 **Read `username` from the Secret too.** It is `app_1` or `app_2`, and changes with every rotation. Both act as the role `app`:
 `current_user` is `app`, tables belong to `app`, and you grant rights to `app`. `session_user` is the login.
+Server logs and [audit logs](audit.md) show the login, such as `app_1`.
 
 Mount the Secret as a volume, and read the files for every new connection. Then a rotation needs no restart.
 Kubernetes updates these files within a minute or two, but never updates environment variables. An application that

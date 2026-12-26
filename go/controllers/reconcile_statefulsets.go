@@ -66,6 +66,11 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 	if sts.Spec.Replicas, err = r.nextReplicas(ctx, bgCluster, foundSts); err != nil {
 		return err
 	}
+	if *sts.Spec.Replicas < ptr.Deref(foundSts.Spec.Replicas, 1) {
+		if _, err := r.holdDisruptionBudget(ctx, bgCluster); err != nil {
+			return err
+		}
+	}
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
 		return err
 	}
@@ -297,7 +302,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
 		VolumeMounts:    slices.Concat(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster), extensionVolumeMounts(bgCluster)),
-		Env:             append(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster)...),
+		Env:             slices.Concat(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster), auditEnv(bgCluster)),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{

@@ -64,9 +64,10 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 		return 0, err
 	}
 	host := fmt.Sprintf("%s.%s.svc", bgCluster.Name, bgCluster.Namespace)
-	config := pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.UserIn(users))
+	audited := bgCluster.Spec.Audit != nil
+	config := pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.UserIn(users), audited)
 	// The pods load a new user and password without a restart
-	hash := sha256.Sum256([]byte(pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.User)))
+	hash := sha256.Sum256([]byte(pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.User, audited)))
 
 	if err := r.apply(ctx, bgCluster, secret, func() {
 		secret.Labels = poolerLabels(bgCluster)
