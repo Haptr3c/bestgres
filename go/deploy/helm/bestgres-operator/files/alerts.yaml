@@ -84,6 +84,13 @@ groups:
     annotations:
       summary: The latest backup of {{ $labels.bgcluster }} failed
       description: The reason is in status.error of the BGBackup.
+  - alert: BestgresBackupNotLocked
+    expr: bestgres_cluster_backup_locked == 0
+    for: 1h
+    labels: {severity: warning}
+    annotations:
+      summary: Backups of {{ $labels.bgcluster }} can be deleted
+      description: Object Lock does not protect them as spec.backup.objectLock asks. The reason is in status.backup.objectLock.message of the BGCluster.
   - alert: BestgresBackupTooOld
     # Matches a weekly schedule. Also fires a day after creation if there was never a backup.
     expr: |

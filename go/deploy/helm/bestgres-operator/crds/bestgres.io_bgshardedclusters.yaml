@@ -63,6 +63,29 @@ spec:
                   backup:
                     description: Continuous backup to object storage
                     properties:
+                      objectLock:
+                        description: |-
+                          Check that the bucket protects backups with S3 Object Lock, and report it in
+                          status.backup.objectLock. This does not change the bucket, whose default retention does the locking.
+                        properties:
+                          days:
+                            description: |-
+                              How many days new files must be locked for. A backup is needed for longer than
+                              retention.days, so add the days between two full backups and a few more.
+                            format: int32
+                            maximum: 36500
+                            minimum: 1
+                            type: integer
+                          mode:
+                            default: compliance
+                            description: The weakest mode to accept
+                            enum:
+                            - compliance
+                            - governance
+                            type: string
+                        required:
+                        - days
+                        type: object
                       processMax:
                         default: 2
                         description: Number of processes used to compress and transfer
@@ -105,6 +128,13 @@ spec:
                                 description: Host name, with an optional port. The
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
                                 type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
@@ -170,6 +200,11 @@ spec:
                     required:
                     - repository
                     type: object
+                    x-kubernetes-validations:
+                    - message: objectLock.days must be more than retention.days, or
+                        backups are unlocked while they are still needed
+                      rule: '!has(self.objectLock) || !has(self.retention) || !has(self.retention.days)
+                        || self.objectLock.days > self.retention.days'
                   bootstrapSQL:
                     default: []
                     items:
@@ -966,6 +1001,13 @@ spec:
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                 type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
+                                type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
                                   the host name, as most self-hosted services need
@@ -981,6 +1023,12 @@ spec:
                         required:
                         - s3
                         type: object
+                      repositoryTime:
+                        description: |-
+                          Read the repository as it was at this moment, to restore after stored backups were deleted or
+                          overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                        format: date-time
+                        type: string
                       targetLSN:
                         description: Restore to a WAL position
                         pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -1139,6 +1187,13 @@ spec:
                                 description: Host name, with an optional port. The
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
                                 type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
@@ -1465,6 +1520,13 @@ spec:
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                 type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
+                                type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
                                   the host name, as most self-hosted services need
@@ -1480,6 +1542,12 @@ spec:
                         required:
                         - s3
                         type: object
+                      repositoryTime:
+                        description: |-
+                          Read the repository as it was at this moment, to restore after stored backups were deleted or
+                          overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                        format: date-time
+                        type: string
                       targetLSN:
                         description: Restore to a WAL position
                         pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -1564,6 +1632,13 @@ spec:
                                     service must use TLS.
                                   pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                   type: string
+                                kmsKeyId:
+                                  description: |-
+                                    ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                    permission to use the key, but not this setting.
+                                  maxLength: 2048
+                                  pattern: ^[A-Za-z0-9:/_-]+$
+                                  type: string
                                 pathStyle:
                                   description: Put the bucket in the path instead
                                     of the host name, as most self-hosted services
@@ -1580,6 +1655,12 @@ spec:
                           required:
                           - s3
                           type: object
+                        repositoryTime:
+                          description: |-
+                            Read the repository as it was at this moment, to restore after stored backups were deleted or
+                            overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                          format: date-time
+                          type: string
                         targetLSN:
                           description: Restore to a WAL position
                           pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -1676,6 +1757,13 @@ spec:
                               must use TLS.
                             pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                             type: string
+                          kmsKeyId:
+                            description: |-
+                              ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                              permission to use the key, but not this setting.
+                            maxLength: 2048
+                            pattern: ^[A-Za-z0-9:/_-]+$
+                            type: string
                           pathStyle:
                             description: Put the bucket in the path instead of the
                               host name, as most self-hosted services need
@@ -1749,6 +1837,13 @@ spec:
                               description: Host name, with an optional port. The service
                                 must use TLS.
                               pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                              type: string
+                            kmsKeyId:
+                              description: |-
+                                ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                permission to use the key, but not this setting.
+                              maxLength: 2048
+                              pattern: ^[A-Za-z0-9:/_-]+$
                               type: string
                             pathStyle:
                               description: Put the bucket in the path instead of the
@@ -1889,6 +1984,29 @@ spec:
                   backup:
                     description: Continuous backup to object storage
                     properties:
+                      objectLock:
+                        description: |-
+                          Check that the bucket protects backups with S3 Object Lock, and report it in
+                          status.backup.objectLock. This does not change the bucket, whose default retention does the locking.
+                        properties:
+                          days:
+                            description: |-
+                              How many days new files must be locked for. A backup is needed for longer than
+                              retention.days, so add the days between two full backups and a few more.
+                            format: int32
+                            maximum: 36500
+                            minimum: 1
+                            type: integer
+                          mode:
+                            default: compliance
+                            description: The weakest mode to accept
+                            enum:
+                            - compliance
+                            - governance
+                            type: string
+                        required:
+                        - days
+                        type: object
                       processMax:
                         default: 2
                         description: Number of processes used to compress and transfer
@@ -1931,6 +2049,13 @@ spec:
                                 description: Host name, with an optional port. The
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
                                 type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
@@ -1996,6 +2121,11 @@ spec:
                     required:
                     - repository
                     type: object
+                    x-kubernetes-validations:
+                    - message: objectLock.days must be more than retention.days, or
+                        backups are unlocked while they are still needed
+                      rule: '!has(self.objectLock) || !has(self.retention) || !has(self.retention.days)
+                        || self.objectLock.days > self.retention.days'
                   bootstrapSQL:
                     default: []
                     items:
@@ -2792,6 +2922,13 @@ spec:
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                 type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
+                                type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
                                   the host name, as most self-hosted services need
@@ -2807,6 +2944,12 @@ spec:
                         required:
                         - s3
                         type: object
+                      repositoryTime:
+                        description: |-
+                          Read the repository as it was at this moment, to restore after stored backups were deleted or
+                          overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                        format: date-time
+                        type: string
                       targetLSN:
                         description: Restore to a WAL position
                         pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -2965,6 +3108,13 @@ spec:
                                 description: Host name, with an optional port. The
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
+                                type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
                                 type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
