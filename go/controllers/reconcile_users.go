@@ -138,6 +138,7 @@ func (m *userManager) reconcile(ctx context.Context) ([]bestgresv1.UserStatus, t
 		switch {
 		case !user.HasPassword():
 			role.Password, role.Logins, role.Published, role.PublishedAt, role.Revoke = "", nil, "", nil, false
+			role.NodeCertificate = m.sharded && role.Login
 		case user.PasswordSecret != nil:
 			password, err := m.givenPassword(ctx, user.PasswordSecret)
 			if err != nil {

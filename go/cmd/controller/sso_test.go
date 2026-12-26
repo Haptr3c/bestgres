@@ -19,13 +19,11 @@ import (
 
 type ssoFixture struct {
 	*ssoManager
-	client   client.Client
-	reports  []string
-	queries  []string
-	rules    string // the answer about the rules
-	existing string // how many of the roles exist
-	primary  bool
-	down     bool
+	client  client.Client
+	reports []string
+	queries []string
+	rules   string // the answer about the rules
+	down    bool
 }
 
 func newSSOFixture(t *testing.T, bgCluster *bestgresv1.BGCluster) *ssoFixture {
@@ -39,16 +37,12 @@ func newSSOFixture(t *testing.T, bgCluster *bestgresv1.BGCluster) *ssoFixture {
 	f.ssoManager = &ssoManager{
 		client: c, cluster: client.ObjectKeyFromObject(bgCluster),
 		secretDir: directory, rulesFile: filepath.Join(directory, "hba"), identitiesFile: filepath.Join(directory, "ident"),
-		isPrimary: func() bool { return f.primary },
-		report:    func(problem string) error { f.reports = append(f.reports, problem); return nil },
+		report: func(problem string) error { f.reports = append(f.reports, problem); return nil },
 		query: func(_ context.Context, _, sql string) (string, error) {
 			if f.down {
 				return "", errors.New("no socket")
 			}
 			f.queries = append(f.queries, sql)
-			if strings.Contains(sql, "pg_dist_authinfo") {
-				return f.existing + "\n", nil
-			}
 			return "t\n" + f.rules + "\n\n", nil
 		},
 	}
@@ -141,30 +135,5 @@ func TestSSONeedsTheConfiguredCAOfTheIssuer(t *testing.T) {
 	}
 	if _, err := f.authorize(context.Background(), "alice", "token"); err == nil || !strings.Contains(err.Error(), "waiting for the CA") {
 		t.Errorf("got %v", err)
-	}
-}
-
-func TestSSOTellsCitusAboutUsersOnceTheyExist(t *testing.T) {
-	f := newSSOFixture(t, ssoCluster())
-	f.sharded, f.primary, f.existing = true, true, "0"
-	count := func() int {
-		f.step(context.Background())
-		return strings.Count(strings.Join(f.queries, "\n"), "INSERT INTO pg_dist_authinfo")
-	}
-	if got := count(); got != 1 {
-		t.Errorf("got %d", got)
-	}
-	f.existing = "1"
-	if got := count(); got != 2 {
-		t.Errorf("did not try again: %d", got)
-	}
-	if got := count(); got != 2 {
-		t.Errorf("did it again without a reason: %d", got)
-	}
-	f.primary = false
-	count()
-	f.primary = true
-	if got := count(); got != 3 {
-		t.Errorf("did not do it again after a promotion: %d", got)
 	}
 }

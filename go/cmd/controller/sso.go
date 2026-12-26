@@ -34,7 +34,6 @@ type ssoManager struct {
 	loaded   string // hash of what PostgreSQL has read
 	problem  string // what the pod says is wrong
 	reported bool
-	nodes    string // the statement for Citus that was run since this pod became the primary
 
 	mutex    sync.RWMutex
 	users    []sso.User
@@ -44,7 +43,6 @@ type ssoManager struct {
 	// Replaced in tests
 	secretDir, rulesFile, identitiesFile string
 	query                                func(ctx context.Context, database, sql string) (string, error)
-	isPrimary                            func() bool
 	report                               func(problem string) error
 }
 
@@ -60,7 +58,6 @@ func newSSOManager(c client.Client, bgCluster *bestgresv1.BGCluster) *ssoManager
 		rulesFile:      sso.RulesFile,
 		identitiesFile: sso.IdentitiesFile,
 		query:          queryPsql,
-		isPrimary:      func() bool { return patroniAnswersOK("/primary") },
 		report: func(problem string) error {
 			return updateAnnotations(c, podName, namespace, map[string]string{topology.LoginErrorAnnotation: problem})
 		},
@@ -121,9 +118,6 @@ func (m *ssoManager) step(ctx context.Context) {
 	}
 	if err == nil {
 		err = m.checkIssuer(ctx, bgCluster)
-	}
-	if err == nil && m.sharded {
-		err = m.allowNodes(ctx, mainDatabase(bgCluster))
 	}
 
 	problem := ""
@@ -262,44 +256,4 @@ func (m *ssoManager) checkIssuer(ctx context.Context, bgCluster *bestgresv1.BGCl
 		return noTokens
 	}
 	return verifier.Refresh(ctx)
-}
-
-// allowNodes tells Citus to connect to other members with the certificate of the pod, for users that
-// have no password. Every pod has it at the same path, so the entries also work after a failover.
-func (m *ssoManager) allowNodes(ctx context.Context, database string) error {
-	if !m.isPrimary() {
-		m.nodes = ""
-		return nil
-	}
-	m.mutex.RLock()
-	names := []string{}
-	for _, user := range m.users {
-		names = append(names, quoteLiteral(user.Name))
-	}
-	m.mutex.RUnlock()
-	statement := nodeCertificatesSQL(names)
-	if statement == m.nodes {
-		return nil
-	}
-	output, err := m.query(ctx, database, statement)
-	if err != nil {
-		return fmt.Errorf("letting users run queries on the other nodes: %w", err)
-	}
-	if strings.TrimSpace(output) == strconv.Itoa(len(names)) {
-		m.nodes = statement
-	}
-	return nil
-}
-
-// nodeCertificatesSQL skips roles that do not exist yet, because Citus does not accept them. It returns
-// how many exist.
-func nodeCertificatesSQL(quotedNames []string) string {
-	login := quoteLiteral(fmt.Sprintf("sslcert=%s/%s sslkey=%s/%s", sso.Dir, sso.CertificateKey, sso.Dir, sso.KeyKey))
-	names := "ARRAY[" + strings.Join(quotedNames, ", ") + "]::name[]"
-	return fmt.Sprintf(`BEGIN;
-DELETE FROM pg_dist_authinfo WHERE nodeid = 0 AND authinfo = %[1]s AND rolename <> ALL (%[2]s);
-INSERT INTO pg_dist_authinfo (nodeid, rolename, authinfo) SELECT 0, rolname, %[1]s FROM pg_roles WHERE rolname = ANY (%[2]s)
-ON CONFLICT (nodeid, rolename) DO UPDATE SET authinfo = excluded.authinfo WHERE pg_dist_authinfo.authinfo <> excluded.authinfo;
-COMMIT;
-SELECT count(*) FROM pg_roles WHERE rolname = ANY (%[2]s)`, login, names)
 }

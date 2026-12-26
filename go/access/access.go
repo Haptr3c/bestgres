@@ -54,6 +54,8 @@ type Role struct {
 	Password string `json:"password,omitempty"`
 	// Nodes tells that the members of a sharded cluster log in to each other with the password
 	Nodes bool `json:"nodes,omitempty"`
+	// NodeCertificate tells that they do that with the certificate of the pod, because the role has no password
+	NodeCertificate bool `json:"nodeCertificate,omitempty"`
 	// Logins act as this role, and exist so that two passwords can work at the same time
 	Logins          []Login  `json:"logins,omitempty"`
 	MemberOf        []string `json:"memberOf,omitempty"`
