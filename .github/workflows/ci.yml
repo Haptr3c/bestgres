@@ -92,9 +92,11 @@ jobs:
       matrix:
         include:
           - {test: backup}
+          - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
+          - {test: network}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}

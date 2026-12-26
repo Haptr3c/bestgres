@@ -9,6 +9,8 @@
   value: {{ include "operatorImage" . }}
 - name: DATABASE_IMAGE
   value: {{ .Values.databaseImage | quote }}
+- name: NETWORK_POLICY
+  value: {{ .Values.networkPolicy | toJson | quote }}
 {{- with .Values.imagePullSecrets }}
 {{- $names := list }}
 {{- range . }}{{ $names = append $names .name }}{{ end }}
