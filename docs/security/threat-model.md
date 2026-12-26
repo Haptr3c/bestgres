@@ -33,10 +33,10 @@ flowchart LR
   bucket[(Backup bucket)]
   reg[Registry]
 
-  app -->|5432, password| pool
-  app -->|5432, password| pri
+  app -->|5432, TLS, password| pool
+  app -->|5432, TLS, password| pri
   pool -->|5432, TLS| pri
-  pri <-->|5432 TLS, 8008 HTTP| rep
+  pri <-->|5432 and 8009, TLS| rep
   user -->|RBAC| api
   op -->|namespaced Role| api
   pri -->|namespaced Role| api
@@ -46,7 +46,7 @@ flowchart LR
 
 | Boundary | What enforces it |
 |---|---|
-| Network to database | NetworkPolicies, if your network plugin enforces them, and passwords (SCRAM-SHA-256), tokens or client certificates |
+| Network to database | NetworkPolicies, if your network plugin enforces them, TLS, and passwords (SCRAM-SHA-256), tokens or client certificates |
 | Application to other data | Roles and grants in PostgreSQL, which you manage |
 | Database pod to its node | No root, no capabilities, `RuntimeDefault` seccomp, read-only root filesystem |
 | Database pod to the Kubernetes API | A Role that only lets it change objects of its own cluster. It cannot read Secrets, create pods or run commands in pods |
@@ -59,12 +59,12 @@ flowchart LR
 
 | Threat | Today | What remains |
 |---|---|---|
-| Reading traffic between clients and the database | TLS is on, 1.2 or newer | Clients may connect without it, to the database and to the pooler, also as superuser. Use `sslmode=require` in every client until this is enforced (C1) |
-| Pretending to be the database | | The certificate is self-signed, so clients cannot check it (C1) |
-| Reading replication and shard traffic | Replicas and Citus members connect with TLS | They do not verify each other's certificate (C1) |
+| Reading traffic between clients and the database | Connections without TLS 1.2 or newer are refused, by the database and by the pooler (C1) | `tls.mode: optional` allows them again |
+| Pretending to be the database | Certificates that clients can check, from a CA for each cluster, from cert-manager or Vault, or your own (C1) | Only clients with `sslmode=verify-full` notice it. The key of the cluster's own CA is in a Secret, so whoever can read Secrets in the namespace can issue certificates |
+| Reading replication and shard traffic | Replicas and Citus members use TLS and check each other's CA (C1) | They do not check names, because addresses change. So anyone with a certificate from the same CA can pose as a member. Use a CA only for databases |
 | Guessing passwords | Generated passwords have 16 random letters and digits | No limit on attempts. Passwords only change on a schedule if you set `rotateEvery` (C2). Passwords that you set for your own users are not checked for strength. Failed logins are in the log |
 | Using a stolen or foreign token or certificate | Tokens need the right issuer, audience, signature and time, and their identity must be listed for the user. Certificates must come from the CA you name. Both only over TLS | A stolen token works until it expires. Revoked certificates still work until you remove the identity. Whoever runs the identity provider or that CA can log in as these users, but not as `postgres` ([limits](../single-sign-on.md#know-the-limits)) |
-| Reaching ports that applications do not need | NetworkPolicies let only pods in the namespace connect, and only to PostgreSQL and the pooler (C4). Calls to Patroni that change the cluster need a password and must come from a member | Without a network plugin that enforces the policies, every pod in the Kubernetes cluster can connect. Patroni's API and the metrics use plain HTTP. Whoever can reach them can read them, and see the names of databases and members and the settings, but no rows ([G4](controls.md#gaps)) |
+| Reaching ports that applications do not need | NetworkPolicies let only pods in the namespace connect, and only to PostgreSQL and the pooler (C4). Calls to Patroni that change the cluster need a password and must come from a member | Without a network plugin that enforces the policies, every pod in the Kubernetes cluster can connect. Patroni's API and the metrics use TLS and need a password, but all pods share the one for the metrics ([G4](controls.md#gaps)). Port 8008 tells everybody who can reach it whether an instance is healthy and the primary |
 | Too many connections or expensive queries | A pooler, `max_connections`, and alerts | No limits per user or time by default. Set `resources`, `CONNECTION LIMIT` and `statement_timeout` |
 
 ### From an application or a database user

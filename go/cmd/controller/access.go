@@ -353,8 +353,16 @@ func reloadPatroniConfig(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	patroniConfigLock.Lock()
+	defer patroniConfigLock.Unlock()
 	if output, err := exec.CommandContext(ctx, "/opt/patroni/bin/python", "-c", writePatroniConfig).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, firstLine(string(output)))
+	}
+	if apiCanEncrypt() {
+		// The entrypoint knows nothing about that
+		if err := encryptPatroniAPI(os.Getenv("PATRONICTL_CONFIG_FILE")); err != nil {
+			return err
+		}
 	}
 	return mainProcess.Signal(syscall.SIGHUP)
 }

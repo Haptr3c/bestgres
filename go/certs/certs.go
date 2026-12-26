@@ -28,6 +28,11 @@ const (
 	// connections are encrypted but not verified.
 	TrustKey = "ca.crt"
 
+	// MembersKey is there once every member of the cluster has had the CAs for a while. Only then may a
+	// server start to encrypt something that was not encrypted before.
+	MembersKey = "members-trust"
+
+	MembersFile     = Dir + "/" + MembersKey
 	CertificateFile = Dir + "/" + CertificateKey
 	PrivateKeyFile  = Dir + "/" + PrivateKeyKey
 	TrustFile       = Dir + "/" + TrustKey
@@ -199,6 +204,8 @@ type Served struct {
 	Pair
 	// Trust is the bundle of CAs, or empty while connections are not verified yet
 	Trust []byte
+	// Members tells whether all members of the cluster have the CAs, see MembersKey. It stays true.
+	Members bool
 	// TrustAdded is when the last CA was added
 	TrustAdded time.Time
 	// Changed is when any of this last changed
@@ -214,6 +221,8 @@ func (s Served) Trusts(trust []byte, now time.Time) bool {
 type Others struct {
 	// Trust tells whether all of them trust the wanted CAs
 	Trust bool
+	// Members tells whether all of them have had CAs long enough to be in their pods
+	Members bool
 	// Switched tells whether all of them have a certificate from the wanted CAs
 	Switched bool
 }
@@ -222,6 +231,16 @@ type Others struct {
 // before anything else happens. Nothing else in the cluster can change at the same moment, so a new CA
 // takes three steps: everyone trusts it, then the certificates change, then the old CA goes.
 func (s Served) Next(wanted Pair, trust []byte, others Others, now time.Time) (Served, time.Duration) {
+	next, wait := s.next(wanted, trust, others, now)
+	created := len(s.Certificate) == 0
+	next.Members = s.Members || len(next.Trust) > 0 && others.Members && (created || next.Trusts(nil, now))
+	if len(next.Trust) > 0 && !next.Members && (wait == 0 || wait > retryTime) {
+		wait = retryTime
+	}
+	return next, wait
+}
+
+func (s Served) next(wanted Pair, trust []byte, others Others, now time.Time) (Served, time.Duration) {
 	if len(s.Certificate) == 0 {
 		return Served{Pair: wanted, Trust: trust, TrustAdded: now, Changed: now}, 0
 	}

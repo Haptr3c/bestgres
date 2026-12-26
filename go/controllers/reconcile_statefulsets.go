@@ -383,6 +383,7 @@ func createScratchVolumes(bgCluster *bestgresv1.BGCluster) []corev1.Volume {
 			corev1.Volume{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		)
 	}
+	volumes = append(volumes, metricsVolume())
 	if managesCertificates(bgCluster) {
 		volumes = append(volumes, certificateVolume(bgCluster.Name))
 	}
@@ -429,6 +430,7 @@ func (r *BGClusterReconciler) createVolumeMounts(bgCluster *bestgresv1.BGCluster
 			corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"},
 		)
 	}
+	mounts = append(mounts, metricsVolumeMount)
 	if managesCertificates(bgCluster) {
 		mounts = append(mounts, certificateVolumeMount)
 	}

@@ -37,3 +37,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "fipsSuffix" -}}
 {{- if .Values.fips -}}-fips{{- end -}}
 {{- end -}}
+
+{{/* The operator creates this Secret. All pods have the same certificate and login. */}}
+{{- define "metricsLogin" -}}
+scheme: https
+basicAuth:
+  username: {name: bestgres-metrics, key: username}
+  password: {name: bestgres-metrics, key: password}
+tlsConfig:
+  serverName: bestgres-metrics
+  ca:
+    secret: {name: bestgres-metrics, key: ca.crt}
+{{- end -}}

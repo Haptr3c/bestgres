@@ -82,7 +82,7 @@ func TestNewClusterEncryptsAndVerifies(t *testing.T) {
 		if err := served.Check(trust, names, time.Now()); err != nil {
 			t.Errorf("%s: %v", server, err)
 		}
-		if len(served.Trust) == 0 {
+		if len(served.Trust) == 0 || !served.Members {
 			t.Errorf("%s cannot verify others", server)
 		}
 	}
@@ -177,6 +177,32 @@ func TestUpgradeVerifiesOnlyWhenAllPodsHaveCertificates(t *testing.T) {
 	if len(servedOf(t, c, "db").Trust) == 0 || mode() != "verify-ca" || !strings.Contains(pooler(), "server_tls_sslmode = verify-full\n") {
 		t.Error("connections are not verified after the upgrade")
 	}
+
+	// The CAs need time to get into the pods. Until then, no Patroni may start with TLS.
+	if servedOf(t, c, "db").Members {
+		t.Error("other members do not have the CA yet")
+	}
+	again := func() time.Duration {
+		state, err := r.reconcileTLS(t.Context(), get(t, c, "db", &bestgresv1.BGCluster{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.wait
+	}
+	if wait := again(); wait == 0 || wait > time.Minute {
+		t.Errorf("looks again after %v", wait)
+	}
+	for _, server := range []string{"db", "db-pooler"} {
+		secret := get(t, c, servedSecretName(server), &corev1.Secret{})
+		secret.Annotations[trustAddedAnnotation] = time.Now().Add(-certs.SpreadTime).UTC().Format(time.RFC3339)
+		if err := c.Update(t.Context(), secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again()
+	if wait := again(); !servedOf(t, c, "db").Members || wait != 0 {
+		t.Errorf("Patroni never gets TLS, or the operator does not rest: %v", wait)
+	}
 }
 
 func shardedMember(name, role, group string) *bestgresv1.BGCluster {
@@ -199,6 +225,9 @@ func TestMembersOfAShardedClusterVerifyEachOther(t *testing.T) {
 	reconcileOnce(t, r, "sh-worker-0")
 	if len(servedOf(t, c, "sh-coordinator").Trust) > 0 {
 		t.Error("the coordinator would refuse the worker, which has no certificate yet")
+	}
+	if servedOf(t, c, "sh-worker-0").Members {
+		t.Error("the coordinator could not call the Patroni of the worker")
 	}
 	if err := c.Delete(t.Context(), oldPod); err != nil {
 		t.Fatal(err)

@@ -7,9 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -556,12 +554,5 @@ func readArchiverStats() (archiverStats, error) {
 
 // isPatroniPrimary asks Patroni whether this pod holds the leader lock.
 func isPatroniPrimary() bool {
-	httpClient := &http.Client{Timeout: 5 * time.Second}
-	resp, err := httpClient.Get("http://localhost:8008/primary")
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode == http.StatusOK
+	return patroniAnswersOK("/primary")
 }

@@ -97,6 +97,30 @@ sql sh-coordinator postgres "$SHARDED" require "CREATE TABLE d (id int PRIMARY K
 [[ "$(sql sh-coordinator postgres "$SHARDED" require "SELECT current_setting('citus.node_conninfo') LIKE '%sslmode=verify-ca%', (SELECT count(*) FROM d)")" == "t|100" ]] || fail "shards are not verified"
 [[ "$(sql sh-worker-0 postgres "$SHARDED" require "SELECT bool_and(ssl) FROM pg_stat_activity JOIN pg_stat_ssl USING (pid) WHERE application_name LIKE 'citus_internal%'")" == t ]] || fail "shard connections are not encrypted"
 
+step "Patroni's API is encrypted, needs a password, and members verify each other"
+# api <port> <path>: the answer to a request without a password, from outside of the pod
+api() { kubectl get --raw "/api/v1/namespaces/default/pods/$1/proxy/$2" 2>&1 || true; }
+patroni_of() { kubectl exec "$1" -c db -- /opt/patroni/bin/python -c "$2"; }
+for path in patroni config cluster history metrics; do
+  [[ "$(api https:db-0:8009 $path)" == *"provide credentials"* ]] || fail "/$path is readable: $(api https:db-0:8009 $path)"
+  [[ "$(api db-0:8008 $path)" == *"could not find"* ]] || fail "/$path is readable on the port for health checks"
+done
+[[ -z "$(api db-0:8008 readiness)" ]] || fail "the health check says more than the status: $(api db-0:8008 readiness)"
+member_call='
+import sys
+from patroni.config import Config
+from patroni.request import PatroniRequest
+config = Config("/run/postgresql/patroni.yaml")
+if sys.argv[1:]: config.get("ctl")["cacert"] = sys.argv[1]
+members = PatroniRequest(config)
+print(members.request("GET", "https://PEER:8009/patroni", retries=0).status)'
+other="$(kubectl get pod db-1 -o 'jsonpath={.status.podIP}')"
+[[ "$(patroni_of db-0 "${member_call/PEER/$other}")" == 200 ]] || fail "members cannot call each other"
+patroni_of db-0 "import subprocess; subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=x', '-keyout', '/tmp/x.key', '-out', '/tmp/other.crt'], check=True, env={'OPENSSL_CONF': '/dev/null', 'PATH': '/usr/bin'}, stderr=subprocess.DEVNULL)"
+[[ "$(patroni_of db-0 "import sys; sys.argv.append('/tmp/other.crt')${member_call/PEER/$other}" 2>&1)" == *"certificate verify failed"* ]] || fail "a member accepts a certificate from another CA"
+kubectl exec db-0 -c db -- patronictl restart db db-1 --force | grep -q "Success: restart on member db-1" || fail "patronictl does not reach the other member"
+wait_for 60 t replication_mode
+
 step "A new CA reaches everything without failed connections and without restarts"
 uids() { kubectl get pods -l 'application=spilo' -o 'jsonpath={.items[*].metadata.uid} {.items[*].status.containerStatuses[0].restartCount}'; kubectl get pods -l bgcluster.bestgres.io/pooler -o 'jsonpath={.items[*].metadata.uid}'; }
 before="$(uids)" old="$(serial db) $(serial db-pooler)"

@@ -6,13 +6,13 @@ import (
 	"encoding/csv"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"bestgres/monitoring"
 	"bestgres/pgbouncer"
 	"bestgres/topology"
 
@@ -177,8 +177,5 @@ func parseRows(output string) ([]map[string]string, error) {
 func serveMetrics() {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(&collector{show: show})
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 5}))
-	server := &http.Server{Addr: fmt.Sprintf(":%d", topology.MetricsPort), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("Metrics: %v", server.ListenAndServe())
+	monitoring.Serve(topology.MetricsPort, promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 5}))
 }

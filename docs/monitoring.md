@@ -37,7 +37,7 @@ A `BGShardedCluster` has `Ready`, `Available` and `Audited` too, and its message
 
 ## Metrics and alerts
 
-Every database and pooler pod serves Prometheus metrics on port 9187. They come from the controller that already runs there, so there is no exporter image to scan or mirror. Patroni's own metrics are on port 8008, and the operator's on port 8080, all under `/metrics`.
+Every database and pooler pod serves Prometheus metrics on port 9187. They come from the controller that already runs there, so there is no exporter image to scan or mirror. They include Patroni's own. The operator has its metrics on port 8080. All are under `/metrics`, with TLS and a password.
 
 With the Prometheus operator, the chart sets up scraping and the alerts:
 
@@ -52,7 +52,18 @@ The last line lets the namespace of your Prometheus, here `monitoring`, reach th
 
 If your Prometheus selects these resources by label, set `metrics.labels`, for example to `{release: kube-prometheus-stack}`.
 
-Without the Prometheus operator, set `networkPolicy.monitoring` too, scrape the ports above and use [alerts.yaml](../go/deploy/helm/bestgres-operator/files/alerts.yaml) as a rule file. The alerts expect the labels `namespace` and `pod`. Leave out pods with the label `bgrestoredrill.bestgres.io/name`, which are the temporary databases of restore drills.
+Without the Prometheus operator, set `networkPolicy.monitoring` too, and scrape the ports above with the login and the CA from the Secret `bestgres-metrics`, which the operator creates in its namespace:
+
+```yaml
+# in each entry of scrape_configs, with the Secret mounted at /etc/bestgres-metrics
+scheme: https
+basic_auth: {username_file: /etc/bestgres-metrics/username, password_file: /etc/bestgres-metrics/password}
+tls_config: {ca_file: /etc/bestgres-metrics/ca.crt, server_name: bestgres-metrics}
+```
+
+To change the password, edit the Secret, or remove the key `password` to get a new one. The pods notice within about two minutes. All pods have the same certificate, which the operator renews.
+
+Use [alerts.yaml](../go/deploy/helm/bestgres-operator/files/alerts.yaml) as a rule file. The alerts expect the labels `namespace` and `pod`. Leave out pods with the label `bgrestoredrill.bestgres.io/name`, which are the temporary databases of restore drills.
 
 | Metrics | What they show |
 |---|---|
@@ -65,4 +76,4 @@ Without the Prometheus operator, set `networkPolicy.monitoring` too, scrape the 
 
 The alerts cover clusters without a primary or with missing instances, failing archiving and backups, backups that are missing or not locked, restore drills that fail or do not happen, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
-The metrics contain the names of databases, but no data or queries. They have no password, so only what you list in `networkPolicy.monitoring` can read them.
+The metrics contain the names of databases, but no data or queries. Reading them takes the password, and access through `networkPolicy.monitoring`.

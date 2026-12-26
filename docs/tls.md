@@ -62,7 +62,11 @@ Set `spec.tls` on the `BGShardedCluster`, for all members. The CA for clients is
 | Pooler to database | Verified with `verify-full` |
 | Replication, `pg_rewind`, and Citus nodes to each other | Verified with `verify-ca` |
 | Jobs for vacuum, repack and benchmark | Verified with `verify-full` |
-| Patroni's API on port 8008, and metrics on ports 9187 and 8080 | **Not encrypted.** They carry no table data. Calls that change the cluster need a password, which is sent unencrypted and is not one of the database |
+| Patroni's API on port 8009 | Verified with the CA. Needs a password, also for reading |
+| Metrics on ports 9187 and 8080 | TLS and a password required. Prometheus can verify the certificate, see [monitoring](./monitoring.md#metrics-and-alerts) |
+| Health checks on port 8008 | **Not encrypted.** They answer with a status code only |
+
+Patroni's API is only for the instances and `patronictl`. All instances of a cluster, or of a sharded cluster, need to reach each other on port 8009. Port 8008 is for the kubelet and for load balancers.
 
 ## Renewal
 
@@ -93,8 +97,10 @@ Clients without TLS cannot connect any more once their instance was updated. To 
 SELECT usename, application_name, client_addr FROM pg_stat_activity JOIN pg_stat_ssl USING (pid) WHERE client_addr IS NOT NULL AND NOT ssl;
 ```
 
-If you need time for them, apply the new CRDs and set `tls.mode: optional` before you upgrade the operator. Instances start to verify each other when all of them have been updated.
+Prometheus needs a login for the metrics from then on. The chart sets that up with `metrics.podMonitor.enabled`. For other setups see [monitoring](./monitoring.md#metrics-and-alerts).
+
+If you need time for clients without TLS, apply the new CRDs and set `tls.mode: optional` before you upgrade the operator. Instances start to verify each other when all of them have been updated, and Patroni's API starts to encrypt about 5 minutes later. No restart is needed for that.
 
 ## Other images
 
-Images with `runAsRoot`, such as Spilo, keep the self-signed certificate that they create. Spilo refuses plaintext as well, but nobody can verify its certificate, and `tls.mode`, `tls.issuerRef` and `tls.secretName` do not apply to it.
+Images with `runAsRoot`, such as Spilo, keep the self-signed certificate that they create. Spilo refuses plaintext as well, but nobody can verify its certificate, and `tls.mode`, `tls.issuerRef`, `tls.vault` and `tls.secretName` do not apply to it. Its Patroni API stays on port 8008, without encryption and without a password.

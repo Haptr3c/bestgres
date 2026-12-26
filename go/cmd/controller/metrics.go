@@ -4,21 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
+	"bestgres/monitoring"
 	"bestgres/topology"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 const (
 	dataVolume = "/home/postgres/pgdata"
-	// metricsMinInterval protects the database from frequent scrapes, because /metrics is not protected
+	// metricsMinInterval protects the database from frequent scrapes
 	metricsMinInterval = 5 * time.Second
 	metricsTimeout     = 8 * time.Second
 	// Measuring the size of a database looks at every file, which is slow for very large ones
@@ -310,9 +317,32 @@ func boolValue(value bool) float64 {
 func serveMetrics(collector prometheus.Collector) {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collector)
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 5}))
-	server := &http.Server{Addr: fmt.Sprintf(":%d", topology.MetricsPort), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	// The database matters more than its metrics
-	log.Printf("Metrics: %v", server.ListenAndServe())
+	all := prometheus.Gatherers{registry, prometheus.GathererFunc(patroniMetrics)}
+	monitoring.Serve(topology.MetricsPort, promhttp.HandlerFor(all, promhttp.HandlerOpts{MaxRequestsInFlight: 5, ErrorHandling: promhttp.ContinueOnError}))
+}
+
+// patroniMetrics are nothing if Patroni does not answer. bestgres_pg_up tells about that.
+func patroniMetrics() ([]*dto.MetricFamily, error) {
+	response, err := getPatroni(context.Background(), "/metrics", metricsTimeout/2)
+	if err != nil {
+		return nil, nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	return parseMetrics(response.Body)
+}
+
+func parseMetrics(text io.Reader) ([]*dto.MetricFamily, error) {
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	byName, err := parser.TextToMetricFamilies(text)
+	if err != nil {
+		return nil, fmt.Errorf("reading the metrics of Patroni: %w", err)
+	}
+	families := []*dto.MetricFamily{}
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		families = append(families, byName[name])
+	}
+	return families, nil
 }
