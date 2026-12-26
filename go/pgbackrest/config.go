@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -145,6 +147,15 @@ var citusFence = []string{
 	"--recovery-option=citus.node_connection_timeout=1000",
 }
 
+// drillFence keeps a temporary copy of a database from doing the work of its source. These settings win
+// over those that ALTER SYSTEM made in the source. A subscription that is active in the copy would take
+// changes from the publisher that the source then never gets.
+var drillFence = []string{
+	"--archive-mode=off",
+	"--recovery-option=max_logical_replication_workers=0",
+	"--recovery-option=cron.launch_active_jobs=off",
+}
+
 // RestoreCommand is the command Patroni runs in place of initdb.
 //
 // A member of a sharded cluster comes back with the addresses and password of the source's
@@ -152,17 +163,24 @@ var citusFence = []string{
 // to roll back transactions it does not know. So it starts with connections between members
 // blocked. post_init.py in the database image removes the old addresses, and the controller in the
 // pod lifts the block when Patroni is done.
-func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
+func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
 	if sharded {
 		args = append(args, citusFence...)
 	}
+	if drill {
+		args = append(args, drillFence...)
+	}
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)
 	}
+	if spec.RepositoryTime != nil {
+		// pgBackRest wants the repository to be named with it, and passes both on to restore_command
+		args = append(args, "--repo=1", `"--repo-target-time=`+formatTime(spec.RepositoryTime)+`"`)
+	}
 	switch {
 	case spec.TargetTime != nil:
-		args = append(args, "--type=time", `"--target=`+spec.TargetTime.UTC().Format("2006-01-02 15:04:05")+`+00"`)
+		args = append(args, "--type=time", `"--target=`+formatTime(spec.TargetTime)+`"`)
 	case spec.TargetName != "":
 		args = append(args, "--type=name", "--target="+spec.TargetName)
 	case spec.TargetLSN != "":
@@ -177,6 +195,10 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded bool) string {
 	return strings.Join(append(args, "restore"), " ")
 }
 
+func formatTime(t *metav1.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05") + "+00"
+}
+
 // ArchivePushCommand is PostgreSQL's archive_command.
 func ArchivePushCommand() string {
 	return "pgbackrest --stanza=" + Stanza + ` archive-push "%p"`
@@ -185,6 +207,24 @@ func ArchivePushCommand() string {
 // ArchiveGetCommand is the restore_command that lets a lagging replica catch up.
 func ArchiveGetCommand() string {
 	return "pgbackrest --stanza=" + Stanza + ` archive-get %f "%p"`
+}
+
+// S3Keys reads the credentials back from a rendered configuration. Both are empty when the instance
+// role is used.
+func S3Keys(conf string) (id, secret string) {
+	for _, line := range strings.Split(conf, "\n") {
+		if value, ok := strings.CutPrefix(line, "repo1-s3-key="); ok {
+			id = value
+		} else if value, ok := strings.CutPrefix(line, "repo1-s3-key-secret="); ok {
+			secret = value
+		}
+	}
+	return id, secret
+}
+
+// ManifestKey is the object that holds the manifest of a backup. It is written once.
+func ManifestKey(repositoryPath, label string) string {
+	return repositoryPath + "/backup/" + Stanza + "/" + label + "/backup.manifest"
 }
 
 type config struct {
@@ -225,6 +265,9 @@ func (c *config) repository(repo bestgresv1.BackupRepository, path string, creds
 	} else {
 		c.set("repo1-s3-key-type", "auto")
 	}
+	if repo.S3.KMSKeyID != "" {
+		c.set("repo1-s3-kms-key-id", repo.S3.KMSKeyID)
+	}
 	if repo.S3.CASecret != "" {
 		c.set("repo1-storage-ca-file", ConfigDir+"/"+caKey)
 	}
@@ -247,4 +290,23 @@ func (c *config) render() (string, error) {
 	}
 	return "[global]\n" + strings.Join(c.lines, "\n") +
 		"\n\n[" + Stanza + "]\npg1-path=" + dataPath + "\npg1-user=postgres\n", nil
+}
+
+const (
+	// A WAL file name starts with the timeline, in hexadecimal
+	WALTimelineLength = 8
+	walNameLength     = 24
+)
+
+// WALArchived tells whether a WAL file is archived, given the name of the last file that was. WAL is
+// archived in order, but the last file can also be a timeline history or a backup label.
+func WALArchived(file, last string) (bool, error) {
+	if len(last) < walNameLength {
+		return false, nil
+	}
+	if last[:WALTimelineLength] != file[:WALTimelineLength] || strings.HasSuffix(last, ".partial") {
+		// The old primary may have been lost before it archived the file
+		return false, fmt.Errorf("there was a failover")
+	}
+	return last[:walNameLength] >= file[:walNameLength], nil
 }

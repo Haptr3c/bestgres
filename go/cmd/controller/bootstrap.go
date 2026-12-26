@@ -17,13 +17,13 @@ import (
 
 // startContainerCommand starts the main container command. The returned channel receives its
 // exit code. Termination signals are passed on, so that Patroni can shut Postgres down cleanly.
-func startContainerCommand(bgCluster *bestgresv1.BGCluster) <-chan int {
+func startContainerCommand(bgCluster *bestgresv1.BGCluster, reason *failureReason) <-chan int {
 	command := bgCluster.Spec.Image.Command
 	if len(command) == 0 {
 		log.Println("No command specified in BGCluster")
 		os.Exit(1)
 	}
-	exited, err := startCommand(command, bgCluster.Spec.Image.WorkingDir)
+	exited, err := startCommand(command, bgCluster.Spec.Image.WorkingDir, reason)
 	if err != nil {
 		log.Printf("Error starting command: %v", err)
 		os.Exit(1)
@@ -32,11 +32,13 @@ func startContainerCommand(bgCluster *bestgresv1.BGCluster) <-chan int {
 	return exited
 }
 
-func startCommand(command []string, workingDir string) (<-chan int, error) {
+func startCommand(command []string, workingDir string, reason *failureReason) (<-chan int, error) {
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = workingDir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = reason.watch(os.Stdout)
+	cmd.Stderr = reason.watch(os.Stderr)
+	// Processes that it leaves behind can keep an output open that is watched
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	signals := make(chan os.Signal, 1)

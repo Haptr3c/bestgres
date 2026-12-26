@@ -52,6 +52,11 @@ kubectl wait --for=condition=Ready bgcluster/ha --timeout=120s
 kubectl wait --for=condition=Available bgcluster/ha --timeout=10s
 [[ "$(field bgcluster ha '{.status.phase} {.status.primary}')" == "Ready $(kubectl get pod -l bgcluster.bestgres.io/name=ha,role=master -o 'jsonpath={.items[0].metadata.name}')" ]] || fail "wrong status"
 
+step "Connections without encryption are refused"
+[[ "$(sql ha "$HA_PASSWORD" "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")" == t ]] || fail "connections are not encrypted"
+plaintext="$(kubectl exec client -- env PGPASSWORD="$HA_PASSWORD" PGCONNECT_TIMEOUT=5 PGSSLMODE=disable psql -h ha -U postgres -d postgres -w -Atqc "SELECT 1" 2>&1 || true)"
+[[ "$plaintext" == *"no encryption"* ]] || fail "expected a refusal, but got: $plaintext"
+
 step "The status explains what is wrong"
 kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
@@ -119,6 +124,15 @@ after="$(pod_uids ha)"
 [[ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ]] || fail "a pod was not restarted"
 wait_for 60 20 sql ha "$HA_PASSWORD" "SELECT count(*) FROM t"
 
+step "The pods of a cluster may only change what belongs to it"
+may() { kubectl auth can-i "$1" "$2" --subresource="${3:-}" --as="system:serviceaccount:$(field serviceaccount ha '{.metadata.namespace}'):ha" 2>/dev/null || true; }
+[[ "$(may patch pod/ha-0) $(may patch configmap/ha-leader)" == "yes yes" ]] || fail "Patroni cannot do its work"
+for object in pod/client pod/other-0 configmap/other-leader configmap/ha-postgres-config bgbackup/other; do
+  for verb in patch update delete; do
+    [[ "$(may $verb $object)" == no ]] || fail "a database pod may $verb $object"
+  done
+done
+
 step "Failover: writes work after the primary is gone"
 kubectl delete pod -l bgcluster.bestgres.io/name=ha,role=master --wait=false
 sleep 5
@@ -164,8 +178,10 @@ again() {
   before="$(password "$3")"
   kubectl delete "$1" "$2"
   kubectl apply -f - <<<"{\"apiVersion\": \"bestgres.io/v1\", \"kind\": \"$(kubectl get crd "$1s.bestgres.io" -o 'jsonpath={.spec.names.kind}')\", \"metadata\": {\"name\": \"$2\"}, \"spec\": $spec}"
-  changed() { local now; now="$(password "$2")"; [[ -n "$now" && "$now" != "$1" ]] && echo yes; }
-  wait_for 300 yes changed "$before" "$3"
+  # The operator can still create a Secret for the deleted resource, which Kubernetes then removes
+  is_new() { [[ "$(field secret "$3" '{.metadata.ownerReferences[0].uid}')" == "$(field "$1" "$2" '{.metadata.uid}')" ]] && echo yes; }
+  wait_for 300 yes is_new "$1" "$2" "$3"
+  [[ "$(password "$3")" != "$before" ]] || fail "the Secret has the old password"
 }
 again bgcluster ha ha
 HA_PASSWORD="$(password ha)"
@@ -312,5 +328,10 @@ SH_PASSWORD="$(password sh-credentials)"
 wait_for 180 1001 rows
 wait_for 180 ok sql sh-coordinator "$SH_PASSWORD" "INSERT INTO d VALUES (1002) RETURNING 'ok'"
 wait_for 300 2 field bgcluster sh-worker-0 '{.status.readyInstances}'
+
+step "The pods have all the permissions that they use"
+for pod in $(kubectl get pods -l application=spilo -o name); do
+  if kubectl logs "$pod" --all-containers | grep -i "forbidden"; then fail "$pod misses a permission"; fi
+done
 
 echo; echo "All end-to-end checks passed"

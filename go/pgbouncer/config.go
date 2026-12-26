@@ -54,22 +54,28 @@ func OtherUser(user string) string {
 // Options are settings that do not come from the PoolerSpec
 type Options struct {
 	// User is User or SecondUser
-	User         string
+	User string
+	// SingleSignOn lets users log in with client certificates
 	SingleSignOn bool
 	// PlaintextAllowed lets clients connect without TLS
 	PlaintextAllowed bool
 	// VerifyServer is false as long as not all instances have a certificate that can be verified
 	VerifyServer bool
+	// Audited shows the addresses of the clients to the database, in application_name
+	Audited bool
 }
 
 // Config returns pgbouncer.ini. host is the Service of the primary.
 func Config(pooler *bestgresv1.PoolerSpec, host string, options Options) string {
-	clientMode, serverMode := "require", "require"
+	clientMode, serverMode, addHost := "require", "require", 0
 	if options.PlaintextAllowed {
 		clientMode = "prefer"
 	}
 	if options.VerifyServer {
 		serverMode = "verify-full\nserver_tls_ca_file = " + certs.TrustFile
+	}
+	if options.Audited {
+		addHost = 1
 	}
 	authentication := "auth_type = scram-sha-256"
 	if options.SingleSignOn {
@@ -118,10 +124,12 @@ tcp_keepintvl = 5
 tcp_keepcnt = 3
 tcp_user_timeout = 25000
 
+application_name_add_host = %d
+
 log_connections = 0
 log_disconnections = 0
 `, host, Port, options.User, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections, authentication,
-		ConfigDir, UsersKey, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode)
+		ConfigDir, UsersKey, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode, addHost)
 }
 
 // Rules returns the rules and the identities for users without a password. PgBouncer has no OAuth, so

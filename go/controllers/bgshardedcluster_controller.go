@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -203,10 +205,12 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		WorkerClusters:     workerClusters,
 		Message:            problem,
 		Standby:            bgShardedCluster.Status.Standby,
+		RestoreDrill:       bgShardedCluster.Status.RestoreDrill,
 		Conditions:         bgShardedCluster.Status.DeepCopy().Conditions,
 		Users:              users,
 	}
 	available := true
+	notAudited := []string{}
 	progressing := func(message string) {
 		if status.Message == "" {
 			status.Message = message
@@ -237,6 +241,14 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 		}
 		if !meta.IsStatusConditionTrue(member.Status.Conditions, bestgresv1.ConditionAvailable) {
 			available = false
+		}
+		if audited := meta.FindStatusCondition(member.Status.Conditions, bestgresv1.ConditionAudited); audited == nil {
+			notAudited = append(notAudited, name)
+		} else if audited.Status != metav1.ConditionTrue {
+			notAudited = append(notAudited, name+": "+audited.Message)
+			if audited.Reason == "NotRecording" && status.Message == "" {
+				status.Message = "audit logging does not work on " + audited.Message
+			}
 		}
 		for _, extension := range member.Status.Extensions {
 			if !extension.Ready && status.Message == "" {
@@ -287,6 +299,13 @@ func (r *BGShardedClusterReconciler) updateStatus(ctx context.Context, bgSharded
 	}
 	if status.Message == "" {
 		status.Message = userProblem(users)
+	}
+	if bgShardedCluster.Spec.Audit == nil {
+		meta.RemoveStatusCondition(&status.Conditions, bestgresv1.ConditionAudited)
+	} else if len(notAudited) > 0 {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAudited, false, "NotRecording", strings.Join(notAudited, "; "))
+	} else {
+		setCondition(&status.Conditions, bgShardedCluster.Generation, bestgresv1.ConditionAudited, true, "Recording", "")
 	}
 	status.Initialized = bgShardedCluster.Status.Initialized || status.Status == shardedClusterReady
 	return r.setStatus(ctx, bgShardedCluster, status)

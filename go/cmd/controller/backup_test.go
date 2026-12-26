@@ -68,6 +68,7 @@ func newRunner(t *testing.T, repo *fakeRepository, objects ...client.Object) *ba
 		pod:        "main-0",
 		pgbackrest: repo.run,
 		archiver:   func() (archiverStats, error) { return archiverStats{LastArchived: 300, LastFailed: 50}, nil },
+		readConfig: func() string { return "" },
 		isPrimary:  func() bool { return true },
 	}
 }
@@ -250,5 +251,58 @@ func TestRepositoryAfterAnUpgrade(t *testing.T) {
 				t.Errorf("err = %v, upgraded = %v", err, upgraded)
 			}
 		})
+	}
+}
+
+func TestANewRepositoryIsPrepared(t *testing.T) {
+	repo := &fakeRepository{}
+	r := newRunner(t, repo)
+	config := "path=/old"
+	r.readConfig = func() string { return config }
+	created := func() (n int) {
+		if err := r.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range repo.calls {
+			if call == "stanza-create" {
+				n++
+			}
+		}
+		return n
+	}
+	created()
+	if n := created(); n != 1 {
+		t.Errorf("the repository was prepared %d times", n)
+	}
+	config = "path=/new"
+	if n := created(); n != 2 {
+		t.Errorf("after the path changed, repositories were prepared %d times", n)
+	}
+}
+
+func TestDeletedBackupsAreReportedWhileTheDatabaseIsIdle(t *testing.T) {
+	repo := &fakeRepository{}
+	r := newRunner(t, repo, newBackup("first", time.Minute, bestgresv1.BGBackupStatus{}))
+	r.archiver = func() (archiverStats, error) { return archiverStats{LastArchived: 300}, nil }
+	step := func() *bestgresv1.ClusterBackupStatus {
+		r.nextStatus = time.Time{}
+		if err := r.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return getStatus(t, r)
+	}
+	repo.fail = map[string]error{"backup": errors.New("no space")}
+	if status := step(); status.Message != "" {
+		t.Errorf("before the first backup: %q", status.Message)
+	}
+	repo.fail, r.retryAfter = nil, time.Time{}
+	if status := step(); status.Message != "" || status.LastBackup == "" {
+		t.Errorf("with a backup: %+v", status)
+	}
+	repo.backups = nil
+	for range 2 {
+		if status := step(); !strings.Contains(status.Message, "no backup in the repository any more") || status.EarliestRestoreTime != nil {
+			t.Errorf("after the backups were deleted: %+v", status)
+		}
 	}
 }

@@ -7,6 +7,10 @@ image:
 # Image of every cluster that does not set spec.image.tag. Changing it restarts those clusters.
 databaseImage: ghcr.io/haptr3c/bestgres/postgres:18.7-20261225.80.1
 
+# Use images in which FIPS 140-3 validated modules do the cryptography. This adds -fips to the tags of
+# both images above. Read docs/fips.md first, also for what stops working.
+fips: false
+
 # Secrets for a private registry, for example [{name: my-registry}]. Also used for database pods.
 imagePullSecrets: []
 

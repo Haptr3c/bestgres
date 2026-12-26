@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,12 +44,16 @@ type backupRunner struct {
 	pod         string
 	current     *bestgresv1.BGCluster // as read by the latest step
 	stanzaReady bool
+	// pgBackRest's configuration when the stanza was prepared. Another path or bucket needs a new one.
+	stanzaConfig string
 	retryAfter  time.Time
 	nextStatus  time.Time
 
 	// Replaced in tests
 	pgbackrest func(args ...string) (string, error)
 	archiver   func() (archiverStats, error)
+	readLock   func(ctx context.Context, bgCluster *bestgresv1.BGCluster, key string) (*objectLock, error)
+	readConfig func() string
 	isPrimary  func() bool
 }
 
@@ -59,6 +64,8 @@ func runBackupLoop(c client.Client, clusterName string) {
 		pod:        podName,
 		pgbackrest: runPgbackrest,
 		archiver:   readArchiverStats,
+		readLock:   readObjectLock,
+		readConfig: readBackupConfig,
 		isPrimary:  isPatroniPrimary,
 	}
 	for {
@@ -85,12 +92,14 @@ func (r *backupRunner) step(ctx context.Context) error {
 		return nil
 	}
 
-	if !r.stanzaReady {
+	config := r.readConfig()
+	if !r.stanzaReady || config != r.stanzaConfig {
+		r.stanzaReady = false
 		// Does nothing if the stanza exists, and fails if it belongs to a different database.
 		if err := r.prepareStanza(); err != nil {
 			return r.updateStatus(ctx, bgCluster, fmt.Sprintf("cannot prepare the backup repository: %v", err))
 		}
-		r.stanzaReady = true
+		r.stanzaReady, r.stanzaConfig = true, config
 		r.nextStatus = time.Time{}
 	}
 
@@ -103,6 +112,13 @@ func (r *backupRunner) step(ctx context.Context) error {
 		return r.updateStatus(ctx, bgCluster, "")
 	}
 	return nil
+}
+
+// readBackupConfig returns the mounted configuration, which Kubernetes updates a while after the
+// operator does. pgBackRest itself reports it if it cannot be read.
+func readBackupConfig() string {
+	conf, _ := os.ReadFile(filepath.Join(pgbackrest.ConfigDir, pgbackrest.ConfigKey))
+	return string(conf)
 }
 
 // prepareStanza prepares the repository for this database. After an upgrade to a new major version it
@@ -275,6 +291,7 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 		status.EarliestRestoreTime = old.EarliestRestoreTime
 		status.LastArchivedTime = old.LastArchivedTime
 		status.LastBackup = old.LastBackup
+		status.ObjectLock = old.ObjectLock
 	}
 
 	if problem == "" {
@@ -294,8 +311,20 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 		} else if n := len(info.Backup); n > 0 {
 			status.EarliestRestoreTime = unixTime(info.Backup[0].Timestamp.Stop)
 			status.LastBackup = info.Backup[n-1].Label
+			status.ObjectLock = r.checkObjectLock(ctx, bgCluster, info.Backup[0].Label, status.LastBackup)
 			if err := r.pruneScheduled(ctx, info); err != nil {
 				log.Printf("Backup: %v", err)
+			}
+		} else {
+			// pgBackRest does not call this an error, and archiving only fails at the next WAL
+			// segment, which an idle database may not write for hours.
+			lost, err := r.completedBefore(ctx)
+			if err != nil {
+				return err
+			}
+			if lost {
+				status.Message = "there is no backup in the repository any more, so this cluster cannot be restored to any moment. " +
+					"Someone may have deleted the backups, or the repository was changed and needs a new full backup"
 			}
 		}
 	}
@@ -315,6 +344,20 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 		return fmt.Errorf("%s", problem)
 	}
 	return nil
+}
+
+// completedBefore tells whether a backup of this cluster was ever completed.
+func (r *backupRunner) completedBefore(ctx context.Context) (bool, error) {
+	backups, err := r.listBackups(ctx)
+	if err != nil {
+		return false, err
+	}
+	for i := range backups {
+		if backups[i].Status.Phase == bestgresv1.BackupCompleted {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // pruneScheduled deletes scheduled BGBackups whose backup has expired from the repository.

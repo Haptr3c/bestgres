@@ -32,7 +32,8 @@ func newFakeClient(t *testing.T, objects ...client.Object) (client.Client, *runt
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&bestgresv1.BGCluster{}, &bestgresv1.BGDbOps{}, &bestgresv1.BGShardedCluster{}, &bestgresv1.BGShardedDbOps{}).
+		WithStatusSubresource(&bestgresv1.BGCluster{}, &bestgresv1.BGDbOps{}, &bestgresv1.BGShardedCluster{}, &bestgresv1.BGShardedDbOps{},
+			&bestgresv1.BGRestoreDrill{}, &bestgresv1.BGRestorePoint{}).
 		Build()
 	return c, scheme
 }

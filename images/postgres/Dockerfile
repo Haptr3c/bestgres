@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 #
-# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest, pg_repack
-# and PgBouncer.
+# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest, pgAudit,
+# pg_repack and PgBouncer.
 #
-# PostgreSQL, Citus, pgBackRest, pg_repack and PgBouncer are
+# PostgreSQL, Citus, pgBackRest, pgAudit, pg_repack and PgBouncer are
 # compiled with only the features we use.
 # The final image starts from scratch and holds a short list of Ubuntu LTS
 # packages, unpacked with their dpkg metadata so vulnerability scanners still
@@ -21,9 +21,13 @@ ARG CITUS_VERSION=14.4.1
 ARG CITUS_COMMIT=94c54d66c241023b4233bf4572cac6f2ed88c229
 ARG PGBACKREST_VERSION=2.60.2
 ARG PGBOUNCER_TAG=pgbouncer_1_26_2
+ARG PGAUDIT_VERSION=18.1
+ARG PGAUDIT_COMMIT=91b7db030d44c1b5585f851de1923eeec1b2d625
 ARG PG_REPACK_VERSION=1.5.3
 # pg_repack is only needed before PostgreSQL 19, which can do the same itself
 ARG WITH_PG_REPACK=yes
+# Only in the FIPS image, see the stage openssl-fips
+ARG FIPS_PROVIDER_VERSION=3.5.9
 
 ########################################################################
 FROM ${UBUNTU} AS base
@@ -48,7 +52,9 @@ ENV PATH=${PG_PREFIX}/bin:${PATH} \
 FROM base AS postgres
 ARG POSTGRES_TAG POSTGRES_COMMIT
 ADD --checksum=${POSTGRES_COMMIT} https://github.com/postgres/postgres.git#${POSTGRES_TAG} /src/postgres
+COPY patches/postgres-*.patch /src/patches/
 RUN cd /src/postgres \
+ && patch -p1 --fuzz=0 < /src/patches/postgres-scram-from-openssl.patch \
  && sed -i 's|^#define DEFAULT_PGSOCKET_DIR .*|#define DEFAULT_PGSOCKET_DIR "/run/postgresql"|' src/include/pg_config_manual.h \
  && grep -q '"/run/postgresql"' src/include/pg_config_manual.h \
  && ./configure --prefix="${PG_PREFIX}" \
@@ -93,10 +99,20 @@ RUN PKG_CONFIG_PATH="${PG_PREFIX}/lib/pkgconfig" \
 FROM base AS pgbouncer
 ARG PGBOUNCER_TAG
 ADD --checksum=b346c7d623d50fd0e681ef4b9fded0da249a2d78 https://github.com/pgbouncer/pgbouncer.git#${PGBOUNCER_TAG} /src/pgbouncer
-RUN meson setup /src/pgbouncer-build /src/pgbouncer \
+COPY patches/pgbouncer-*.patch /src/patches/
+RUN patch -d /src/pgbouncer -p1 --fuzz=0 < /src/patches/pgbouncer-crypto-from-openssl.patch \
+ && meson setup /src/pgbouncer-build /src/pgbouncer \
         -Dcares=disabled -Dldap=disabled -Dopenssl=enabled -Dpam=disabled -Dsystemd=disabled \
  && ninja -C /src/pgbouncer-build pgbouncer \
  && install -D -m 0755 /src/pgbouncer-build/pgbouncer /out/usr/bin/pgbouncer
+
+########################################################################
+# pgAudit. Only loaded in clusters that turn audit logging on.
+FROM postgres AS pgaudit
+ARG PGAUDIT_VERSION PGAUDIT_COMMIT
+ADD --checksum=${PGAUDIT_COMMIT} https://github.com/pgaudit/pgaudit.git#${PGAUDIT_VERSION} /src/pgaudit
+RUN make -s -C /src/pgaudit USE_PGXS=1 \
+ && make -s -C /src/pgaudit install USE_PGXS=1 DESTDIR=/out
 
 ########################################################################
 # pg_repack
@@ -138,6 +154,7 @@ RUN bash /src/build-rootfs.sh /src/packages.txt /rootfs
 COPY --from=citus /out/ /out/
 COPY --from=pgbackrest /out/ /out/
 COPY --from=pgbouncer /out/ /out/
+COPY --from=pgaudit /out/ /out/
 COPY --from=pgrepack /out/ /out/
 COPY --from=validator /out/ /out/
 COPY --from=patroni /opt/patroni/ /out/opt/patroni/
@@ -151,13 +168,13 @@ RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cp -a /out/. /rootfs/
 COPY rootfs/ /rootfs/
 # Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
-ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION WITH_PG_REPACK PGBOUNCER_TAG
+ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION WITH_PG_REPACK PGBOUNCER_TAG PGAUDIT_VERSION
 COPY sbom.cdx.json /src/
 RUN mkdir -p /rootfs/usr/share/sbom \
  && pgbouncer_version=${PGBOUNCER_TAG#pgbouncer_} \
  && if [ "${WITH_PG_REPACK}" != yes ]; then python3 -c 'import json; p = "/src/sbom.cdx.json"; s = json.load(open(p)); s["components"] = [c for c in s["components"] if c["name"] != "pg_repack"]; json.dump(s, open(p, "w"))'; fi \
  && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
-      -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" \
+      -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" -e "s/@PGAUDIT_VERSION@/${PGAUDIT_VERSION}/g" \
       -e "s/@PGBOUNCER_VERSION@/${pgbouncer_version//_/.}/g" -e "s/@PGBOUNCER_TAG@/${PGBOUNCER_TAG}/g" /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
 
 RUN chmod 0755 /rootfs/launch.sh \
@@ -166,7 +183,32 @@ RUN chmod 0755 /rootfs/launch.sh \
  && bash /src/build-rootfs.sh --check /rootfs
 
 ########################################################################
-FROM scratch
+# The OpenSSL FIPS Provider, FIPS 140-3 certificate 5586. The certificate covers this version only,
+# built from the unmodified release with the commands in section 11 of its security policy. So do not
+# update it with OpenSSL, set compiler flags, or strip it. See docs/fips.md.
+FROM base AS openssl-fips
+ARG FIPS_PROVIDER_VERSION
+ADD --checksum=sha256:603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a https://github.com/openssl/openssl/releases/download/openssl-${FIPS_PROVIDER_VERSION}/openssl-${FIPS_PROVIDER_VERSION}.tar.gz /src/openssl.tar.gz
+COPY fips/ /src/fips/
+RUN unset CFLAGS LDFLAGS \
+ && mkdir /src/openssl \
+ && tar -xzf /src/openssl.tar.gz -C /src/openssl --strip-components=1 \
+ && cd /src/openssl \
+ && ./Configure enable-fips \
+ && make -s -j"$(nproc)" install_fips
+# -pedantic turns on every check that approved mode needs, and self-tests each time a program loads
+# the module. Without the latter, the file would hold the result of a self-test on this machine.
+RUN modules=/out/usr/lib/$(gcc -dumpmachine)/ossl-modules \
+ && mkdir -p "$modules" /out/etc/ssl /out/usr/share/sbom \
+ && cp "$(find /usr/local -name fips.so)" "$modules/" \
+ && LD_LIBRARY_PATH=/src/openssl /src/openssl/apps/openssl fipsinstall -pedantic \
+      -module "$modules/fips.so" -out /out/etc/ssl/fipsmodule.cnf \
+ && ! grep -q install-status /out/etc/ssl/fipsmodule.cnf \
+ && cp /src/fips/openssl.cnf /out/etc/ssl/openssl.cnf \
+ && sed "s/@VERSION@/${FIPS_PROVIDER_VERSION}/g" /src/fips/sbom.cdx.json > /out/usr/share/sbom/openssl-fips-provider.cdx.json
+
+########################################################################
+FROM scratch AS standard
 COPY --from=rootfs /rootfs/ /
 ARG PG_MAJOR
 ENV PG_MAJOR=${PG_MAJOR} \
@@ -182,3 +224,13 @@ VOLUME /home/postgres/pgdata
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/launch.sh"]
 CMD ["init"]
+
+########################################################################
+# --target fips: the same image, where OpenSSL has no other cryptography than the FIPS provider
+FROM standard AS fips
+COPY --from=openssl-fips /out/ /
+ENV BESTGRES_FIPS=1
+
+########################################################################
+# The last stage is the default
+FROM standard

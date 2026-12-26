@@ -47,6 +47,8 @@ kubectl delete pod "$old" --wait=false
 new_primary() { local p; p="$(primary src)"; [[ -n "$p" && "$p" != "$old" ]] && echo yes; }
 wait_for 120 yes new_primary
 wait_for 60 one,two,three rows src
+# It holds the leader lock, and answers queries, shortly before the promotion is complete
+wait_for 60 f sql src "SELECT pg_is_in_recovery()"
 sql src "INSERT INTO t (name) VALUES ('four')"
 backup src-after-failover src differential
 wait_for 180 Completed field bgbackup src-after-failover '{.status.phase}'

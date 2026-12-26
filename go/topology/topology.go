@@ -22,6 +22,8 @@ const (
 	BootstrapErrorAnnotation = "bgcluster.bestgres.io/bootstrap-error"
 	// LoginErrorAnnotation on a pod says why logins with certificates or OAuth do not work there
 	LoginErrorAnnotation = "bgcluster.bestgres.io/login-error"
+	// AuditAnnotation on a pod with audit logging is audit.Active, or why it does not work
+	AuditAnnotation = "bgcluster.bestgres.io/audit"
 	// ClusterGenerationAnnotation on a StatefulSet is the generation of the BGCluster it was made from
 	ClusterGenerationAnnotation = "bgcluster.bestgres.io/generation"
 	// GroupLabel is the label Patroni uses to tell Citus groups with the same scope apart

@@ -67,6 +67,11 @@ func (r *BGClusterReconciler) reconcileStatefulSet(ctx context.Context, bgCluste
 	if sts.Spec.Replicas, err = r.nextReplicas(ctx, bgCluster, foundSts); err != nil {
 		return err
 	}
+	if *sts.Spec.Replicas < ptr.Deref(foundSts.Spec.Replicas, 1) {
+		if _, err := r.holdDisruptionBudget(ctx, bgCluster); err != nil {
+			return err
+		}
+	}
 	if err := r.updateStatefulSet(ctx, sts, foundSts); err != nil {
 		return err
 	}
@@ -239,6 +244,17 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 		template.Annotations[restartedAtAnnotation] = restartedAt
 	}
 
+	claims := r.createVolumeClaimTemplates(bgCluster)
+	if isRestoreDrill(bgCluster) {
+		for i := range claims {
+			claims[i].Labels = map[string]string{bestgresv1.RestoreDrillLabel: bgCluster.Labels[bestgresv1.RestoreDrillLabel]}
+		}
+		for i := range template.Spec.Containers {
+			// The drill reports why a restore failed. The controller in the pod writes that down if it knows it
+			template.Spec.Containers[i].TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
+		}
+	}
+
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        bgCluster.Name,
@@ -259,7 +275,7 @@ func (r *BGClusterReconciler) createStatefulSetObject(bgCluster *bestgresv1.BGCl
 				MatchLabels: labelsForBGCluster(bgCluster),
 			},
 			Template:             template,
-			VolumeClaimTemplates: r.createVolumeClaimTemplates(bgCluster),
+			VolumeClaimTemplates: claims,
 		},
 	}
 }
@@ -301,7 +317,7 @@ func (r *BGClusterReconciler) createMainContainer(bgCluster *bestgresv1.BGCluste
 		Ports:           r.createContainerPorts(),
 		Command:         []string{"/app/controller"},
 		VolumeMounts:    slices.Concat(r.createVolumeMounts(bgCluster), backupVolumeMounts(bgCluster), extensionVolumeMounts(bgCluster), authenticationVolumeMounts(bgCluster)),
-		Env:             slices.Concat(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster), authenticationEnv(bgCluster)),
+		Env:             slices.Concat(r.createEnvironmentVariables(bgCluster), extensionEnv(bgCluster), auditEnv(bgCluster), authenticationEnv(bgCluster)),
 		// Patroni reports ready for a running primary and for a replica that is streaming
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{
@@ -507,6 +523,9 @@ func (r *BGClusterReconciler) getLabelsAndAnnotations(bgCluster *bestgresv1.BGCl
 
 	if bgCluster.Labels["bgcluster.bestgres.io/role"] != "" {
 		labels["bgcluster.bestgres.io/role"] = bgCluster.Labels["bgcluster.bestgres.io/role"]
+	}
+	if isRestoreDrill(bgCluster) {
+		labels[bestgresv1.RestoreDrillLabel] = bgCluster.Labels[bestgresv1.RestoreDrillLabel]
 	}
 
 	return labels

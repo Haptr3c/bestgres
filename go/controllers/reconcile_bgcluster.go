@@ -34,10 +34,8 @@ const (
 
 func (r *BGShardedClusterReconciler) reconcileCoordinator(ctx context.Context, sharded *bestgresv1.BGShardedCluster) error {
 	spec := sharded.Spec.Coordinator
-	spec.Extensions = sharded.Spec.Extensions
+	spec.Extensions, spec.Audit, spec.TLS, spec.Users = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users
 	spec.Authentication = sharded.Spec.Authentication
-	spec.Users = sharded.Spec.Users
-	spec.TLS = sharded.Spec.TLS
 	if restoring(sharded) {
 		spec.Restore = &sharded.Spec.Restore.Coordinator
 	}
@@ -66,10 +64,8 @@ func (r *BGShardedClusterReconciler) reconcileWorkers(ctx context.Context, shard
 			}
 		}
 		spec := sharded.Spec.Workers
-		spec.Extensions = sharded.Spec.Extensions
+		spec.Extensions, spec.Audit, spec.TLS, spec.Users = sharded.Spec.Extensions, sharded.Spec.Audit, sharded.Spec.TLS, sharded.Spec.Users
 		spec.Authentication = sharded.Spec.Authentication
-		spec.Users = sharded.Spec.Users
-		spec.TLS = sharded.Spec.TLS
 		// More workers than the source had start empty
 		if restoring(sharded) && index < len(sharded.Spec.Restore.Workers) {
 			spec.Restore = &sharded.Spec.Restore.Workers[index]
@@ -245,6 +241,9 @@ func (r *BGShardedClusterReconciler) reconcileMember(ctx context.Context, sharde
 				Annotations: map[string]string{topology.DatabaseAnnotation: sharded.Spec.GetDatabase()},
 			},
 			Spec: spec,
+		}
+		if isRestoreDrill(sharded) {
+			member.Labels[bestgresv1.RestoreDrillLabel] = sharded.Labels[bestgresv1.RestoreDrillLabel]
 		}
 		if err := ctrl.SetControllerReference(sharded, member, r.Scheme); err != nil {
 			return err

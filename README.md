@@ -11,7 +11,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
-- **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule.
+- **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule. [Restore drills](docs/backup.md#restore-drills) prove regularly that the backups work.
 - **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
 
 Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
@@ -95,7 +95,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [database users and password rotation](docs/users.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [tamper-proof backups](docs/backup-protection.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [database users and password rotation](docs/users.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -149,13 +149,25 @@ Let people and applications log in with tokens from your identity provider or wi
 
 Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
 
+## Audit logging
+
+Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. See [Audit logging](./docs/audit.md).
+
 ## Network access
 
 By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
 
+## FIPS 140-3
+
+`fips: true` in the chart switches to images in which FIPS 140-3 validated modules do the cryptography. See [what this covers and what it does not](./docs/fips.md).
+
 ## Extensions
 
 Add pgvector, PostGIS or your own extensions to a cluster as images that are mounted next to the database, without rebuilding the database image. This needs Kubernetes 1.35 or later. See [the guide](./docs/extensions.md).
+
+## Security
+
+Report a vulnerability as described in the [security policy](./SECURITY.md). The [threat model](./docs/security/threat-model.md) says what Bestgres protects against and what it does not. For audits, [the list of controls](./docs/security/controls.md) relates it to CIS, STIG, SOC 2, HIPAA and PCI DSS, with the gaps. Bestgres itself is not certified for any of them.
 
 ## Testing
 
@@ -227,6 +239,7 @@ make test
 - [x] add controller handling for replicas of sharded clusters
 - [x] add database users, password rotation and external secret stores ([guide](./docs/users.md))
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
+- [x] add audit logging ([guide](./docs/audit.md))
 
 Prompt:
 

@@ -8,7 +8,7 @@
 - name: OPERATOR_IMAGE
   value: {{ include "operatorImage" . }}
 - name: DATABASE_IMAGE
-  value: {{ .Values.databaseImage | quote }}
+  value: {{ include "databaseImage" . }}
 - name: NETWORK_POLICY
   value: {{ .Values.networkPolicy | toJson | quote }}
 {{- with .Values.imagePullSecrets }}

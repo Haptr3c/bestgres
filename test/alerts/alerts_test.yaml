@@ -104,6 +104,22 @@ tests:
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresCertificateEndsSoon", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="late"}', value: 1}]}
 
+- name: restore drills that work, fail, and do not happen
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_restore_drill_failed{namespace="n", bgcluster="fine"}', values: '0x120'}
+  - {series: 'bestgres_cluster_restore_drill_overdue{namespace="n", bgcluster="fine"}', values: '0x120'}
+  - {series: 'bestgres_cluster_restore_drill_failed{namespace="n", bgcluster="broken"}', values: '1x120'}
+  - {series: 'bestgres_cluster_restore_drill_overdue{namespace="n", bgcluster="broken"}', values: '0x120'}
+  - {series: 'bestgres_sharded_cluster_restore_drill_failed{namespace="n", bgshardedcluster="stuck"}', values: '0x120'}
+  - {series: 'bestgres_sharded_cluster_restore_drill_overdue{namespace="n", bgshardedcluster="stuck"}', values: '1x120'}
+  promql_expr_test:
+  - expr: 'count by (alertname, bgcluster, bgshardedcluster) (ALERTS{alertstate="firing"})'
+    eval_time: 90m
+    exp_samples:
+    - {labels: '{alertname="BestgresRestoreDrillFailed", bgcluster="broken"}', value: 1}
+    - {labels: '{alertname="BestgresRestoreDrillOverdue", bgshardedcluster="stuck"}', value: 1}
+
 - name: archiving fails, but only matters while the database runs
   interval: 1m
   input_series:
@@ -113,6 +129,24 @@ tests:
   - {series: 'bestgres_cluster_available{namespace="n", bgcluster="stopped"}', values: '0x60'}
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresArchivingFailing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
+
+- name: backups were deleted
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_restorable{namespace="n", bgcluster="db"}', values: '1x5 0x40'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="db"}', values: '1x45'}
+  - {series: 'bestgres_cluster_restorable{namespace="n", bgcluster="fine"}', values: '1x45'}
+  - {series: 'bestgres_cluster_available{namespace="n", bgcluster="fine"}', values: '1x45'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupsMissing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
+
+- name: backups that are not locked
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_backup_locked{namespace="n", bgcluster="db"}', values: '0x90'}
+  - {series: 'bestgres_cluster_backup_locked{namespace="n", bgcluster="safe"}', values: '1x90'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupNotLocked", alertstate="firing"})', eval_time: 80m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
 
 - name: a volume that will be full in a day, and one that almost is
   interval: 1m

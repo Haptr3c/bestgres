@@ -21,6 +21,7 @@ Connect to the Service `<name>-pooler` on port 5432 instead of `<name>`, with th
 - **Failover:** the pooler follows the primary, and clients wait in the meantime. Transactions that were running are lost, as without a pooler.
 - **Placement** follows `scheduling` of the cluster, but `spread` is only a preference.
 - **Changes** to `pooler` replace the pods one by one. A pod that stops lets running transactions finish for up to a minute, and then closes its connections, so clients have to be able to reconnect.
+- **Node drains** stop one pooler at a time, if there are two or more.
 
 ## Users of sharded clusters
 

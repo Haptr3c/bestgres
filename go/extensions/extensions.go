@@ -131,14 +131,14 @@ func AddConfiguration(config, env, root string) (string, error) {
 	if err := yaml.Unmarshal([]byte(config), &parsed); err != nil {
 		return "", err
 	}
-	parameters := section(section(parsed, "postgresql"), "parameters")
+	parameters := Section(Section(parsed, "postgresql"), "parameters")
 	for _, extension := range mounted {
 		// Postgres looks in the directory "extension" below each of these
-		add(parameters, "extension_control_path", "$system", ":", filepath.Join(root, extension.Name, "share"))
-		add(parameters, "dynamic_library_path", "$libdir", ":", filepath.Join(root, extension.Name, "lib"))
+		AddToList(parameters, "extension_control_path", "$system", ":", filepath.Join(root, extension.Name, "share"))
+		AddToList(parameters, "dynamic_library_path", "$libdir", ":", filepath.Join(root, extension.Name, "lib"))
 		for _, library := range extension.Preload {
 			if _, err := os.Stat(libraryPath(root, extension.Name, library)); err == nil {
-				add(parameters, "shared_preload_libraries", "", ",", library)
+				AddToList(parameters, "shared_preload_libraries", "", ",", library)
 			}
 		}
 	}
@@ -146,8 +146,8 @@ func AddConfiguration(config, env, root string) (string, error) {
 	return string(result), err
 }
 
-// add appends an item to a setting that is a list, unless it is in there
-func add(parameters map[interface{}]interface{}, name, initial, separator, item string) {
+// AddToList appends an item to a setting that is a list, unless it is in there
+func AddToList(parameters map[interface{}]interface{}, name, initial, separator, item string) {
 	current, _ := parameters[name].(string)
 	if strings.TrimSpace(current) == "" {
 		current = initial
@@ -163,7 +163,8 @@ func add(parameters map[interface{}]interface{}, name, initial, separator, item 
 	parameters[name] = strings.Join(append(items, item), separator)
 }
 
-func section(config map[interface{}]interface{}, name string) map[interface{}]interface{} {
+// Section returns a part of a configuration, and adds it if it is missing
+func Section(config map[interface{}]interface{}, name string) map[interface{}]interface{} {
 	if existing, ok := config[name].(map[interface{}]interface{}); ok {
 		return existing
 	}

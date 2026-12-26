@@ -4,6 +4,7 @@ package controller
 
 import (
 	"bestgres/certs"
+	"bestgres/fips"
 	"bestgres/volumelock"
 	"context"
 	"log"
@@ -35,6 +36,7 @@ func RunController() {
 		}
 		superviseSelf()
 	}
+	fips.RequireProvider()
 
 	useMountedCredentials()
 	c := createClient()
@@ -45,6 +47,13 @@ func RunController() {
 		os.Exit(1)
 	}
 
+	reason := newFailureReason(bgCluster)
+	auditing, err := configureAudit(c, reason)
+	if err != nil {
+		log.Printf("Failed to configure audit logging: %v", err)
+		os.Exit(1)
+	}
+
 	// Must happen before Patroni starts
 	data := newDataDirectory(c, bgCluster)
 	retry("check the data directory", data.prepare)
@@ -52,9 +61,11 @@ func RunController() {
 	newSSOManager(c, bgCluster).start(bgCluster)
 
 	// then we run the main container command
-	exited := startContainerCommand(bgCluster)
+	exited := startContainerCommand(bgCluster, reason)
 	go func() {
 		code := <-exited
+		auditing.closeLog()
+		reason.report(terminationLog)
 		log.Printf("Main process exited with code %d, stopping", code)
 		os.Exit(code)
 	}()
@@ -101,6 +112,10 @@ func RunController() {
 		go newCitusManager(bgCluster, c).run()
 		go runRestorePointLoop(c, bgCluster)
 	}
+	// Before the bootstrap SQL, so that its entries are complete
+	auditing.step(context.Background())
+	go auditing.run()
+
 	bootstrapBGCluster(bgCluster, c, primary)
 
 	if bgCluster.Spec.Standby != nil || bgCluster.Status.Standby != nil {

@@ -564,6 +564,8 @@ func (u *upgrade) keepSettings(ctx context.Context) error {
 func (u *upgrade) privateOptions() []string {
 	return []string{
 		"-c listen_addresses=", "-c ssl=off", "-c archive_mode=off", "-c synchronous_standby_names=",
+		// With audit logging, the log would go to a directory that only database pods have
+		"-c logging_collector=off", "-c log_destination=stderr",
 		"-c hba_file=" + filepath.Join(u.scratch, "pg_hba.conf"),
 		// The other members of a sharded cluster are stopped too
 		"-c citus.recover_2pc_interval=-1", "-c citus.distributed_deadlock_detection_factor=-1",

@@ -40,6 +40,9 @@ down, or find it by listing the bucket if the cluster is gone. Deleting a
 cluster or a `BGBackup` never deletes stored backups. Only the retention settings do, so remove
 the files of a cluster you no longer need yourself.
 
+Someone who breaks into the database can also reach its backups. [Protect backups from deletion and theft](backup-protection.md)
+shows how to prevent that with S3 Object Lock and KMS.
+
 ## Check that it works
 
 ```
@@ -93,6 +96,8 @@ spec:
 | A point made with `pg_create_restore_point('name')` | `targetName`, and `backupLabel` if a backup was taken after it |
 | A WAL position | `targetLSN` |
 
+- If stored backups were deleted or overwritten, `repositoryTime` reads the bucket as it was before. It needs
+  [versioning](backup-protection.md#restore-after-an-attack).
 - A restore that is interrupted, for example because its node fails, starts over.
 - `restore` is only read when the cluster is created. Changing it later does nothing.
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
@@ -150,6 +155,67 @@ $ kubectl get bgrestorepoint shop-202612250945 -o jsonpath='{.status.restore}'
 - Restore points stay when their cluster is deleted. While it exists, scheduled ones are deleted when their backups
   expire. Ones you made yourself stay, but cannot be used after that.
 - This needs the Bestgres database image.
+
+## Restore drills
+
+Only a restore proves that a backup works. A restore drill does one for you, on a schedule:
+
+```yaml
+spec:
+  backup: {...}
+  restoreDrill:
+    schedule: "0 4 * * 6" # in UTC
+    checks:               # optional
+      - name: recent orders
+        database: shop
+        sql: SELECT max(created_at) > now() - interval '2 days' FROM orders
+```
+
+Each drill
+
+1. makes a restore point in the source and waits until its WAL is in the repository,
+2. restores the newest backup and all WAL up to that point into a temporary cluster with one instance,
+3. reads all tables and B-tree indexes there with `pg_amcheck` to find damage, unless `checkData` is false,
+4. runs your checks, which are queries that must return true,
+5. deletes the temporary cluster and its volumes, whether the drill succeeded or not.
+
+A `BGShardedCluster` takes the same `restoreDrill` next to `coordinator` and `workers`. Its drill restores all members and
+checks the data of each. Your checks run on the coordinator.
+
+```console
+$ kubectl get bgrestoredrills
+NAME                    CLUSTER   SHARDED   PHASE       RESTORED TO            COMPLETED   MESSAGE
+db-drill-202612260400   db                  Succeeded   2026-12-26T04:00:03Z   5h          no damage in 2 databases, 1 check passed
+$ kubectl get bgcluster db -o jsonpath='{.status.restoreDrill}'
+```
+
+The status of the cluster keeps the latest result, the time of the last success and how long that restore took, which is
+what to expect in an emergency. There are [metrics and alerts](monitoring.md) for failed and for missing drills.
+
+To run one now, create a [`BGRestoreDrill`](../examples/bgrestoredrill.yaml). Deleting it cancels the drill. The
+operator keeps the last three scheduled drills that succeeded and the last three that failed. It never deletes those you
+created.
+
+**What it costs.** Every member needs a volume as large as the original for the time of the drill, and one more pod with
+the same resources. Set `storageClass`, `resources` and `scheduling` in `restoreDrill` to use cheaper ones. A drill also
+downloads the whole backup. Only one drill per cluster runs at a time, and one that takes longer than `timeout` (24 hours
+by default) fails.
+
+**What it leaves alone.** The source gets one restore point and one WAL switch, and keeps running. The temporary cluster has no settings to
+write to a repository and does not archive. It does not start logical replication or `pg_cron` jobs, which would act on other systems.
+Background jobs of other extensions do run in it, and so do triggers that your checks cause. It holds real data, and
+has the same [network policy](network.md) and [audit logging](audit.md) as the source. Checks run as
+the superuser, so whoever may create a `BGRestoreDrill` can read all data of the clusters in the namespace.
+
+**What it does not prove.** It tests the newest backup, not older ones. It uses the credentials and the passphrase that are in
+the Kubernetes cluster, so keep testing that you can find your copies of those. `pg_amcheck` does not check indexes other
+than B-tree, or whether the data makes sense. That is what your own checks are for.
+
+When a drill fails, `message` says why. The temporary cluster is gone by then, but the logs of its Jobs stay as long as the
+`BGRestoreDrill`. To look at the data yourself, copy `status.restore` of the drill into `spec.restore` of a new
+`BGCluster`. For a sharded cluster, use the `status.restore` of the `BGRestorePoint` that `status.restorePoint` names.
+
+Before you uninstall the operator, delete the drills that still run. They have a finalizer, so that nothing temporary stays behind.
 
 ## Not supported yet
 

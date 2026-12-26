@@ -16,12 +16,23 @@ kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/best
 helm install bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n my-team --skip-crds
 ```
 
+## What database pods may do
+
+Every `BGCluster` gets its own ServiceAccount and Role, because Patroni keeps its state in ConfigMaps and on its pods. A
+database pod can only change the pods, the Patroni ConfigMaps, the backups and the status of its own cluster. It cannot read Secrets.
+
+RBAC cannot limit some actions to names, so these cover the namespace: a database pod can **list** all pods and ConfigMaps,
+and **create** ConfigMaps, but not change those that exist. A cluster with backups can also list backups, and a
+coordinator can read all clusters, restore points and StatefulSets. If that is too much, for example
+because ConfigMaps hold something confidential, put clusters in different namespaces, each with its own operator.
+
 ## Options
 
 | Value | Default | |
 |---|---|---|
 | `databaseImage` | the image this version was tested with | Used by every cluster without `spec.image.tag`. Changing it restarts those clusters |
 | `image.repository`, `image.tag` | the published operator image | |
+| `fips` | `false` | Use images with [FIPS 140-3 validated cryptography](fips.md). Adds `-fips` to both image tags |
 | `imagePullSecrets` | none | For a private registry. Also used for database pods |
 | `networkPolicy` | only pods in the same namespace connect | Who can reach the databases, see [Network access](./network.md) |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `labels` | | For the operator pod |

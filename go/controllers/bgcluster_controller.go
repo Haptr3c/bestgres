@@ -9,6 +9,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -16,9 +17,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/topology"
 )
 
 // BGClusterReconciler reconciles a BGCluster object
@@ -44,10 +48,11 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/status,verbs=get;update;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets;deployments,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=pods;services;endpoints;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=pods;services;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 
@@ -90,7 +95,7 @@ func (r *BGClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	switch {
 	case state.problem != nil:
 		return ctrl.Result{}, state.problem
-	case !state.rollout.done || upgradeRunning(bgCluster):
+	case !state.rollout.done || state.budgetHeld || upgradeRunning(bgCluster):
 		return ctrl.Result{RequeueAfter: soonest(rolloutPollInterval, state.next)}, nil
 	case state.volumeProblem != "":
 		// The solution can be outside the cluster, such as in the StorageClass
@@ -147,11 +152,16 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 			state.rollout, err = r.reconcileRollout(ctx, bgCluster)
 			return err
 		}},
+		{"disruption budget", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) (err error) {
+			state.budgetHeld, err = r.reconcileDisruptionBudget(ctx, bgCluster, state.rollout)
+			return err
+		}},
 		{"connection pooler", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 			next, err := r.reconcilePooler(ctx, bgCluster, state.tls.verify)
 			state.next = soonest(state.next, next)
 			return err
 		}},
+		{"disruption budget of the pooler", r.reconcilePoolerBudget},
 		{"database users", func(ctx context.Context, bgCluster *bestgresv1.BGCluster) error {
 			users, next, err := r.reconcileUsers(ctx, bgCluster)
 			state.users, state.next = users, soonest(state.next, next)
@@ -181,6 +191,18 @@ func bgClusterOfPod(_ context.Context, pod client.Object) []ctrl.Request {
 	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pod.GetNamespace()}}}
 }
 
+var createdOrDeleted = predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }}
+
+// bgClusterOfBackup and coordinatorOfRestorePoint map to the BGCluster whose Role lists the name
+func bgClusterOfBackup(_ context.Context, backup client.Object) []ctrl.Request {
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: backup.(*bestgresv1.BGBackup).Spec.BGCluster, Namespace: backup.GetNamespace()}}}
+}
+
+func coordinatorOfRestorePoint(_ context.Context, point client.Object) []ctrl.Request {
+	name := topology.CoordinatorName(point.(*bestgresv1.BGRestorePoint).Spec.BGShardedCluster)
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: point.GetNamespace()}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -193,7 +215,12 @@ func (r *BGClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&networkingv1.NetworkPolicy{}).
+		// Kubernetes updates the status whenever a pod becomes ready, which the watch of the pods sees too
+		Owns(&policyv1.PodDisruptionBudget{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.clusterOfPatroniSync), builder.WithPredicates(synchronousReplicasChanged)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfSecret)).
+		Watches(&bestgresv1.BGBackup{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfBackup), builder.WithPredicates(createdOrDeleted)).
+		Watches(&bestgresv1.BGRestorePoint{}, handler.EnqueueRequestsFromMapFunc(coordinatorOfRestorePoint), builder.WithPredicates(createdOrDeleted)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(bgClusterOfPod), builder.WithPredicates(podStateChanged)).
 		Complete(r)
 }

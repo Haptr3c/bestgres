@@ -36,6 +36,8 @@ type BGCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'oauth') || (has(self.authentication) && has(self.authentication.oauth))",message="users with the login oauth need authentication.oauth"
 // +kubebuilder:validation:XValidation:rule="!has(self.users) || !self.users.exists(u, has(u.login) && u.login == 'certificate') || (has(self.authentication) && has(self.authentication.clientCertificates))",message="users with the login certificate need authentication.clientCertificates"
 // +kubebuilder:validation:XValidation:rule="!has(self.authentication) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="authentication needs the Bestgres database image"
+// +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || has(self.backup)",message="restoreDrill needs backup"
+// +kubebuilder:validation:XValidation:rule="!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot) || !self.image.runAsRoot",message="audit logging needs the Bestgres database image, not one that runs as root"
 type BGClusterSpec struct {
 	// The number of instances in the cluster
 	// Multiple instances will configure themselves as a Patroni HA cluster
@@ -72,6 +74,9 @@ type BGClusterSpec struct {
 	// Continuous backup to object storage
 	// +kubebuilder:validation:Optional
 	Backup *BackupSpec `json:"backup,omitempty"`
+	// Restore the backups into a temporary cluster on a schedule, to prove that they work. Needs backup
+	// +kubebuilder:validation:Optional
+	RestoreDrill *RestoreDrillSchedule `json:"restoreDrill,omitempty"`
 	// Create the cluster from existing backups instead of an empty database
 	// +kubebuilder:validation:Optional
 	Restore *RestoreSpec `json:"restore,omitempty"`
@@ -84,6 +89,10 @@ type BGClusterSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:Optional
 	Extensions []ExtensionSpec `json:"extensions,omitempty"`
+	// Record who read or changed what, with pgAudit, in the log of the database pods. The log is then in
+	// JSON. Changing this restarts the instances one after the other.
+	// +kubebuilder:validation:Optional
+	Audit *AuditSpec `json:"audit,omitempty"`
 	// Connection pooling with PgBouncer, at the Service <name>-pooler. Removing this removes the pooler.
 	// +kubebuilder:validation:Optional
 	Pooler *PoolerSpec `json:"pooler,omitempty"`
@@ -199,6 +208,9 @@ const (
 	// ConditionBootstrapped tells whether spec.bootstrapSQL succeeded. It runs only once, so this
 	// stays false after a failure. Only set for clusters that have bootstrap SQL.
 	ConditionBootstrapped = "Bootstrapped"
+	// ConditionAudited is true while all instances record what spec.audit asks for. Only set for
+	// clusters with audit logging.
+	ConditionAudited = "Audited"
 )
 
 // BGClusterStatus defines the observed state of BGCluster
@@ -231,6 +243,9 @@ type BGClusterStatus struct {
 	ReadyPoolers int32 `json:"readyPoolers,omitempty"`
 	// +kubebuilder:validation:Optional
 	Backup *ClusterBackupStatus `json:"backup,omitempty"`
+	// Results of the restore drills
+	// +kubebuilder:validation:Optional
+	RestoreDrill *RestoreDrillSummary `json:"restoreDrill,omitempty"`
 	// +kubebuilder:validation:Optional
 	Standby *StandbyStatus `json:"standby,omitempty"`
 	// State of each entry of spec.extensions. In a sharded cluster, the coordinator has it.
@@ -326,9 +341,11 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Postgresql = in.Postgresql.DeepCopy()
 	out.Scheduling = in.Scheduling.DeepCopy()
 	out.Backup = in.Backup.DeepCopy()
+	out.RestoreDrill = in.RestoreDrill.DeepCopy()
 	out.Restore = in.Restore.DeepCopy()
 	out.Standby = in.Standby.DeepCopy()
 	out.Extensions = copyExtensions(in.Extensions)
+	out.Audit = in.Audit.DeepCopy()
 	out.Pooler = in.Pooler.DeepCopy()
 	out.Authentication = in.Authentication.DeepCopy()
 	out.Credentials = in.Credentials.DeepCopy()

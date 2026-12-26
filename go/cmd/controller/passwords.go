@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/pbkdf2"
@@ -17,17 +18,18 @@ import (
 
 type roleCredentials struct{ name, password string }
 
-// quietSession keeps passwords out of the log, and the statements on this instance. Replicas cannot
-// connect before their password is right, so waiting for one to confirm would never end.
+// quietSession keeps passwords out of the log and the audit log, and the statements on this instance. The
+// audit log still has entries for them, but without the text. Replicas cannot connect before their password
+// is right, so waiting for one to confirm would never end.
 const quietSession = `SET log_statement = 'none';
 SET log_min_error_statement = 'panic';
 SET log_min_duration_statement = -1;
+SET pgaudit.log_statement = off;
 SET synchronous_commit = 'local';
 SET citus.enable_ddl_propagation = off;
 SET citus.enable_alter_role_propagation = off;
 SET citus.enable_alter_role_set_propagation = off;
 SET citus.enable_create_role_propagation = off;
-SET pgaudit.log_statement = off;
 `
 
 // rolesFromEnvironment returns the superuser last. Its password tells whether everything was done.
@@ -123,6 +125,10 @@ func setCitusPassword(ctx context.Context, password string) error {
 // passwordMatches compares a password with what Postgres stores for the role
 func passwordMatches(stored string, role roleCredentials) bool {
 	if hash, found := strings.CutPrefix(stored, "md5"); found {
+		// Postgres cannot check these in FIPS mode, so replace them
+		if fips140.Enabled() {
+			return false
+		}
 		sum := md5.Sum([]byte(role.password + role.name))
 		return hash == hex.EncodeToString(sum[:])
 	}

@@ -66,7 +66,8 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 	}
 	configFor := func(user string) string {
 		return pgbouncer.Config(bgCluster.Spec.Pooler, serviceHost(bgCluster.Name, bgCluster.Namespace), pgbouncer.Options{
-			User: user, SingleSignOn: bgCluster.Spec.Authentication != nil, PlaintextAllowed: bgCluster.Spec.TLS.PlaintextAllowed(), VerifyServer: verify,
+			User: user, PlaintextAllowed: bgCluster.Spec.TLS.PlaintextAllowed(), VerifyServer: verify, Audited: bgCluster.Spec.Audit != nil,
+			SingleSignOn: bgCluster.Spec.Authentication != nil,
 		})
 	}
 	config := configFor(pgbouncer.UserIn(users))

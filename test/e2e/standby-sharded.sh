@@ -45,11 +45,15 @@ standby() {
 # source_path <member>: where a member of shop has its backups, once there is one
 source_path() {
   wait_for 240 Completed field bgbackup "$1-initial" '{.status.phase}'
+  # The operator writes the path to the status shortly after the first backup
+  wait_for 90 true field bgcluster "$1" '{.status.backup.archiving}'
   paths+=("$(field bgcluster "$1" '{.status.backup.path}')")
 }
 # reached <name>: whether the standby is at this restore point or a later one
 reached() { [[ "$(status dr standby.restorePointTime)" > "$1" || "$(status dr standby.restorePointTime)" == "$1" ]] && echo yes; }
-now() { date -u +%FT%TZ; }
+# now: a restore point with this time or a later one has everything that was written before the call.
+# Times of restore points have no fractions, so one from earlier in this second would look the same.
+now() { date -u -d '+1 second' +%FT%TZ; }
 own_nodes() {
   local ips node
   ips=" $(kubectl get pods -l "bgcluster.bestgres.io/part-of=$1" -o 'jsonpath={.items[*].status.podIP}') "
@@ -135,8 +139,8 @@ wait_for 300 yes reached "$moment"
 step "Region A is lost while transactions span all workers"
 in_a
 app shop-coordinator "INSERT INTO events (name) VALUES ('four')"
-moment="$(now)"
 at_least="$(largest shop-coordinator)"
+moment="$(now)"
 in_b
 wait_for 240 yes reached "$moment"
 in_a

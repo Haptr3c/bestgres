@@ -47,7 +47,10 @@ start_storage() {
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 \
     -keyout "$certs/tls.key" -out "$certs/ca.crt" 2>/dev/null
   cat > "$certs/s3.json" <<JSON
-{"identities": [{"name": "test", "credentials": [{"accessKey": "test-access", "secretKey": "test-secret"}], "actions": ["Admin", "Read", "Write", "List"]}]}
+{"identities": [
+  {"name": "test", "credentials": [{"accessKey": "test-access", "secretKey": "test-secret"}], "actions": ["Admin", "Read", "Write", "List"]},
+  {"name": "limited", "credentials": [{"accessKey": "limited-access", "secretKey": "limited-secret"}], "actions": ["Read:locked", "Write:locked", "List:locked"]}],
+ "kms": {"default_provider": "local", "providers": {"local": {"type": "local", "enableOnDemandCreate": true}}}}
 JSON
   kubectl create secret generic s3 --from-literal=access-key-id=test-access --from-literal=secret-access-key=test-secret
   kubectl create secret generic s3-ca --from-file="$certs/ca.crt"
