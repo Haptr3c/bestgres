@@ -227,7 +227,7 @@ kubectl wait --for=condition=Ready pod/dex --timeout=60s
 ALICE="$(token alice@example.com)"
 kubectl wait --for=condition=Ready bgshardedcluster/sh --timeout=600s
 SUPERUSER="$(password sh-credentials superuser)"
-wait_for 60 "true true" users_ready bgcluster sh-coordinator
+wait_for 60 "true true" users_ready bgshardedcluster sh
 sql sh-coordinator postgres "$SUPERUSER" "GRANT CREATE ON SCHEMA public TO carol, alice"
 
 for user in alice carol; do
