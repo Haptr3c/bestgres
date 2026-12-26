@@ -67,8 +67,14 @@ for node in "${workers[@]}"; do
 done
 [[ "$(ready bgcluster.bestgres.io/name=ha)" == 2 ]] || fail "expected two instances to run"
 
-step "Drains of all nodes at the same time take turns"
+step "The budget of the poolers goes with them"
 kubectl uncordon "$first"
+# With all nodes cordoned, a pooler that was evicted has nowhere to go. The budget then rightly keeps the
+# other one, and the drain of its node would never finish.
+kubectl patch bgcluster ha --type merge -p '{"spec": {"pooler": null}}'
+wait_for 60 "" kubectl get pdb -l 'bgcluster.bestgres.io/pooler' -o name
+
+step "Drains of all nodes at the same time take turns"
 wait_for 180 1 allowed ha
 drains=()
 for node in "${workers[@]}"; do
@@ -101,9 +107,8 @@ echo "$confirmed writes were confirmed, none is lost, and the longest gap was $g
 [[ "$(sql ha "SELECT $gap < 20")" == t ]] || fail "writes were not possible for $gap s"
 
 step "The budget goes when only one instance is left"
-kubectl patch bgcluster ha --type merge -p '{"spec": {"instances": 1, "pooler": null}}'
+kubectl patch bgcluster ha --type merge -p '{"spec": {"instances": 1}}'
 wait_for 240 "" kubectl get pdb -l 'bgcluster.bestgres.io/name' -o name
-wait_for 60 "" kubectl get pdb -l 'bgcluster.bestgres.io/pooler' -o name
 kubectl delete bgcluster ha single --wait=false
 
 echo; echo "All drain checks passed"
