@@ -27,12 +27,13 @@ The conditions are made for scripts and GitOps tools:
 | `Ready` | Everything in the specification is running |
 | `Available` | The database accepts writes. For a sharded cluster, the coordinator and all workers do |
 | `Bootstrapped` | `spec.bootstrapSQL` succeeded. It runs only once, so fix a failure by hand. Only on a `BGCluster` with bootstrap SQL |
+| `Audited` | All instances record what `spec.audit` asks for. Only with [audit logging](./audit.md) |
 
 ```bash
 kubectl wait --for=condition=Ready bgcluster/db --timeout=10m
 ```
 
-A `BGShardedCluster` has `Ready` and `Available` too, and its message names the member it is waiting for. `kubectl describe` shows when the status or the primary changed.
+A `BGShardedCluster` has `Ready`, `Available` and `Audited` too, and its message names the member it is waiting for. `kubectl describe` shows when the status or the primary changed.
 
 ## Metrics and alerts
 

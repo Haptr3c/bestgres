@@ -106,6 +106,7 @@ func (d *drillTest) finish(name string, result dbjob.Result, condition batchv1.J
 func drillSourceCluster() *bestgresv1.BGCluster {
 	source := newCluster("db", 3)
 	source.UID = "source"
+	source.Spec.Audit = &bestgresv1.AuditSpec{Role: "auditor"}
 	source.Spec.Backup = &bestgresv1.BackupSpec{Repository: bestgresv1.BackupRepository{S3: bestgresv1.S3Repository{Bucket: "b"}}}
 	source.Status.Backup = &bestgresv1.ClusterBackupStatus{LastBackup: "20260101-000000F"}
 	return source
@@ -160,7 +161,7 @@ func TestRestoreDrill(t *testing.T) {
 	if restore.BackupLabel != "20260101-000000F" || restore.TargetName != "point" || restore.TargetTimeline != 4 || restore.Repository.Path == "" {
 		t.Errorf("wrong restore: %+v", restore)
 	}
-	if copied.Spec.Instances != 1 || copied.Spec.Backup != nil || !isRestoreDrill(copied) || !metav1.IsControlledBy(copied, drill) {
+	if copied.Spec.Instances != 1 || copied.Spec.Backup != nil || copied.Spec.Audit == nil || !isRestoreDrill(copied) || !metav1.IsControlledBy(copied, drill) {
 		t.Errorf("wrong temporary cluster: %+v", copied)
 	}
 
@@ -388,9 +389,10 @@ func TestDrillPodsAreMarked(t *testing.T) {
 
 func shardedDrillObjects() (*bestgresv1.BGShardedCluster, []client.Object) {
 	member := *drillSourceCluster().Spec.DeepCopy()
+	member.Audit = nil
 	sharded := &bestgresv1.BGShardedCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "sh", Namespace: testNamespace, UID: "sh"},
-		Spec:       bestgresv1.BGShardedClusterSpec{Shards: 2, Database: "app", Coordinator: member, Workers: member},
+		Spec:       bestgresv1.BGShardedClusterSpec{Shards: 2, Database: "app", Coordinator: member, Workers: member, Audit: &bestgresv1.AuditSpec{}},
 		Status:     bestgresv1.BGShardedClusterStatus{Status: shardedClusterReady},
 	}
 	objects := []client.Object{sharded}
@@ -420,7 +422,7 @@ func TestShardedRestoreDrill(t *testing.T) {
 	d.expect("one", bestgresv1.RestoreDrillRestoring, "")
 	copied := get(t, d.Client, drill.Status.Cluster, &bestgresv1.BGShardedCluster{})
 	if copied.Spec.Shards != 2 || copied.Spec.Database != "app" || copied.Spec.Restore == nil || !isRestoreDrill(copied) ||
-		copied.Spec.Coordinator.Backup != nil || copied.Spec.Workers.Backup != nil || copied.Spec.RestorePointSchedule != "" {
+		copied.Spec.Audit == nil || copied.Spec.Coordinator.Audit != nil || copied.Spec.Workers.Audit != nil || copied.Spec.Coordinator.Backup != nil || copied.Spec.Workers.Backup != nil || copied.Spec.RestorePointSchedule != "" {
 		t.Errorf("wrong temporary cluster: %+v", copied.Spec)
 	}
 	copied.Status.Status = shardedClusterReady

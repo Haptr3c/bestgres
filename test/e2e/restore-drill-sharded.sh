@@ -22,7 +22,7 @@ kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
 metadata: {name: shop}
-spec: {shards: 2, database: $DATABASE, coordinator: {instances: 1, $member}, workers: {instances: 1, $member}}
+spec: {shards: 2, database: $DATABASE, audit: {}, coordinator: {instances: 1, $member}, workers: {instances: 1, $member}}
 YAML
 members="shop-coordinator shop-worker-0 shop-worker-1"
 wait_for 480 Ready field bgshardedcluster shop '{.status.status}'

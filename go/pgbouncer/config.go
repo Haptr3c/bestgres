@@ -35,8 +35,13 @@ const (
 // Name returns the name of everything that belongs to the pooler of a BGCluster
 func Name(cluster string) string { return cluster + "-pooler" }
 
-// Config returns pgbouncer.ini. host is the Service of the primary.
-func Config(pooler *bestgresv1.PoolerSpec, host string) string {
+// Config returns pgbouncer.ini. host is the Service of the primary. With audited, the database sees the
+// addresses of the clients, in application_name.
+func Config(pooler *bestgresv1.PoolerSpec, host string, audited bool) string {
+	addHost := 0
+	if audited {
+		addHost = 1
+	}
 	return fmt.Sprintf(`; Written by the Bestgres operator
 [databases]
 * = host=%s port=%d
@@ -74,10 +79,12 @@ tcp_keepintvl = 5
 tcp_keepcnt = 3
 tcp_user_timeout = 25000
 
+application_name_add_host = %d
+
 log_connections = 0
 log_disconnections = 0
 `, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
-		ConfigDir, UsersKey, User, AuthDatabase, User, CertificateFile, KeyFile)
+		ConfigDir, UsersKey, User, AuthDatabase, User, CertificateFile, KeyFile, addHost)
 }
 
 // Users returns userlist.txt

@@ -280,7 +280,7 @@ func (r *RestoreDrillReconciler) prepare(ctx context.Context, drill *bestgresv1.
 	drill.Status.RestoredTo = ptr.To(metav1.NewTime(result.RestorePoint.Time))
 
 	spec := drillMemberSpec(source, &drill.Spec.RestoreDrillSettings)
-	spec.Extensions = runningExtensions(source)
+	spec.Extensions, spec.Audit = runningExtensions(source), source.Spec.Audit.DeepCopy()
 	spec.Restore = drill.Status.Restore.DeepCopy()
 	return &bestgresv1.BGCluster{ObjectMeta: drillClusterMeta(drill), Spec: spec}, nil
 }
@@ -358,6 +358,7 @@ func (r *RestoreDrillReconciler) prepareSharded(ctx context.Context, drill *best
 			Coordinator: drillMemberSpec(members[0], &drill.Spec.RestoreDrillSettings),
 			Workers:     drillMemberSpec(members[1], &drill.Spec.RestoreDrillSettings),
 			Extensions:  runningExtensions(members[0]),
+			Audit:       source.Spec.Audit.DeepCopy(),
 			Restore:     point.Status.Restore.DeepCopy(),
 		},
 	}, nil
@@ -380,7 +381,8 @@ func drillClusterMeta(drill *bestgresv1.BGRestoreDrill) metav1.ObjectMeta {
 
 // drillMemberSpec describes a temporary copy with one instance. It only takes over what the data needs. A
 // new field of BGClusterSpec that Postgres cannot start without has to be added here. The fields for
-// backups, pooling, standbys and bootstrap SQL must never be.
+// backups, pooling, standbys and bootstrap SQL must never be. Extensions and audit logging are left to the
+// caller, because a sharded cluster has them in its own spec.
 func drillMemberSpec(source *bestgresv1.BGCluster, settings *bestgresv1.RestoreDrillSettings) bestgresv1.BGClusterSpec {
 	given := source.Spec.DeepCopy()
 	spec := bestgresv1.BGClusterSpec{

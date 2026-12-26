@@ -21,7 +21,8 @@ timelines() { weed_shell "fs.tree /buckets/backups$1/archive" | grep -c '─0000
 start_storage
 
 step "Two clusters with backups"
-cluster drilled "backup: {repository: $(repository)}"
+# With audit logging, Postgres logs in another way, and changes of tables and extensions need its library
+cluster drilled "audit: {}, backup: {repository: $(repository)}"
 cluster scheduled "backup: {repository: $(repository)}, restoreDrill: {schedule: '*/2 * * * *', checkData: false, checks: [{name: has data, sql: 'SELECT count(*) = 1 FROM t'}]}"
 wait_for 240 Completed field bgbackup drilled-initial '{.status.phase}'
 wait_for 90 true field bgcluster drilled '{.status.backup.archiving}'

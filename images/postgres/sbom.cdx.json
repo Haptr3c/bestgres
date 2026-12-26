@@ -26,6 +26,13 @@
     },
     {
       "type": "application",
+      "name": "pgaudit",
+      "version": "@PGAUDIT_VERSION@",
+      "cpe": "cpe:2.3:a:pgaudit:pgaudit:@PGAUDIT_VERSION@:*:*:*:*:postgresql:*:*",
+      "purl": "pkg:github/pgaudit/pgaudit@@PGAUDIT_VERSION@"
+    },
+    {
+      "type": "application",
       "name": "pg_repack",
       "version": "@PG_REPACK_VERSION@",
       "cpe": "cpe:2.3:a:reorg:pg_repack:@PG_REPACK_VERSION@:*:*:*:*:postgresql:*:*",
