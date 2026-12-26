@@ -173,8 +173,10 @@ again() {
   before="$(password "$3")"
   kubectl delete "$1" "$2"
   kubectl apply -f - <<<"{\"apiVersion\": \"bestgres.io/v1\", \"kind\": \"$(kubectl get crd "$1s.bestgres.io" -o 'jsonpath={.spec.names.kind}')\", \"metadata\": {\"name\": \"$2\"}, \"spec\": $spec}"
-  changed() { local now; now="$(password "$2")"; [[ -n "$now" && "$now" != "$1" ]] && echo yes; }
-  wait_for 300 yes changed "$before" "$3"
+  # The operator can still create a Secret for the deleted resource, which Kubernetes then removes
+  is_new() { [[ "$(field secret "$3" '{.metadata.ownerReferences[0].uid}')" == "$(field "$1" "$2" '{.metadata.uid}')" ]] && echo yes; }
+  wait_for 300 yes is_new "$1" "$2" "$3"
+  [[ "$(password "$3")" != "$before" ]] || fail "the Secret has the old password"
 }
 again bgcluster ha ha
 HA_PASSWORD="$(password ha)"
