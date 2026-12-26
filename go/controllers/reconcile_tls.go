@@ -508,6 +508,7 @@ func readServed(secret *corev1.Secret) certs.Served {
 	return certs.Served{
 		Pair:       certs.Pair{Certificate: secret.Data[certs.CertificateKey], Key: secret.Data[certs.PrivateKeyKey]},
 		Trust:      secret.Data[certs.TrustKey],
+		Members:    len(secret.Data[certs.MembersKey]) > 0,
 		TrustAdded: at(trustAddedAnnotation),
 		Changed:    at(tlsChangedAnnotation),
 	}
@@ -529,12 +530,15 @@ func (r *BGClusterReconciler) writeServed(ctx context.Context, bgCluster *bestgr
 		if len(served.Trust) > 0 {
 			secret.Data[certs.TrustKey] = served.Trust
 		}
+		if served.Members {
+			secret.Data[certs.MembersKey] = []byte("true")
+		}
 	})
 }
 
 // othersInGroup sums up how far the other servers are. Those without a bundle verify nothing yet.
 func othersInGroup(group *corev1.SecretList, server tlsServer, trust []byte, now time.Time) certs.Others {
-	others := certs.Others{Trust: true, Switched: true}
+	others := certs.Others{Trust: true, Members: true, Switched: true}
 	for i := range group.Items {
 		secret := &group.Items[i]
 		if secret.Labels[tlsKindLabel] != tlsServed || secret.Name == servedSecretName(server.name) || secret.DeletionTimestamp != nil {
@@ -542,6 +546,8 @@ func othersInGroup(group *corev1.SecretList, server tlsServer, trust []byte, now
 		}
 		other := readServed(secret)
 		others.Trust = others.Trust && (len(other.Trust) == 0 || other.Trusts(trust, now))
+		// A new CA does not matter here, because no certificate is from it yet
+		others.Members = others.Members && (other.Members || len(other.Trust) > 0 && other.Trusts(nil, now))
 		others.Switched = others.Switched && other.Check(trust, nil, now) == nil
 	}
 	return others
@@ -604,6 +610,11 @@ func addTLS(config map[string]interface{}, bgCluster *bestgresv1.BGCluster, veri
 	}
 	if verify {
 		mode = "verify-ca"
+	}
+	// For the API of the other Patronis. These read a certificate only for TLS, which they start with when
+	// all members can verify it. With a client certificate, "insecure" leaves out only the names.
+	config["ctl"] = map[string]interface{}{
+		"insecure": true, "cacert": certs.TrustFile, "certfile": certs.CertificateFile, "keyfile": certs.PrivateKeyFile,
 	}
 	postgresql := section(config, "postgresql")
 	// The first rule that matches a login counts. Keep them in line with the image's entrypoint.py.

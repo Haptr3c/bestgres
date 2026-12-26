@@ -444,13 +444,7 @@ func (r *standbyRunner) patchStatus(ctx context.Context, bgCluster *bestgresv1.B
 // leaveStandbyCluster makes this an ordinary cluster in Patroni's configuration. Patroni then
 // promotes the leader. Doing it again changes nothing.
 func leaveStandbyCluster(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	request, err := patroniRequest(ctx, http.MethodPatch, "/config", strings.NewReader(`{"standby_cluster": null}`))
-	if err != nil {
-		return err
-	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := askPatroniAPI(ctx, http.MethodPatch, "/config", `{"standby_cluster": null}`, 30*time.Second)
 	if err != nil {
 		return err
 	}

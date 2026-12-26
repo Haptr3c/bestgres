@@ -59,6 +59,10 @@ func RunController() {
 	retry("check the data directory", data.prepare)
 
 	newSSOManager(c, bgCluster).start(bgCluster)
+	if err := configurePatroniAPI(); err != nil {
+		log.Printf("Failed to configure the API of Patroni: %v", err)
+		os.Exit(1)
+	}
 
 	// then we run the main container command
 	exited := startContainerCommand(bgCluster, reason)
@@ -82,6 +86,8 @@ func RunController() {
 			_, err := queryPsql(context.Background(), "postgres", "SELECT pg_reload_conf()")
 			return err
 		})
+		go certs.Watch(context.Background(), []string{file, os.Getenv("SSL_PRIVATE_KEY_FILE"), certs.MembersFile}, reloadPatroniAPI)
+		go serveHealth()
 	}
 
 	// Wait for the database, because the SQL commands below need it. This can take hours when it is

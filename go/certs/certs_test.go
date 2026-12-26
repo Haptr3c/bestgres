@@ -151,7 +151,7 @@ func TestNewCAWithoutInterruption(t *testing.T) {
 
 func TestRenewalWithTheSameCAIsImmediate(t *testing.T) {
 	ca := newCA(t)
-	served, _ := Served{}.Next(issue(t, ca, "db"), Bundle(ca.Certificate), Others{}, start)
+	served, _ := Served{}.Next(issue(t, ca, "db"), Bundle(ca.Certificate), Others{Members: true}, start)
 	wanted := issue(t, ca, "db")
 	next, wait := served.Next(wanted, Bundle(ca.Certificate), Others{Trust: true, Switched: true}, start.Add(time.Hour))
 	if !bytes.Equal(next.Certificate, wanted.Certificate) || wait != 0 {

@@ -32,7 +32,7 @@ spec:
 ```
 
 - `clients` can connect to PostgreSQL and the pooler. It replaces the default, so add `podSelector: {}` to keep every pod in the namespace.
-- `monitoring` can read the metrics on the ports 9187 and 8008. The second one is Patroni's API, which also shows the state and the configuration of the cluster without a password, but changes nothing without one.
+- `monitoring` can read the metrics on the ports 9187 and 8008. The second one has the metrics of Patroni, and health checks that answer with a status code only. In Spilo images it is Patroni's whole API, which shows the state and the configuration of the cluster without a password.
 - An `ipBlock` only works if the address of the client stays visible. Load balancers and nodes often replace it. For a Service of type `LoadBalancer`, `externalTrafficPolicy: Local` usually keeps it.
 - Each entry has the format of a [NetworkPolicyPeer](https://kubernetes.io/docs/concepts/services-networking/network-policies/#behavior-of-to-and-from-selectors). `namespaceSelector: {}` means every pod in the Kubernetes cluster.
 - In a sharded cluster, set it in `coordinator` and in `workers`. The members always reach each other.

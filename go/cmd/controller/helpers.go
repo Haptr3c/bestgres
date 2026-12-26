@@ -211,8 +211,7 @@ func waitForDatabase(timeout time.Duration) (primary bool, err error) {
 // patroniAnswersOK calls a health check of the local Patroni. /primary only succeeds while this
 // pod holds the leader lock.
 func patroniAnswersOK(path string) bool {
-	httpClient := http.Client{Timeout: 5 * time.Second}
-	resp, err := httpClient.Get("http://localhost:8008" + path)
+	resp, err := getPatroni(context.Background(), path, 5*time.Second)
 	if err != nil {
 		return false
 	}

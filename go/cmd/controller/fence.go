@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -62,16 +63,15 @@ func runFence() {
 }
 
 func askPatroni() patroniState {
-	httpClient := http.Client{Timeout: fenceTimeout}
 	// This one does not need the database, so a busy Postgres does not make Patroni look dead
-	resp, err := httpClient.Get("http://localhost:8008/liveness")
+	resp, err := getPatroni(context.Background(), "/liveness", fenceTimeout)
 	if err != nil {
 		return patroniState{}
 	}
 	resp.Body.Close()
 	state := patroniState{alive: resp.StatusCode == http.StatusOK}
 
-	resp, err = httpClient.Get("http://localhost:8008/patroni")
+	resp, err = getPatroni(context.Background(), "/patroni", fenceTimeout)
 	if err != nil {
 		return state
 	}

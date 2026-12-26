@@ -43,8 +43,9 @@ def is_true(value):
 
 
 def api_password(superuser_password):
-    """All members know it without another Secret. It crosses the network
-    unencrypted, so it must not reveal the password of the superuser."""
+    """All members know it without another Secret. It can cross the
+    network unencrypted during an upgrade, so it must not reveal the password
+    of the superuser."""
     # Unlike hmac.new(), this is computed by OpenSSL as a whole
     return hmac.digest(superuser_password.encode(), b"patroni rest api", "sha256").hex()
 
@@ -63,9 +64,11 @@ def build_config(env):
             # ::ffff:10.0.0.5, and takes them for strangers.
             "listen": "[::]:8008" if ":" in ip else "0.0.0.0:8008",
             "connect_address": f"{host}:8008",
-            # Reads stay open for probes. Calls that change the cluster need
-            # the password, and to come from the address of a member. With an
-            # allowlist, Patroni would refuse the members' /failsafe calls.
+            # The controller in the pod moves this to port 8009 and turns TLS
+            # on. From then on, reads need the password too. Calls that change
+            # the cluster always need it, and to come from the address of a
+            # member. With an allowlist, Patroni would refuse the members'
+            # /failsafe calls.
             "authentication": {
                 "username": "patroni",
                 "password": api_password(env["PGPASSWORD_SUPERUSER"]),
