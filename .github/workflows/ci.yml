@@ -92,9 +92,12 @@ jobs:
       matrix:
         include:
           - {test: backup}
+          - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
+          - {test: audit}
+          - {test: audit-sharded}
           - {test: network}
           - {test: operations}
           - {test: rollout}
@@ -118,7 +121,7 @@ jobs:
           docker build --provenance=false -t "$OPERATOR_IMAGE" ${{ matrix.fips && '--build-arg GOFIPS140=v1.26.0' }} go
           docker build --provenance=false -t "$POSTGRES_IMAGE" ${{ matrix.fips && '--target fips' }} images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
-          if [[ "${{ matrix.test }}" = upgrade* ]]; then
+          if [[ "${{ matrix.test }}" = upgrade* || "${{ matrix.test }}" = audit ]]; then
             docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
           else
             docker tag "$POSTGRES_IMAGE" "$UPGRADE_IMAGE"

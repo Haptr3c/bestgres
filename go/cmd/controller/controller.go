@@ -45,6 +45,12 @@ func RunController() {
 		os.Exit(1)
 	}
 
+	auditing, err := configureAudit(c)
+	if err != nil {
+		log.Printf("Failed to configure audit logging: %v", err)
+		os.Exit(1)
+	}
+
 	// Must happen before Patroni starts
 	data := newDataDirectory(c, bgCluster)
 	retry("check the data directory", data.prepare)
@@ -53,6 +59,7 @@ func RunController() {
 	exited := startContainerCommand(bgCluster)
 	go func() {
 		code := <-exited
+		auditing.closeLog()
 		log.Printf("Main process exited with code %d, stopping", code)
 		os.Exit(code)
 	}()
@@ -95,6 +102,10 @@ func RunController() {
 	access := &accessManager{client: c, bgCluster: bgCluster}
 	access.update(context.Background())
 	go access.run()
+
+	// Before the bootstrap SQL, so that its entries are complete
+	auditing.step(context.Background())
+	go auditing.run()
 
 	bootstrapBGCluster(bgCluster, c, primary)
 

@@ -14,7 +14,7 @@ image=$1
 out=${2:-scan}
 components=("${@:3}")
 if [ ${#components[@]} = 0 ]; then
-  components=(postgresql citus pgbackrest pgbouncer patroni)
+  components=(postgresql citus pgbackrest pgaudit pgbouncer patroni)
   # Later versions do not need it
   ! docker image inspect "$image" --format '{{.Config.Env}}' | grep -q 'PG_MAJOR=18' || components+=(pg_repack)
   ! docker image inspect "$image" --format '{{.Config.Env}}' | grep -q 'BESTGRES_FIPS=1' || components+=(openssl-fips-provider)

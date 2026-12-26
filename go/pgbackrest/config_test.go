@@ -12,7 +12,7 @@ import (
 
 func repository() bestgresv1.BackupRepository {
 	return bestgresv1.BackupRepository{S3: bestgresv1.S3Repository{
-		Bucket: "b", Region: "r", Endpoint: "s3.example.com:9000", PathStyle: true,
+		Bucket: "b", Region: "r", Endpoint: "s3.example.com:9000", PathStyle: true, KMSKeyID: "alias/backups",
 		CredentialsSecret: "creds", CASecret: "ca",
 	}, EncryptionSecret: "key"}
 }
@@ -37,11 +37,14 @@ func TestBackupConfig(t *testing.T) {
 		"repo1-path=/ns/main/uid", "repo1-s3-endpoint=s3.example.com", "repo1-storage-port=9000",
 		"repo1-s3-uri-style=path", "repo1-s3-key=id", "repo1-s3-key-secret=secret",
 		"repo1-cipher-pass=pass", "repo1-storage-ca-file=/etc/pgbackrest/ca.crt",
-		"repo1-retention-full-type=time", "repo1-retention-full=14",
+		"repo1-s3-kms-key-id=alias/backups", "repo1-retention-full-type=time", "repo1-retention-full=14",
 	} {
 		if !strings.Contains(conf, line+"\n") {
 			t.Errorf("missing %q in:\n%s", line, conf)
 		}
+	}
+	if id, secret := S3Keys(conf); id != "id" || secret != "secret" {
+		t.Errorf("read back the keys %q and %q", id, secret)
 	}
 }
 
@@ -77,7 +80,8 @@ func TestRestoreCommand(t *testing.T) {
 		`--type=time "--target=2026-01-02 03:04:05+00" --target-action=promote restore`: {TargetTime: &at},
 		"--set=L --type=name --target=n --target-action=promote --target-timeline=2 restore": {
 			TargetName: "n", BackupLabel: "L", TargetTimeline: 2},
-		"--type=lsn --target=0/1 --target-action=promote restore": {TargetLSN: "0/1"},
+		`--repo=1 "--repo-target-time=2026-01-02 03:04:05+00" restore`: {RepositoryTime: &at},
+		"--type=lsn --target=0/1 --target-action=promote restore":      {TargetLSN: "0/1"},
 	} {
 		if got := RestoreCommand(&spec, false); got != prefix+want {
 			t.Errorf("got %q, want %q", got, prefix+want)

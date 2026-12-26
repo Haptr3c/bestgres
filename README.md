@@ -94,7 +94,7 @@ kubectl exec -n bestgres svc/sharded-coordinator -- psql -U postgres \
 
 The table now has 32 shards, 16 on each worker. CI runs these commands exactly as they are written here.
 
-**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
+**Next steps:** [memory, PostgreSQL parameters and node placement](docs/tuning.md), [backups and point-in-time restore](docs/backup.md), [tamper-proof backups](docs/backup-protection.md), [vacuum, repack and restarts](docs/operations.md), [cluster status](docs/monitoring.md), [standby clusters in another region](docs/disaster-recovery.md), [measured speed at 1 and 2 TB](docs/scale.md), [adding and removing shards](#sharded-clusters), [installation options, upgrades and air-gapped clusters](docs/install.md), and [more examples](examples).
 
 ## Sharded clusters
 
@@ -135,6 +135,10 @@ By default, a commit is confirmed once a replica has it too, so a failover loses
 ## Connection pooling
 
 Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. See [Connection pooling](./docs/pooling.md).
+
+## Audit logging
+
+Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. See [Audit logging](./docs/audit.md).
 
 ## Network access
 
@@ -217,6 +221,7 @@ make test
 - [x] add support for [pgupgrades](./docs/operations.md#upgrade-to-a-new-major-version)
 - [x] add controller handling for replicas of sharded clusters
 - [x] add support for arbitrary pg extensions via oci image ([guide](./docs/extensions.md))
+- [x] add audit logging ([guide](./docs/audit.md))
 
 Prompt:
 

@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 #
-# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest, pg_repack
-# and PgBouncer.
+# Bestgres database image: PostgreSQL, Citus, Patroni, pgBackRest, pgAudit,
+# pg_repack and PgBouncer.
 #
-# PostgreSQL, Citus, pgBackRest, pg_repack and PgBouncer are
+# PostgreSQL, Citus, pgBackRest, pgAudit, pg_repack and PgBouncer are
 # compiled with only the features we use.
 # The final image starts from scratch and holds a short list of Ubuntu LTS
 # packages, unpacked with their dpkg metadata so vulnerability scanners still
@@ -21,6 +21,8 @@ ARG CITUS_VERSION=14.4.1
 ARG CITUS_COMMIT=94c54d66c241023b4233bf4572cac6f2ed88c229
 ARG PGBACKREST_VERSION=2.60.2
 ARG PGBOUNCER_TAG=pgbouncer_1_26_2
+ARG PGAUDIT_VERSION=18.1
+ARG PGAUDIT_COMMIT=91b7db030d44c1b5585f851de1923eeec1b2d625
 ARG PG_REPACK_VERSION=1.5.3
 # pg_repack is only needed before PostgreSQL 19, which can do the same itself
 ARG WITH_PG_REPACK=yes
@@ -105,6 +107,14 @@ RUN patch -d /src/pgbouncer -p1 --fuzz=0 < /src/patches/pgbouncer-crypto-from-op
  && install -D -m 0755 /src/pgbouncer-build/pgbouncer /out/usr/bin/pgbouncer
 
 ########################################################################
+# pgAudit. Only loaded in clusters that turn audit logging on.
+FROM postgres AS pgaudit
+ARG PGAUDIT_VERSION PGAUDIT_COMMIT
+ADD --checksum=${PGAUDIT_COMMIT} https://github.com/pgaudit/pgaudit.git#${PGAUDIT_VERSION} /src/pgaudit
+RUN make -s -C /src/pgaudit USE_PGXS=1 \
+ && make -s -C /src/pgaudit install USE_PGXS=1 DESTDIR=/out
+
+########################################################################
 # pg_repack
 FROM postgres AS pgrepack
 ARG PG_REPACK_VERSION WITH_PG_REPACK
@@ -138,6 +148,7 @@ RUN bash /src/build-rootfs.sh /src/packages.txt /rootfs
 COPY --from=citus /out/ /out/
 COPY --from=pgbackrest /out/ /out/
 COPY --from=pgbouncer /out/ /out/
+COPY --from=pgaudit /out/ /out/
 COPY --from=pgrepack /out/ /out/
 COPY --from=patroni /opt/patroni/ /out/opt/patroni/
 RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
@@ -150,13 +161,13 @@ RUN cp -a "${PG_PREFIX}"/{bin,lib,share} "/out${PG_PREFIX}/" \
  && cp -a /out/. /rootfs/
 COPY rootfs/ /rootfs/
 # Scanners cannot recognise these binaries, so describe them in an SBOM fragment.
-ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION WITH_PG_REPACK PGBOUNCER_TAG
+ARG CITUS_VERSION PGBACKREST_VERSION PG_REPACK_VERSION WITH_PG_REPACK PGBOUNCER_TAG PGAUDIT_VERSION
 COPY sbom.cdx.json /src/
 RUN mkdir -p /rootfs/usr/share/sbom \
  && pgbouncer_version=${PGBOUNCER_TAG#pgbouncer_} \
  && if [ "${WITH_PG_REPACK}" != yes ]; then python3 -c 'import json; p = "/src/sbom.cdx.json"; s = json.load(open(p)); s["components"] = [c for c in s["components"] if c["name"] != "pg_repack"]; json.dump(s, open(p, "w"))'; fi \
  && sed -e "s/@CITUS_VERSION@/${CITUS_VERSION}/g" -e "s/@PGBACKREST_VERSION@/${PGBACKREST_VERSION}/g" \
-      -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" \
+      -e "s/@PG_REPACK_VERSION@/${PG_REPACK_VERSION}/g" -e "s/@PGAUDIT_VERSION@/${PGAUDIT_VERSION}/g" \
       -e "s/@PGBOUNCER_VERSION@/${pgbouncer_version//_/.}/g" -e "s/@PGBOUNCER_TAG@/${PGBOUNCER_TAG}/g" /src/sbom.cdx.json > /rootfs/usr/share/sbom/bestgres.cdx.json
 
 RUN chmod 0755 /rootfs/launch.sh \

@@ -131,6 +131,13 @@ spec:
                                   service must use TLS.
                                 pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                 type: string
+                              kmsKeyId:
+                                description: |-
+                                  ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                  permission to use the key, but not this setting.
+                                maxLength: 2048
+                                pattern: ^[A-Za-z0-9:/_-]+$
+                                type: string
                               pathStyle:
                                 description: Put the bucket in the path instead of
                                   the host name, as most self-hosted services need
@@ -146,6 +153,12 @@ spec:
                         required:
                         - s3
                         type: object
+                      repositoryTime:
+                        description: |-
+                          Read the repository as it was at this moment, to restore after stored backups were deleted or
+                          overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                        format: date-time
+                        type: string
                       targetLSN:
                         description: Restore to a WAL position
                         pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -230,6 +243,13 @@ spec:
                                     service must use TLS.
                                   pattern: ^[A-Za-z0-9.-]+(:[0-9]+)?$
                                   type: string
+                                kmsKeyId:
+                                  description: |-
+                                    ID, ARN or alias of the KMS key that the service encrypts new files with. Reading needs
+                                    permission to use the key, but not this setting.
+                                  maxLength: 2048
+                                  pattern: ^[A-Za-z0-9:/_-]+$
+                                  type: string
                                 pathStyle:
                                   description: Put the bucket in the path instead
                                     of the host name, as most self-hosted services
@@ -246,6 +266,12 @@ spec:
                           required:
                           - s3
                           type: object
+                        repositoryTime:
+                          description: |-
+                            Read the repository as it was at this moment, to restore after stored backups were deleted or
+                            overwritten. Needs a bucket with versioning, and permission to list and read old versions.
+                          format: date-time
+                          type: string
                         targetLSN:
                           description: Restore to a WAL position
                           pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
