@@ -54,6 +54,9 @@ bestgres_cluster_phase{bgcluster="db",phase="Stopped"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Unavailable"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Updating"} 0
 bestgres_cluster_phase{bgcluster="db",phase="Upgrading"} 0
+# HELP bestgres_cluster_restorable Whether the repository holds a backup to restore from. Only once a backup completed.
+# TYPE bestgres_cluster_restorable gauge
+bestgres_cluster_restorable{bgcluster="db"} 0
 # HELP bestgres_cluster_wal_archiving Whether WAL reaches the backup repository. Only for clusters that make backups.
 # TYPE bestgres_cluster_wal_archiving gauge
 bestgres_cluster_wal_archiving{bgcluster="db"} 1
@@ -65,7 +68,7 @@ bestgres_sharded_cluster_rebalance_failed{bgshardedcluster="sh"} 1
 bestgres_sharded_cluster_shards{bgcluster="sh-worker-0",bgshardedcluster="sh"} 32
 `
 	if err := testutil.CollectAndCompare(collector, strings.NewReader(expected), "bestgres_cluster_phase",
-		"bestgres_cluster_last_backup_failed", "bestgres_cluster_last_backup_time_seconds", "bestgres_cluster_wal_archiving",
+		"bestgres_cluster_last_backup_failed", "bestgres_cluster_last_backup_time_seconds", "bestgres_cluster_wal_archiving", "bestgres_cluster_restorable",
 		"bestgres_sharded_cluster_rebalance_failed", "bestgres_sharded_cluster_shards"); err != nil {
 		t.Error(err)
 	}

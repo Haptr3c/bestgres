@@ -95,6 +95,13 @@ groups:
     annotations:
       summary: The latest backup of {{ $labels.bgcluster }} failed
       description: The reason is in status.error of the BGBackup.
+  - alert: BestgresBackupsMissing
+    expr: bestgres_cluster_restorable == 0 and on (namespace, bgcluster) bestgres_cluster_available == 1
+    for: 15m
+    labels: {severity: critical}
+    annotations:
+      summary: No backup of {{ $labels.bgcluster }} can be found
+      description: Backups were completed, but are not in the repository or it cannot be read. Someone may have deleted them. The reason is in status.backup.message of the BGCluster.
   - alert: BestgresBackupNotLocked
     expr: bestgres_cluster_backup_locked == 0
     for: 1h
