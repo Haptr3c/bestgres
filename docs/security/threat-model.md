@@ -48,7 +48,7 @@ flowchart LR
 | Network to database | NetworkPolicies, if your network plugin enforces them, and passwords (SCRAM-SHA-256) |
 | Application to other data | Roles and grants in PostgreSQL, which you manage |
 | Database pod to its node | No root, no capabilities, `RuntimeDefault` seccomp, read-only root filesystem |
-| Database pod to the Kubernetes API | A Role in its namespace. It cannot read Secrets, create pods or run commands in pods |
+| Database pod to the Kubernetes API | A Role that only lets it change objects of its own cluster. It cannot read Secrets, create pods or run commands in pods |
 | Operator to the rest of the cluster | A Role in one namespace, and no ClusterRole |
 | Namespace to namespace | Kubernetes. **The namespace is the boundary to rely on between tenants**, see below |
 
@@ -79,7 +79,7 @@ flowchart LR
 | Threat | Today | What remains |
 |---|---|---|
 | Reading Secrets through the API, starting pods, or getting rights in the cluster | The Role does not allow it | |
-| **Disturbing other database clusters in the namespace** | | The Role covers all pods, ConfigMaps, backups and restore points in the namespace. One database pod can delete the pods of another cluster, and change the ConfigMaps that decide which of its instances is the primary ([G1](controls.md#gaps)). Put clusters that must not affect each other in different namespaces, each with its own operator |
+| Disturbing other database clusters in the namespace | The Role only lets the pod change the pods, the Patroni ConfigMaps, the backups and the status of its own cluster, and in a sharded cluster its restore points | The pod can list all pods and ConfigMaps in the namespace, and create ConfigMaps, also with names that a new cluster will need ([G1](controls.md#gaps)). By default it can also connect to PostgreSQL of the other clusters, where it needs a password. Put clusters that must not affect each other in different namespaces, each with its own operator |
 | Destroying backups | Nothing by default. If you [lock the bucket and limit the credentials](../backup-protection.md), stored backups stay until the lock ends, and you can restore from the bucket as it was before | The pod can still hide backups, put other files in their place, and stop new ones (C8). Attacks that you notice too late, and closing the storage account, are not covered |
 | Reading backups | | The pod has the bucket credentials and the passphrase, and can use the KMS key. Use separate credentials and a separate path for each cluster |
 | Sending data elsewhere | You can limit outgoing connections with `networkPolicy.egress` | Not limited by default. Data can still leave in DNS queries |

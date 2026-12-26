@@ -47,10 +47,11 @@ source_path() {
   wait_for 240 Completed field bgbackup "$1-initial" '{.status.phase}'
   paths+=("$(field bgcluster "$1" '{.status.backup.path}')")
 }
-# reached <moment>: whether the standby has a restore point from after it. Both have whole seconds, so one
-# of the same second may be from before.
-reached() { [[ "$(status dr standby.restorePointTime)" > "$1" ]] && echo yes; }
-now() { date -u +%FT%TZ; }
+# reached <name>: whether the standby is at this restore point or a later one
+reached() { [[ "$(status dr standby.restorePointTime)" > "$1" || "$(status dr standby.restorePointTime)" == "$1" ]] && echo yes; }
+# now: a restore point with this time or a later one has everything that was written before the call.
+# Times of restore points have no fractions, so one from earlier in this second would look the same.
+now() { date -u -d '+1 second' +%FT%TZ; }
 own_nodes() {
   local ips node
   ips=" $(kubectl get pods -l "bgcluster.bestgres.io/part-of=$1" -o 'jsonpath={.items[*].status.podIP}') "

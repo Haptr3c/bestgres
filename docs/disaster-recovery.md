@@ -158,8 +158,9 @@ promotion waits forever, and you need a new standby.
 What is different from a standalone standby:
 
 - **To switch over without losing anything**, stop your applications, create a
-  [`BGRestorePoint`](backup.md#sharded-clusters) in the source, and wait until `restorePointTime` is not older than it.
-  Then promote the standby and stop the source. Changes made after the restore point stay behind.
+  [`BGRestorePoint`](backup.md#sharded-clusters) in the source, and wait until `restorePoint` starts with its name, or
+  `restorePointTime` is later than its time. Then promote the standby and stop the source. Changes made after the restore
+  point stay behind.
 - **Queries on distributed tables do not work before the promotion.** The members of the standby cannot connect to each
   other yet, and Bestgres blocks connections to the members of the source, which the standby has a copy of the addresses
   of.
