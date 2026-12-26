@@ -24,10 +24,6 @@ const (
 	restorePointRetryDelay   = 30 * time.Second
 	// restorePointArchiveTimeout is how long WAL may take to reach the backup repository
 	restorePointArchiveTimeout = 5 * time.Minute
-
-	// A WAL file name starts with the timeline, in hexadecimal
-	walTimelineLength = 8
-	walNameLength     = 24
 )
 
 // restorePointRunner makes BGRestorePoints while this pod is the primary of the coordinator.
@@ -238,7 +234,7 @@ func (r *restorePointRunner) startStandbyPoint(ctx context.Context, name string,
 			return nil, err
 		}
 		point.Members = append(point.Members, topology.StandbyPosition{
-			Path: pgbackrest.RepositoryPath(member), Timeline: file[:walTimelineLength], From: from,
+			Path: pgbackrest.RepositoryPath(member), Timeline: file[:pgbackrest.WALTimelineLength], From: from,
 		})
 	}
 	return point, nil
@@ -280,7 +276,7 @@ func (r *restorePointRunner) waitForArchive(ctx context.Context, point *topology
 		}
 		waiting := -1
 		for group := 0; group < members; group++ {
-			done, err := walArchived(written[group], archived[group])
+			done, err := pgbackrest.WALArchived(written[group], archived[group])
 			if err != nil {
 				return fmt.Errorf("Citus group %d: %w", group, err)
 			}
@@ -320,19 +316,6 @@ func (r *restorePointRunner) onAllNodes(ctx context.Context, members int, sql st
 		results[group] = node.Result
 	}
 	return results, nil
-}
-
-// walArchived tells whether a WAL file is archived, given the name of the last file that was. WAL is
-// archived in order, but the last file can also be a timeline history or a backup label.
-func walArchived(file, last string) (bool, error) {
-	if len(last) < walNameLength {
-		return false, nil
-	}
-	if last[:walTimelineLength] != file[:walTimelineLength] || strings.HasSuffix(last, ".partial") {
-		// The old primary may have been lost before it archived the file
-		return false, fmt.Errorf("there was a failover")
-	}
-	return last[:walNameLength] >= file[:walNameLength], nil
 }
 
 // prune deletes scheduled restore points when a backup they need has expired.

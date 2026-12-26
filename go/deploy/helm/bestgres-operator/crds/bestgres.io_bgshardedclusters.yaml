@@ -1155,6 +1155,193 @@ spec:
                     - message: set at most one of targetTime, targetName and targetLSN
                       rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
                         x).size() <= 1'
+                  restoreDrill:
+                    description: Restore the backups into a temporary cluster on a
+                      schedule, to prove that they work. Needs backup
+                    properties:
+                      checkData:
+                        default: true
+                        description: Read all tables and B-tree indexes of the restored
+                          database and look for damage, with pg_amcheck
+                        type: boolean
+                      checks:
+                        description: Your own checks of the restored data
+                        items:
+                          description: RestoreDrillCheck is a query that shows whether
+                            the restored data is right.
+                          properties:
+                            database:
+                              description: Database to run it in. Defaults to postgres,
+                                or to the one that Citus runs in
+                              maxLength: 63
+                              type: string
+                            name:
+                              maxLength: 63
+                              pattern: ^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$
+                              type: string
+                            sql:
+                              description: |-
+                                A query that returns one value, which must be true. It runs in the restored database as the
+                                superuser. In a sharded cluster it runs on the coordinator
+                              maxLength: 4096
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          - sql
+                          type: object
+                        maxItems: 20
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      resources:
+                        description: CPU and memory of the temporary database pods.
+                          Defaults to those of the source
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      schedule:
+                        description: |-
+                          When to start a drill, as a five-field cron expression in UTC. It is skipped while an earlier one
+                          still runs
+                        minLength: 1
+                        type: string
+                      scheduling:
+                        description: Which nodes the temporary database pods run on.
+                          Defaults to those of the source
+                        properties:
+                          nodeSelector:
+                            additionalProperties:
+                              type: string
+                            description: Only use nodes with all of these labels
+                            type: object
+                          spread:
+                            default: Preferred
+                            description: |-
+                              Whether instances of the cluster may share a node. Preferred spreads them when possible.
+                              Required leaves an instance pending when there is no separate node for it.
+                            enum:
+                            - Preferred
+                            - Required
+                            type: string
+                          spreadOver:
+                            default: kubernetes.io/hostname
+                            description: Node label that instances are spread over,
+                              such as topology.kubernetes.io/zone
+                            minLength: 1
+                            type: string
+                          tolerations:
+                            description: Allow nodes with these taints
+                            items:
+                              description: |-
+                                The pod this Toleration is attached to tolerates any taint that matches
+                                the triple <key,value,effect> using the matching operator <operator>.
+                              properties:
+                                effect:
+                                  description: |-
+                                    Effect indicates the taint effect to match. Empty means match all taint effects.
+                                    When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                                  type: string
+                                key:
+                                  description: |-
+                                    Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                    If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    Operator represents a key's relationship to the value.
+                                    Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                    Exists is equivalent to wildcard for value, so that a pod can
+                                    tolerate all taints of a particular category.
+                                    Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                                  type: string
+                                tolerationSeconds:
+                                  description: |-
+                                    TolerationSeconds represents the period of time the toleration (which must be
+                                    of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                    it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                    negative values will be treated as 0 (evict immediately) by the system.
+                                  format: int64
+                                  type: integer
+                                value:
+                                  description: |-
+                                    Value is the taint value the toleration matches to.
+                                    If the operator is Exists, the value should be empty, otherwise just a regular string.
+                                  type: string
+                              type: object
+                            type: array
+                        type: object
+                      storageClass:
+                        description: |-
+                          Storage class of the temporary volumes, which are as large as those of the source. Defaults to
+                          the class of the source
+                        type: string
+                      timeout:
+                        default: 24h
+                        description: The drill fails if it takes longer than this,
+                          such as 90m or 24h
+                        maxLength: 20
+                        minLength: 2
+                        pattern: ^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$
+                        type: string
+                    required:
+                    - schedule
+                    type: object
                   scheduling:
                     description: Which nodes the pods run on
                     properties:
@@ -1450,6 +1637,8 @@ spec:
                 - message: standby can only be removed after the cluster was promoted.
                     Set standby.promote to promote it
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+                - message: restoreDrill needs backup
+                  rule: '!has(self.restoreDrill) || has(self.backup)'
                 - message: audit logging needs the Bestgres database image, not one
                     that runs as root
                   rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
@@ -1803,6 +1992,194 @@ spec:
                     restore point is consistent across members
                   rule: has(self.coordinator.targetName) && self.workers.all(w, has(w.targetName)
                     && w.targetName == self.coordinator.targetName)
+              restoreDrill:
+                description: |-
+                  Restore the backups of all members into a temporary cluster on a schedule, to prove that they work.
+                  Needs backups on the coordinator and the workers
+                properties:
+                  checkData:
+                    default: true
+                    description: Read all tables and B-tree indexes of the restored
+                      database and look for damage, with pg_amcheck
+                    type: boolean
+                  checks:
+                    description: Your own checks of the restored data
+                    items:
+                      description: RestoreDrillCheck is a query that shows whether
+                        the restored data is right.
+                      properties:
+                        database:
+                          description: Database to run it in. Defaults to postgres,
+                            or to the one that Citus runs in
+                          maxLength: 63
+                          type: string
+                        name:
+                          maxLength: 63
+                          pattern: ^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$
+                          type: string
+                        sql:
+                          description: |-
+                            A query that returns one value, which must be true. It runs in the restored database as the
+                            superuser. In a sharded cluster it runs on the coordinator
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - sql
+                      type: object
+                    maxItems: 20
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  resources:
+                    description: CPU and memory of the temporary database pods. Defaults
+                      to those of the source
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  schedule:
+                    description: |-
+                      When to start a drill, as a five-field cron expression in UTC. It is skipped while an earlier one
+                      still runs
+                    minLength: 1
+                    type: string
+                  scheduling:
+                    description: Which nodes the temporary database pods run on. Defaults
+                      to those of the source
+                    properties:
+                      nodeSelector:
+                        additionalProperties:
+                          type: string
+                        description: Only use nodes with all of these labels
+                        type: object
+                      spread:
+                        default: Preferred
+                        description: |-
+                          Whether instances of the cluster may share a node. Preferred spreads them when possible.
+                          Required leaves an instance pending when there is no separate node for it.
+                        enum:
+                        - Preferred
+                        - Required
+                        type: string
+                      spreadOver:
+                        default: kubernetes.io/hostname
+                        description: Node label that instances are spread over, such
+                          as topology.kubernetes.io/zone
+                        minLength: 1
+                        type: string
+                      tolerations:
+                        description: Allow nodes with these taints
+                        items:
+                          description: |-
+                            The pod this Toleration is attached to tolerates any taint that matches
+                            the triple <key,value,effect> using the matching operator <operator>.
+                          properties:
+                            effect:
+                              description: |-
+                                Effect indicates the taint effect to match. Empty means match all taint effects.
+                                When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                              type: string
+                            key:
+                              description: |-
+                                Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                              type: string
+                            operator:
+                              description: |-
+                                Operator represents a key's relationship to the value.
+                                Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                Exists is equivalent to wildcard for value, so that a pod can
+                                tolerate all taints of a particular category.
+                                Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                              type: string
+                            tolerationSeconds:
+                              description: |-
+                                TolerationSeconds represents the period of time the toleration (which must be
+                                of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                negative values will be treated as 0 (evict immediately) by the system.
+                              format: int64
+                              type: integer
+                            value:
+                              description: |-
+                                Value is the taint value the toleration matches to.
+                                If the operator is Exists, the value should be empty, otherwise just a regular string.
+                              type: string
+                          type: object
+                        type: array
+                    type: object
+                  storageClass:
+                    description: |-
+                      Storage class of the temporary volumes, which are as large as those of the source. Defaults to
+                      the class of the source
+                    type: string
+                  timeout:
+                    default: 24h
+                    description: The drill fails if it takes longer than this, such
+                      as 90m or 24h
+                    maxLength: 20
+                    minLength: 2
+                    pattern: ^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$
+                    type: string
+                required:
+                - schedule
+                type: object
               restorePointSchedule:
                 description: |-
                   When to create a BGRestorePoint, as a five-field cron expression in UTC. The members can only
@@ -3128,6 +3505,193 @@ spec:
                     - message: set at most one of targetTime, targetName and targetLSN
                       rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
                         x).size() <= 1'
+                  restoreDrill:
+                    description: Restore the backups into a temporary cluster on a
+                      schedule, to prove that they work. Needs backup
+                    properties:
+                      checkData:
+                        default: true
+                        description: Read all tables and B-tree indexes of the restored
+                          database and look for damage, with pg_amcheck
+                        type: boolean
+                      checks:
+                        description: Your own checks of the restored data
+                        items:
+                          description: RestoreDrillCheck is a query that shows whether
+                            the restored data is right.
+                          properties:
+                            database:
+                              description: Database to run it in. Defaults to postgres,
+                                or to the one that Citus runs in
+                              maxLength: 63
+                              type: string
+                            name:
+                              maxLength: 63
+                              pattern: ^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$
+                              type: string
+                            sql:
+                              description: |-
+                                A query that returns one value, which must be true. It runs in the restored database as the
+                                superuser. In a sharded cluster it runs on the coordinator
+                              maxLength: 4096
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          - sql
+                          type: object
+                        maxItems: 20
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      resources:
+                        description: CPU and memory of the temporary database pods.
+                          Defaults to those of the source
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      schedule:
+                        description: |-
+                          When to start a drill, as a five-field cron expression in UTC. It is skipped while an earlier one
+                          still runs
+                        minLength: 1
+                        type: string
+                      scheduling:
+                        description: Which nodes the temporary database pods run on.
+                          Defaults to those of the source
+                        properties:
+                          nodeSelector:
+                            additionalProperties:
+                              type: string
+                            description: Only use nodes with all of these labels
+                            type: object
+                          spread:
+                            default: Preferred
+                            description: |-
+                              Whether instances of the cluster may share a node. Preferred spreads them when possible.
+                              Required leaves an instance pending when there is no separate node for it.
+                            enum:
+                            - Preferred
+                            - Required
+                            type: string
+                          spreadOver:
+                            default: kubernetes.io/hostname
+                            description: Node label that instances are spread over,
+                              such as topology.kubernetes.io/zone
+                            minLength: 1
+                            type: string
+                          tolerations:
+                            description: Allow nodes with these taints
+                            items:
+                              description: |-
+                                The pod this Toleration is attached to tolerates any taint that matches
+                                the triple <key,value,effect> using the matching operator <operator>.
+                              properties:
+                                effect:
+                                  description: |-
+                                    Effect indicates the taint effect to match. Empty means match all taint effects.
+                                    When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                                  type: string
+                                key:
+                                  description: |-
+                                    Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                    If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    Operator represents a key's relationship to the value.
+                                    Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                    Exists is equivalent to wildcard for value, so that a pod can
+                                    tolerate all taints of a particular category.
+                                    Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                                  type: string
+                                tolerationSeconds:
+                                  description: |-
+                                    TolerationSeconds represents the period of time the toleration (which must be
+                                    of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                    it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                    negative values will be treated as 0 (evict immediately) by the system.
+                                  format: int64
+                                  type: integer
+                                value:
+                                  description: |-
+                                    Value is the taint value the toleration matches to.
+                                    If the operator is Exists, the value should be empty, otherwise just a regular string.
+                                  type: string
+                              type: object
+                            type: array
+                        type: object
+                      storageClass:
+                        description: |-
+                          Storage class of the temporary volumes, which are as large as those of the source. Defaults to
+                          the class of the source
+                        type: string
+                      timeout:
+                        default: 24h
+                        description: The drill fails if it takes longer than this,
+                          such as 90m or 24h
+                        maxLength: 20
+                        minLength: 2
+                        pattern: ^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$
+                        type: string
+                    required:
+                    - schedule
+                    type: object
                   scheduling:
                     description: Which nodes the pods run on
                     properties:
@@ -3423,6 +3987,8 @@ spec:
                 - message: standby can only be removed after the cluster was promoted.
                     Set standby.promote to promote it
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+                - message: restoreDrill needs backup
+                  rule: '!has(self.restoreDrill) || has(self.backup)'
                 - message: audit logging needs the Bestgres database image, not one
                     that runs as root
                   rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
@@ -3463,6 +4029,11 @@ spec:
               rule: '!has(self.coordinator.users) && !has(self.workers.users)'
             - message: use spec.credentials, because all members share their passwords
               rule: '!has(self.coordinator.credentials) && !has(self.workers.credentials)'
+            - message: use spec.restoreDrill, which restores all members to the same
+                point
+              rule: '!has(self.coordinator.restoreDrill) && !has(self.workers.restoreDrill)'
+            - message: restoreDrill needs coordinator.backup and workers.backup
+              rule: '!has(self.restoreDrill) || (has(self.coordinator.backup) && has(self.workers.backup))'
             - message: use spec.audit, because clients can connect to every member
               rule: '!has(self.coordinator.audit) && !has(self.workers.audit)'
           status:
@@ -3564,6 +4135,36 @@ spec:
                 - done
                 - state
                 - total
+                type: object
+              restoreDrill:
+                description: Results of the restore drills
+                properties:
+                  last:
+                    description: Name and result of the latest drill that is over
+                    type: string
+                  lastSuccessTime:
+                    description: When a drill last succeeded
+                    format: date-time
+                    type: string
+                  lastTime:
+                    description: When the latest drill was over
+                    format: date-time
+                    type: string
+                  message:
+                    description: What the latest drill checked or why it failed, or
+                      what is wrong with the schedule
+                    type: string
+                  restoreSeconds:
+                    description: How long the latest successful drill took to restore
+                    format: int64
+                    type: integer
+                  result:
+                    description: Succeeded or Failed
+                    type: string
+                  scheduledSince:
+                    description: Since when drills are scheduled
+                    format: date-time
+                    type: string
                 type: object
               shards:
                 description: State of every worker, including workers that are being

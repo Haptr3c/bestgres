@@ -103,6 +103,20 @@ groups:
     annotations:
       summary: '{{ $labels.bgcluster }} has no recent backup'
       description: No backup completed in the last 8 days.
+  - alert: BestgresRestoreDrillFailed
+    expr: bestgres_cluster_restore_drill_failed == 1 or bestgres_sharded_cluster_restore_drill_failed == 1
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: The latest restore drill of {{ $labels.bgcluster }}{{ $labels.bgshardedcluster }} failed
+      description: The backups may not be usable. The reason is in status.restoreDrill.message of the cluster, and in the MESSAGE column of "kubectl get bgrestoredrills".
+  - alert: BestgresRestoreDrillOverdue
+    expr: bestgres_cluster_restore_drill_overdue == 1 or bestgres_sharded_cluster_restore_drill_overdue == 1
+    for: 1h
+    labels: {severity: warning}
+    annotations:
+      summary: '{{ $labels.bgcluster }}{{ $labels.bgshardedcluster }} had no successful restore drill for more than one interval'
+      description: Nothing has shown lately that the backups can be restored. See "kubectl get bgrestoredrills" and status.restoreDrill of the cluster.
 
 - name: bestgres-instances
   rules:

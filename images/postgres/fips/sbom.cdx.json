@@ -1,0 +1,13 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "name": "openssl-fips-provider",
+      "version": "@VERSION@",
+      "purl": "pkg:generic/openssl-fips-provider@@VERSION@?download_url=https://github.com/openssl/openssl/releases/download/openssl-@VERSION@/openssl-@VERSION@.tar.gz"
+    }
+  ]
+}

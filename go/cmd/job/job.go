@@ -94,6 +94,10 @@ func run(ctx context.Context) (*dbjob.Result, error) {
 		return finishUpgrade(ctx, db, spec)
 	case dbjob.OpQuiesce:
 		return quiesce(ctx, db)
+	case dbjob.OpRestorePoint:
+		return makeRestorePoint(ctx, db, spec.RestorePoint)
+	case dbjob.OpVerify:
+		return verify(ctx, db, spec)
 	}
 	return nil, permanent("unknown operation %q", spec.Op)
 }
@@ -232,10 +236,12 @@ func commandError(ctx context.Context, name string, err error, stderr string) er
 	return fmt.Errorf("%s: %w: %s", name, err, shorten(stderr))
 }
 
-func shorten(text string) string {
+func shorten(text string) string { return shortenTo(text, maxMessage) }
+
+func shortenTo(text string, limit int) string {
 	text = strings.TrimSpace(text)
-	if len(text) > maxMessage {
-		text = strings.ToValidUTF8(text[:maxMessage], "") + "..."
+	if len(text) > limit {
+		text = strings.ToValidUTF8(text[:limit], "") + "..."
 	}
 	return text
 }

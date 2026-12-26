@@ -10,7 +10,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 - **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
 - **Elastic sharding.** Change `spec.shards` and the data moves while the cluster stays in use.
-- **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule.
+- **Backups.** Continuous archiving to S3 and restore to any moment. Sharded clusters restore to restore points, which can be created on a schedule. [Restore drills](docs/backup.md#restore-drills) prove regularly that the backups work.
 - **Day-2 operations.** Vacuum, repack, benchmark, and restarts with a planned handover of the primary, which new images and settings use too. Volumes grow while the database runs.
 
 Compared with [StackGres](https://stackgres.io), which also runs sharded Citus on Kubernetes and has more features, such as a web console:
@@ -147,6 +147,10 @@ Add `audit: {}` to a cluster to record who read or changed what, with pgAudit. S
 ## Network access
 
 By default, only pods in the namespace of a cluster can connect to it. Set `networkPolicy.clients` to choose others, and `networkPolicy.monitoring` for Prometheus. See [Network access](./docs/network.md).
+
+## FIPS 140-3
+
+`fips: true` in the chart switches to images in which FIPS 140-3 validated modules do the cryptography. See [what this covers and what it does not](./docs/fips.md).
 
 ## Extensions
 

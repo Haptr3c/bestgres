@@ -84,6 +84,8 @@ PodDisruptionBudget for that, and there is nothing to set up.
   `BGCluster` usually says why.
 - If volumes cannot move to another node, as with local disks, an evicted instance waits for its node. Uncordon a node
   before you drain the next one.
+- Do not drain all nodes at once. A pooler that was evicted then has no node to go to, so the budget keeps the other one
+  and the drain of its node waits until you uncordon a node.
 - With `replicationMode: strict` and two instances, writes stop while one of them is away. Use three.
 - In a sharded cluster, every member has its own budget.
 - Do not create another budget for these pods. Kubernetes refuses to evict a pod that has two. If you made your own for a cluster

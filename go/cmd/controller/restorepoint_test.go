@@ -8,6 +8,7 @@ import (
 	"time"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/pgbackrest"
 	"bestgres/topology"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -193,12 +194,12 @@ func TestWalArchived(t *testing.T) {
 		"00000001.history":         false,
 		"000000010000000000000006.00000028.backup": false,
 	} {
-		if got, err := walArchived(testWAL, last); err != nil || got != want {
+		if got, err := pgbackrest.WALArchived(testWAL, last); err != nil || got != want {
 			t.Errorf("%q: %v, %v", last, got, err)
 		}
 	}
 	for _, last := range []string{"000000020000000000000008", testWAL + ".partial"} {
-		if _, err := walArchived(testWAL, last); err == nil {
+		if _, err := pgbackrest.WALArchived(testWAL, last); err == nil {
 			t.Errorf("%q: no error", last)
 		}
 	}

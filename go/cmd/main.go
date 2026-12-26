@@ -11,6 +11,7 @@ import (
 	"bestgres/cmd/job"
 	operator "bestgres/cmd/operator"
 	"bestgres/cmd/pooler"
+	"bestgres/fips"
 	"bestgres/pgbackrest"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -36,10 +37,12 @@ func main() {
 	case "controller":
 		controller.RunController()
 	case "pooler":
+		fips.RequireProvider()
 		pooler.RunPooler()
 	case "init":
 		controller.RunInitController()
 	case "job":
+		fips.RequireProvider()
 		job.Run()
 	default:
 		setupLog.Error(fmt.Errorf("invalid MODE environment variable: %s", mode), "unable to determine operation mode")
