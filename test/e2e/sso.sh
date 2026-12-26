@@ -26,7 +26,7 @@ wait_for() {
 field() { kubectl get "$1" "$2" -o "jsonpath=$3"; }
 password() { kubectl get secret "$1" -o "jsonpath={.data.$2-password}" | base64 -d; }
 # sql <host> <user> <password> <statement>
-sql() { kubectl exec client -- env PGPASSWORD="$3" PGCONNECT_TIMEOUT=10 psql -h "$1" -U "$2" -d postgres -w -v ON_ERROR_STOP=1 -Atqc "$4"; }
+sql() { kubectl exec client -- env PGPASSWORD="$3" PGSSLMODE=require PGCONNECT_TIMEOUT=10 psql -h "$1" -U "$2" -d postgres -w -v ON_ERROR_STOP=1 -Atqc "$4"; }
 # with_certificate <host> <user> <certificate> <statement>
 with_certificate() {
   kubectl exec client -- env PGCONNECT_TIMEOUT=10 psql "host=$1 user=$2 dbname=postgres sslmode=require sslcert=/tmp/pki/$3.crt sslkey=/tmp/pki/$3.key" \

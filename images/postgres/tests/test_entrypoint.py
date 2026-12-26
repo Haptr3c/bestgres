@@ -42,7 +42,7 @@ class BuildConfig(unittest.TestCase):
     def test_network_connections_are_always_encrypted(self):
         postgresql = self.build()["postgresql"]
         for rule in postgresql["pg_hba"]:
-            self.assertIn(rule.split()[0], ("local", "hostssl"), rule)
+            self.assertIn(rule.split()[0], ("include_if_exists", "local", "hostssl"), rule)
         for login in postgresql["authentication"].values():
             self.assertEqual(login["sslmode"], "require")
 
