@@ -47,8 +47,9 @@ source_path() {
   wait_for 240 Completed field bgbackup "$1-initial" '{.status.phase}'
   paths+=("$(field bgcluster "$1" '{.status.backup.path}')")
 }
-# reached <name>: whether the standby is at this restore point or a later one
-reached() { [[ "$(status dr standby.restorePointTime)" > "$1" || "$(status dr standby.restorePointTime)" == "$1" ]] && echo yes; }
+# reached <moment>: whether the standby has a restore point from after it. Both have whole seconds, so one
+# of the same second may be from before.
+reached() { [[ "$(status dr standby.restorePointTime)" > "$1" ]] && echo yes; }
 now() { date -u +%FT%TZ; }
 own_nodes() {
   local ips node
@@ -135,8 +136,8 @@ wait_for 300 yes reached "$moment"
 step "Region A is lost while transactions span all workers"
 in_a
 app shop-coordinator "INSERT INTO events (name) VALUES ('four')"
-moment="$(now)"
 at_least="$(largest shop-coordinator)"
+moment="$(now)"
 in_b
 wait_for 240 yes reached "$moment"
 in_a
