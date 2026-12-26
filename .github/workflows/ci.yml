@@ -97,6 +97,7 @@ jobs:
           - {test: pooler}
           - {test: audit}
           - {test: audit-sharded}
+          - {test: network}
           - {test: operations}
           - {test: rollout}
           - {test: upgrade}

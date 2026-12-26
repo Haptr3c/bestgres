@@ -22,6 +22,19 @@ affinity: {}
 # Added to every object that has labels
 labels: {}
 
+# Who can reach the pods over the network. The network plugin of the Kubernetes cluster has to support
+# NetworkPolicies. Every cluster can change this in spec.networkPolicy.
+networkPolicy:
+  enabled: true
+  # Who can connect to the databases and poolers. Empty means every pod in the namespace of the release
+  clients: []
+  # Who can read the metrics of the databases, poolers and the operator, for example
+  # [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]. Empty means nobody
+  monitoring: []
+  # What databases can connect to, apart from each other and DNS. Empty means no limit.
+  # Include the Kubernetes API and the object storage for backups, see docs/network.md
+  egress: []
+
 metrics:
   # Extra labels for the resources below, for a Prometheus that selects them by label
   labels: {}
