@@ -38,7 +38,7 @@ func poolerLabels(bgCluster *bestgresv1.BGCluster) map[string]string {
 }
 
 // reconcilePooler returns when to look again, if the pods have to apply a new password first
-func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *bestgresv1.BGCluster) (time.Duration, error) {
+func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *bestgresv1.BGCluster, verify bool) (time.Duration, error) {
 	name := metav1.ObjectMeta{Name: pgbouncer.Name(bgCluster.Name), Namespace: bgCluster.Namespace}
 	secret := &corev1.Secret{ObjectMeta: name}
 	deployment := &appsv1.Deployment{ObjectMeta: name}
@@ -63,11 +63,14 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 	if err != nil {
 		return 0, err
 	}
-	host := fmt.Sprintf("%s.%s.svc", bgCluster.Name, bgCluster.Namespace)
-	audited := bgCluster.Spec.Audit != nil
-	config := pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.UserIn(users), audited)
+	configFor := func(user string) string {
+		return pgbouncer.Config(bgCluster.Spec.Pooler, serviceHost(bgCluster.Name, bgCluster.Namespace), pgbouncer.Options{
+			User: user, PlaintextAllowed: bgCluster.Spec.TLS.PlaintextAllowed(), VerifyServer: verify, Audited: bgCluster.Spec.Audit != nil,
+		})
+	}
+	config := configFor(pgbouncer.UserIn(users))
 	// The pods load a new user and password without a restart
-	hash := sha256.Sum256([]byte(pgbouncer.Config(bgCluster.Spec.Pooler, host, pgbouncer.User, audited)))
+	hash := sha256.Sum256([]byte(configFor(pgbouncer.User)))
 
 	if err := r.apply(ctx, bgCluster, secret, func() {
 		secret.Labels = poolerLabels(bgCluster)
@@ -146,7 +149,8 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 	}
 	pgbouncerContainer.VolumeMounts = append(pgbouncerContainer.VolumeMounts,
 		corev1.VolumeMount{Name: "config", MountPath: pgbouncer.ConfigDir, ReadOnly: true},
-		corev1.VolumeMount{Name: "run", MountPath: pgbouncer.RunDir})
+		corev1.VolumeMount{Name: "run", MountPath: pgbouncer.RunDir},
+		certificateVolumeMount)
 	pgbouncerContainer.ReadinessProbe = &corev1.Probe{
 		ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(pgbouncer.Port)}},
 		PeriodSeconds: 5, TimeoutSeconds: 1, SuccessThreshold: 1, FailureThreshold: 3,
@@ -201,6 +205,7 @@ func poolerPodTemplate(bgCluster *bestgresv1.BGCluster, image, configHash string
 				{Name: "config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 					SecretName: pgbouncer.Name(bgCluster.Name), DefaultMode: ptr.To[int32](0440),
 				}}},
+				certificateVolume(pgbouncer.Name(bgCluster.Name)),
 			},
 		},
 	}

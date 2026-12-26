@@ -39,6 +39,7 @@ type BGShardedCluster struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.extensions) && !has(self.workers.extensions)",message="use spec.extensions, because all members need the same extensions"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.users) && !has(self.workers.users)",message="use spec.users, because all members need the same users"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.credentials) && !has(self.workers.credentials)",message="use spec.credentials, because all members share their passwords"
+// +kubebuilder:validation:XValidation:rule="!has(self.coordinator.tls) && !has(self.workers.tls)",message="use spec.tls, because all members have to trust each other"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.restoreDrill) && !has(self.workers.restoreDrill)",message="use spec.restoreDrill, which restores all members to the same point"
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreDrill) || (has(self.coordinator.backup) && has(self.workers.backup))",message="restoreDrill needs coordinator.backup and workers.backup"
 // +kubebuilder:validation:XValidation:rule="!has(self.coordinator.audit) && !has(self.workers.audit)",message="use spec.audit, because clients can connect to every member"
@@ -97,6 +98,10 @@ type BGShardedClusterSpec struct {
 	// +kubebuilder:validation:MaxItems=200
 	// +kubebuilder:validation:Optional
 	Users []UserSpec `json:"users,omitempty"`
+	// Encryption and certificates of the coordinator and all workers. A certificate from secretName has
+	// to be valid for the names of every member, for example with *.<namespace>.svc.
+	// +kubebuilder:validation:Optional
+	TLS *TLSSpec `json:"tls,omitempty"`
 	// Record who read or changed what, on the coordinator and all workers. The workers also record what
 	// the coordinator asks them to do. Changing this restarts the instances of every member one after
 	// the other.
@@ -222,6 +227,7 @@ func (in *BGShardedClusterSpec) DeepCopyInto(out *BGShardedClusterSpec) {
 	out.Extensions = copyExtensions(in.Extensions)
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
+	out.TLS = in.TLS.DeepCopy()
 	out.Audit = in.Audit.DeepCopy()
 }
 

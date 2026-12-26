@@ -102,6 +102,10 @@ type BGClusterSpec struct {
 	// +kubebuilder:validation:MaxItems=200
 	// +kubebuilder:validation:Optional
 	Users []UserSpec `json:"users,omitempty"`
+	// Encryption and certificates. Without this, the operator creates the certificates, and clients
+	// have to encrypt their connections.
+	// +kubebuilder:validation:Optional
+	TLS *TLSSpec `json:"tls,omitempty"`
 	// Who can reach the pods over the network
 	// +kubebuilder:validation:Optional
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
@@ -339,6 +343,7 @@ func (in *BGClusterSpec) DeepCopyInto(out *BGClusterSpec) {
 	out.Pooler = in.Pooler.DeepCopy()
 	out.Credentials = in.Credentials.DeepCopy()
 	out.Users = copyUsers(in.Users)
+	out.TLS = in.TLS.DeepCopy()
 	out.NetworkPolicy = in.NetworkPolicy.DeepCopy()
 }
 

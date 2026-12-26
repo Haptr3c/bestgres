@@ -95,7 +95,7 @@ func TestOnlyShardedRestoresBlockConnectionsBetweenMembers(t *testing.T) {
 		if sharded {
 			cluster.Labels = map[string]string{bgClusterPartOfLabel: "sh", topology.GroupLabel: "0"}
 		}
-		config, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster)
+		config, err := (&BGClusterReconciler{}).createSpiloConfiguration(cluster, true)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -100,6 +100,7 @@ jobs:
           - {test: restore-drill-sharded, database: postgres}
           - {test: pooler}
           - {test: users}
+          - {test: tls}
           - {test: audit}
           - {test: audit-sharded}
           - {test: network}

@@ -176,7 +176,7 @@ func TestShardedClusterSharesCredentialsAndReportsReadiness(t *testing.T) {
 		}
 		pod := get(t, c, name, &appsv1.StatefulSet{}).Spec.Template.Spec
 		for _, volume := range pod.Volumes {
-			if volume.Secret != nil && volume.Secret.SecretName != "sh-credentials" {
+			if volume.Secret != nil && volume.Secret.SecretName != "sh-credentials" && volume.Secret.SecretName != servedSecretName(name) {
 				t.Errorf("%s mounts the secret %s", name, volume.Secret.SecretName)
 			}
 		}

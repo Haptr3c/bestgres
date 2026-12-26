@@ -41,6 +41,13 @@ func (r *BGDbOpsReconciler) reconcileDbJob(ctx context.Context, bgDbOps *bestgre
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, types.NamespacedName{Name: servedSecretName(bgCluster.Name), Namespace: bgCluster.Namespace}, secret); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		if len(readServed(secret).Trust) > 0 {
+			verifyServer(&job.Spec.Template.Spec, bgCluster)
+		}
 		if err := ctrl.SetControllerReference(bgDbOps, job, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -160,8 +167,8 @@ func createDbJob(name string, bgDbOps *bestgresv1.BGDbOps, bgCluster *bestgresv1
 	job, err := createDatabaseImageJob(name, bgCluster, bgDbOps.Spec.MaxRetries, []corev1.EnvVar{
 		{Name: "MODE", Value: "job"},
 		{Name: dbjob.SpecVariable, Value: string(encoded)},
-		{Name: dbjob.HostVariable, Value: bgCluster.Name},
-		{Name: dbjob.ReplicaHostVariable, Value: bgCluster.Name + "-repl"},
+		{Name: dbjob.HostVariable, Value: serviceHost(bgCluster.Name, bgCluster.Namespace)},
+		{Name: dbjob.ReplicaHostVariable, Value: serviceHost(bgCluster.Name+"-repl", bgCluster.Namespace)},
 		{Name: "PGUSER", Value: "postgres"},
 	})
 	if err == nil {
@@ -175,6 +182,16 @@ func mountSuperuserPassword(job *batchv1.Job, bgCluster *bestgresv1.BGCluster) {
 	pod := &job.Spec.Template.Spec
 	pod.Volumes = append(pod.Volumes, credentialsVolume(bgCluster, access.SuperuserKey))
 	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, credentialsMount)
+}
+
+// verifyServer lets a Job only connect to servers with a certificate of the cluster
+func verifyServer(pod *corev1.PodSpec, bgCluster *bestgresv1.BGCluster) {
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: tlsVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: trustConfigMapName(bgCluster)},
+	}}})
+	container := &pod.Containers[0]
+	container.VolumeMounts = append(container.VolumeMounts, certificateVolumeMount)
+	container.Env = append(container.Env, verifyEnv()...)
 }
 
 func jobLabels(bgCluster *bestgresv1.BGCluster) map[string]string {

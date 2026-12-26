@@ -6,6 +6,7 @@ Bestgres runs PostgreSQL and sharded [Citus](https://github.com/citusdata/citus)
 
 - **No cluster-wide permissions.** The operator gets a Role in one namespace. There are no webhooks, and it never runs commands in your pods.
 - **No root.** The operator and the databases run unprivileged, with a read-only root filesystem and no capabilities.
+- **Encrypted connections.** Plaintext is refused, and clients, replicas and shards can verify every server. Certificates come from the operator, from cert-manager or from you. See [TLS](docs/tls.md).
 - **Few CVEs.** The operator image is a single static binary. The database image holds a short list of packages, is scanned and rebuilt every week, and is not published while a finding has a fix.
 - **Isolated by default.** NetworkPolicies let only pods in the same namespace connect, and only to PostgreSQL. See [network access](docs/network.md).
 - **No lost commits.** By default a commit waits for a replica, so a failover keeps every confirmed write. See [replication](docs/replication.md).
@@ -139,6 +140,10 @@ Add `pooler: {}` to a cluster to get PgBouncer at the Service `<name>-pooler`. S
 ## Users and passwords
 
 List the database users of a cluster in `spec.users`. Bestgres creates them with only the rights you give them, writes their logins to Secrets, and changes passwords on a schedule while applications keep running. Passwords can also come from Vault or another secret store. See [Users and passwords](./docs/users.md).
+
+## Encryption
+
+Connections without TLS are refused. Clients can verify the server with the CA in the ConfigMap `<name>-ca`. See [Encrypted connections](./docs/tls.md) for that, for cert-manager and for your own certificates.
 
 ## Audit logging
 
