@@ -56,8 +56,9 @@ func (r *BGClusterReconciler) reconcilePooler(ctx context.Context, bgCluster *be
 	if err := r.Get(ctx, client.ObjectKey{Name: credentialsSecretName(bgCluster), Namespace: bgCluster.Namespace}, credentials); err != nil {
 		return fmt.Errorf("reading the credentials: %w", err)
 	}
-	config := pgbouncer.Config(bgCluster.Spec.Pooler, serviceHost(bgCluster.Name, bgCluster.Namespace),
-		bgCluster.Spec.TLS.PlaintextAllowed(), verify)
+	config := pgbouncer.Config(bgCluster.Spec.Pooler, serviceHost(bgCluster.Name, bgCluster.Namespace), pgbouncer.Options{
+		PlaintextAllowed: bgCluster.Spec.TLS.PlaintextAllowed(), VerifyServer: verify, Audited: bgCluster.Spec.Audit != nil,
+	})
 	users := pgbouncer.Users(string(credentials.Data[poolerPasswordKey]))
 	hash := sha256.Sum256([]byte(config + users))
 

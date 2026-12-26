@@ -97,9 +97,12 @@ jobs:
           - {test: backup-sharded, database: postgres}
           - {test: pooler}
           - {test: tls}
+          - {test: audit}
+          - {test: audit-sharded}
           - {test: network}
           - {test: operations}
           - {test: rollout}
+          - {test: drain, nodes: test/failure/kind.yaml}
           - {test: upgrade}
           - {test: upgrade-sharded}
     runs-on: ubuntu-latest
@@ -116,7 +119,7 @@ jobs:
           docker build --provenance=false -t docker.io/bestgres/operator:e2e go
           docker build --provenance=false -t "$POSTGRES_IMAGE" images/postgres
           docker tag "$POSTGRES_IMAGE" "$NEXT_IMAGE"
-          if [[ "${{ matrix.test }}" = upgrade* ]]; then
+          if [[ "${{ matrix.test }}" = upgrade* || "${{ matrix.test }}" = audit ]]; then
             docker build --provenance=false $(sed 's/^/--build-arg /' images/postgres/versions/19.env) -t "$UPGRADE_IMAGE" images/postgres
           else
             docker tag "$POSTGRES_IMAGE" "$UPGRADE_IMAGE"
@@ -125,7 +128,7 @@ jobs:
           echo "FROM chrislusf/seaweedfs:4.59" | docker build --provenance=false -t "$S3_IMAGE" -
       - name: Create cluster
         run: |
-          kind create cluster --wait 120s
+          kind create cluster --wait 120s ${{ matrix.nodes && format('--config {0}', matrix.nodes) }}
           kind load docker-image docker.io/bestgres/operator:e2e "$POSTGRES_IMAGE" "$NEXT_IMAGE" "$UPGRADE_IMAGE" "$S3_IMAGE"
       - name: Install operator
         run: |

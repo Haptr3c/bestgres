@@ -34,15 +34,27 @@ const (
 // Name returns the name of everything that belongs to the pooler of a BGCluster
 func Name(cluster string) string { return cluster + "-pooler" }
 
-// Config returns pgbouncer.ini. host is the Service of the primary. verify is false as long as not all
-// instances have a certificate that can be verified.
-func Config(pooler *bestgresv1.PoolerSpec, host string, plaintextAllowed, verify bool) string {
-	clientMode, serverMode := "require", "require"
-	if plaintextAllowed {
+// Options are settings that do not come from the PoolerSpec
+type Options struct {
+	// PlaintextAllowed lets clients connect without TLS
+	PlaintextAllowed bool
+	// VerifyServer is false as long as not all instances have a certificate that can be verified
+	VerifyServer bool
+	// Audited shows the addresses of the clients to the database, in application_name
+	Audited bool
+}
+
+// Config returns pgbouncer.ini. host is the Service of the primary.
+func Config(pooler *bestgresv1.PoolerSpec, host string, options Options) string {
+	clientMode, serverMode, addHost := "require", "require", 0
+	if options.PlaintextAllowed {
 		clientMode = "prefer"
 	}
-	if verify {
+	if options.VerifyServer {
 		serverMode = "verify-full\nserver_tls_ca_file = " + certs.TrustFile
+	}
+	if options.Audited {
+		addHost = 1
 	}
 	return fmt.Sprintf(`; Written by the Bestgres operator
 [databases]
@@ -80,10 +92,12 @@ tcp_keepintvl = 5
 tcp_keepcnt = 3
 tcp_user_timeout = 25000
 
+application_name_add_host = %d
+
 log_connections = 0
 log_disconnections = 0
 `, host, Port, Port, RunDir, pooler.Mode, pooler.PoolSize, pooler.MaxClientConnections,
-		ConfigDir, UsersKey, User, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode)
+		ConfigDir, UsersKey, User, AuthDatabase, User, clientMode, certs.CertificateFile, certs.PrivateKeyFile, serverMode, addHost)
 }
 
 // Users returns userlist.txt

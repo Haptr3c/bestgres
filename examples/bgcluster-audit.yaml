@@ -1,0 +1,16 @@
+# Records who changed what, and every access to the table patients, see docs/audit.md
+apiVersion: bestgres.io/v1
+kind: BGCluster
+metadata:
+  name: bgcluster-audit
+spec:
+  instances: 2
+  volumeSpec:
+    persistentVolumeSize: "1Gi"
+  audit:
+    classes: [write, role, ddl]
+    role: auditor
+  bootstrapSQL:
+    - "CREATE ROLE auditor"
+    - "CREATE TABLE patients (id bigserial PRIMARY KEY, name text)"
+    - "GRANT SELECT ON patients TO auditor"

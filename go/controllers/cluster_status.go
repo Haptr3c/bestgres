@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+	"bestgres/audit"
 	"bestgres/topology"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +38,8 @@ type clusterState struct {
 	volumeProblem string
 	rollout       rolloutStep
 	tls           tlsState
+	// budgetHeld means that no instance may be evicted, and that this can change without an event
+	budgetHeld bool
 	// upgrade is what a change of the database image is doing
 	upgrade string
 }
@@ -91,12 +94,20 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	initialized := bgCluster.Annotations[initializedAnnotation] == "true"
 
 	ready, bootstrapError := 0, ""
+	audited, auditProblem := 0, ""
 	status.Primary = ""
 	problems := []string{}
 	for i := range state.pods {
 		pod := &state.pods[i]
 		if message := pod.Annotations[topology.BootstrapErrorAnnotation]; message != "" {
 			bootstrapError = message
+		}
+		switch state := pod.Annotations[topology.AuditAnnotation]; state {
+		case audit.Active:
+			audited++
+		case "":
+		default:
+			auditProblem = pod.Name + ": " + state
 		}
 		if !isPodReady(pod) {
 			problems = append(problems, podProblem(pod, state.claims))
@@ -211,6 +222,18 @@ func computeClusterStatus(bgCluster *bestgresv1.BGCluster, state clusterState) {
 	bootstrapped = meta.FindStatusCondition(status.Conditions, bestgresv1.ConditionBootstrapped)
 	if message == "" && bootstrapped != nil && bootstrapped.Status == metav1.ConditionFalse {
 		message = "bootstrapSQL failed: " + bootstrapped.Message
+	}
+	if bgCluster.Spec.Audit == nil {
+		meta.RemoveStatusCondition(&status.Conditions, bestgresv1.ConditionAudited)
+	} else if auditProblem != "" {
+		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAudited, false, "NotRecording", auditProblem)
+		if message == "" {
+			message = "audit logging does not work on " + auditProblem
+		}
+	} else if audited < max(len(state.pods), wanted) || state.rollout.updating != "" {
+		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAudited, false, "Starting", "not all instances record yet")
+	} else {
+		setCondition(&status.Conditions, bgCluster.Generation, bestgresv1.ConditionAudited, true, "Recording", "")
 	}
 	for _, extension := range status.Extensions {
 		if !extension.Ready && message == "" {
@@ -356,8 +379,10 @@ var podStateChanged = predicate.Funcs{
 		}
 		return before.Labels[roleLabel] != after.Labels[roleLabel] ||
 			before.Annotations[initializedAnnotation] != after.Annotations[initializedAnnotation] ||
+			before.Annotations[topology.AuditAnnotation] != after.Annotations[topology.AuditAnnotation] ||
 			before.Annotations[topology.BootstrapErrorAnnotation] != after.Annotations[topology.BootstrapErrorAnnotation] ||
 			isPodReady(before) != isPodReady(after) ||
+			podStarted(before) != podStarted(after) ||
 			podProblem(before, nil) != podProblem(after, nil)
 	},
 }

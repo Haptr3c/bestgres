@@ -57,9 +57,104 @@ spec:
           spec:
             description: BGShardedClusterSpec defines the desired state of BGShardedCluster
             properties:
+              audit:
+                description: |-
+                  Record who read or changed what, on the coordinator and all workers. The workers also record what
+                  the coordinator asks them to do. Changing this restarts the instances of every member one after
+                  the other.
+                properties:
+                  catalog:
+                    description: |-
+                      Also record statements that only read or change system catalogs. Bestgres, monitoring tools and
+                      psql do that all the time.
+                    type: boolean
+                  classes:
+                    default:
+                    - read
+                    - write
+                    - role
+                    - ddl
+                    description: |-
+                      Kinds of statements to record for all users. read is SELECT and COPY TO, write is INSERT, UPDATE,
+                      DELETE, TRUNCATE and COPY FROM, role is users and privileges, ddl is all other changes of the
+                      schema, function is calls of functions, misc is the rest, such as VACUUM and SET, and misc_set is
+                      only SET. An empty list records nothing but what role selects.
+                    items:
+                      enum:
+                      - read
+                      - write
+                      - role
+                      - ddl
+                      - function
+                      - misc
+                      - misc_set
+                      - all
+                      type: string
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: set
+                  parameters:
+                    description: Also record the parameters of statements. They often
+                      hold personal data or secrets.
+                    type: boolean
+                  role:
+                    description: |-
+                      Record every access to a table that this database role has a privilege for, whatever the classes
+                      are. Create the role yourself, and grant it for example SELECT on the tables that matter.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                type: object
               coordinator:
                 description: Coordinator node configuration
                 properties:
+                  audit:
+                    description: |-
+                      Record who read or changed what, with pgAudit, in the log of the database pods. The log is then in
+                      JSON. Changing this restarts the instances one after the other.
+                    properties:
+                      catalog:
+                        description: |-
+                          Also record statements that only read or change system catalogs. Bestgres, monitoring tools and
+                          psql do that all the time.
+                        type: boolean
+                      classes:
+                        default:
+                        - read
+                        - write
+                        - role
+                        - ddl
+                        description: |-
+                          Kinds of statements to record for all users. read is SELECT and COPY TO, write is INSERT, UPDATE,
+                          DELETE, TRUNCATE and COPY FROM, role is users and privileges, ddl is all other changes of the
+                          schema, function is calls of functions, misc is the rest, such as VACUUM and SET, and misc_set is
+                          only SET. An empty list records nothing but what role selects.
+                        items:
+                          enum:
+                          - read
+                          - write
+                          - role
+                          - ddl
+                          - function
+                          - misc
+                          - misc_set
+                          - all
+                          type: string
+                        maxItems: 8
+                        type: array
+                        x-kubernetes-list-type: set
+                      parameters:
+                        description: Also record the parameters of statements. They
+                          often hold personal data or secrets.
+                        type: boolean
+                      role:
+                        description: |-
+                          Record every access to a table that this database role has a privilege for, whatever the classes
+                          are. Create the role yourself, and grant it for example SELECT on the tables that matter.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                    type: object
                   backup:
                     description: Continuous backup to object storage
                     properties:
@@ -851,11 +946,12 @@ spec:
                           rule: self.all(name, !(name in ['archive_command', 'archive_library',
                             'archive_mode', 'cluster_name', 'config_file', 'data_directory',
                             'external_pid_file', 'hba_file', 'hot_standby', 'ident_file',
-                            'listen_addresses', 'password_encryption', 'port', 'primary_conninfo',
-                            'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file',
-                            'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names',
-                            'unix_socket_directories', 'wal_level', 'wal_log_hints'])
-                            && !name.startsWith('recovery_target'))
+                            'listen_addresses', 'password_encryption', 'pgaudit.log',
+                            'pgaudit.log_catalog', 'pgaudit.log_parameter', 'pgaudit.role',
+                            'port', 'primary_conninfo', 'primary_slot_name', 'restore_command',
+                            'ssl', 'ssl_ca_file', 'ssl_cert_file', 'ssl_key_file',
+                            'synchronous_standby_names', 'unix_socket_directories',
+                            'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))
                     type: object
                   replicationMode:
                     default: synchronous
@@ -1291,6 +1387,10 @@ spec:
                 - message: standby can only be removed after the cluster was promoted.
                     Set standby.promote to promote it
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+                - message: audit logging needs the Bestgres database image, not one
+                    that runs as root
+                  rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
+                    || !self.image.runAsRoot'
               database:
                 default: postgres
                 description: Database that Citus runs in. It is created if needed
@@ -1854,6 +1954,53 @@ spec:
               workers:
                 description: Worker nodes configuration
                 properties:
+                  audit:
+                    description: |-
+                      Record who read or changed what, with pgAudit, in the log of the database pods. The log is then in
+                      JSON. Changing this restarts the instances one after the other.
+                    properties:
+                      catalog:
+                        description: |-
+                          Also record statements that only read or change system catalogs. Bestgres, monitoring tools and
+                          psql do that all the time.
+                        type: boolean
+                      classes:
+                        default:
+                        - read
+                        - write
+                        - role
+                        - ddl
+                        description: |-
+                          Kinds of statements to record for all users. read is SELECT and COPY TO, write is INSERT, UPDATE,
+                          DELETE, TRUNCATE and COPY FROM, role is users and privileges, ddl is all other changes of the
+                          schema, function is calls of functions, misc is the rest, such as VACUUM and SET, and misc_set is
+                          only SET. An empty list records nothing but what role selects.
+                        items:
+                          enum:
+                          - read
+                          - write
+                          - role
+                          - ddl
+                          - function
+                          - misc
+                          - misc_set
+                          - all
+                          type: string
+                        maxItems: 8
+                        type: array
+                        x-kubernetes-list-type: set
+                      parameters:
+                        description: Also record the parameters of statements. They
+                          often hold personal data or secrets.
+                        type: boolean
+                      role:
+                        description: |-
+                          Record every access to a table that this database role has a privilege for, whatever the classes
+                          are. Create the role yourself, and grant it for example SELECT on the tables that matter.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                    type: object
                   backup:
                     description: Continuous backup to object storage
                     properties:
@@ -2645,11 +2792,12 @@ spec:
                           rule: self.all(name, !(name in ['archive_command', 'archive_library',
                             'archive_mode', 'cluster_name', 'config_file', 'data_directory',
                             'external_pid_file', 'hba_file', 'hot_standby', 'ident_file',
-                            'listen_addresses', 'password_encryption', 'port', 'primary_conninfo',
-                            'primary_slot_name', 'restore_command', 'ssl', 'ssl_ca_file',
-                            'ssl_cert_file', 'ssl_key_file', 'synchronous_standby_names',
-                            'unix_socket_directories', 'wal_level', 'wal_log_hints'])
-                            && !name.startsWith('recovery_target'))
+                            'listen_addresses', 'password_encryption', 'pgaudit.log',
+                            'pgaudit.log_catalog', 'pgaudit.log_parameter', 'pgaudit.role',
+                            'port', 'primary_conninfo', 'primary_slot_name', 'restore_command',
+                            'ssl', 'ssl_ca_file', 'ssl_cert_file', 'ssl_key_file',
+                            'synchronous_standby_names', 'unix_socket_directories',
+                            'wal_level', 'wal_log_hints']) && !name.startsWith('recovery_target'))
                     type: object
                   replicationMode:
                     default: synchronous
@@ -3085,6 +3233,10 @@ spec:
                 - message: standby can only be removed after the cluster was promoted.
                     Set standby.promote to promote it
                   rule: '!has(oldSelf.standby) || has(self.standby) || oldSelf.standby.promote'
+                - message: audit logging needs the Bestgres database image, not one
+                    that runs as root
+                  rule: '!has(self.audit) || !has(self.image) || !has(self.image.runAsRoot)
+                    || !self.image.runAsRoot'
             required:
             - coordinator
             - shards
@@ -3119,6 +3271,8 @@ spec:
               rule: '!has(self.coordinator.extensions) && !has(self.workers.extensions)'
             - message: use spec.tls, because all members have to trust each other
               rule: '!has(self.coordinator.tls) && !has(self.workers.tls)'
+            - message: use spec.audit, because clients can connect to every member
+              rule: '!has(self.coordinator.audit) && !has(self.workers.audit)'
           status:
             description: BGShardedClusterStatus defines the observed state of BGShardedCluster
             properties:
