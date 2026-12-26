@@ -28,6 +28,7 @@ var (
 	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters that make backups.", "bgcluster")
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
+	restorableDesc       = operatorDesc("cluster_restorable", "Whether the repository holds a backup to restore from. Only once a backup completed.", "bgcluster")
 	certificateStartDesc = operatorDesc("cluster_certificate_start_time_seconds", "From when the server certificate is valid, as Unix time", "bgcluster", "server")
 	certificateEndDesc   = operatorDesc("cluster_certificate_end_time_seconds", "Until when the server certificate is valid, as Unix time", "bgcluster", "server")
 	backupLockedDesc     = operatorDesc("cluster_backup_locked", "Whether Object Lock protects the backups as asked. Only with spec.backup.objectLock, once there is a backup.", "bgcluster")
@@ -62,7 +63,7 @@ type ClusterCollector struct {
 
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, backupLockedDesc,
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, restorableDesc, backupLockedDesc,
 		certificateStartDesc, certificateEndDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 		drillDescs.success, drillDescs.duration, drillDescs.failed, drillDescs.overdue,
@@ -156,6 +157,7 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 		newest, failed := lastBackup(cluster, backups.Items)
 		if !newest.IsZero() {
 			send(backupTimeDesc, float64(newest.Unix()), cluster.Name)
+			send(restorableDesc, boolValue(cluster.Status.Backup != nil && cluster.Status.Backup.EarliestRestoreTime != nil), cluster.Name)
 		}
 		send(backupFailedDesc, boolValue(failed), cluster.Name)
 		if status := cluster.Status.Backup; cluster.Spec.Backup.ObjectLock != nil && status != nil && status.ObjectLock != nil {

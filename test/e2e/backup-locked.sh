@@ -106,7 +106,8 @@ done
 [[ "$(s3_status limited GET "/locked$path/backup/db/backup.info")" == 404 ]] || fail "the backups are still visible"
 
 step "The cluster reports that its backups are gone"
-broken() { field bgcluster vault '{.status.backup.message}' | grep -q . && echo yes; }
+# Also while the database is idle, so without waiting for WAL that cannot be archived
+broken() { field bgcluster vault '{.status.backup.message}' | grep -q 'no backup in the repository any more' && echo yes; }
 wait_for 180 yes broken
 field bgcluster vault '{.status.backup}'; echo
 
