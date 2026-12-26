@@ -45,6 +45,8 @@ standby() {
 # source_path <member>: where a member of shop has its backups, once there is one
 source_path() {
   wait_for 240 Completed field bgbackup "$1-initial" '{.status.phase}'
+  # The operator writes the path to the status shortly after the first backup
+  wait_for 90 true field bgcluster "$1" '{.status.backup.archiving}'
   paths+=("$(field bgcluster "$1" '{.status.backup.path}')")
 }
 # reached <name>: whether the standby is at this restore point or a later one
