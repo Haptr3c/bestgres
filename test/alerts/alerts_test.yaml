@@ -118,6 +118,14 @@ tests:
   promql_expr_test:
   - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresArchivingFailing", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
 
+- name: backups that are not locked
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_backup_locked{namespace="n", bgcluster="db"}', values: '0x90'}
+  - {series: 'bestgres_cluster_backup_locked{namespace="n", bgcluster="safe"}', values: '1x90'}
+  promql_expr_test:
+  - {expr: 'count by (bgcluster) (ALERTS{alertname="BestgresBackupNotLocked", alertstate="firing"})', eval_time: 80m, exp_samples: [{labels: '{bgcluster="db"}', value: 1}]}
+
 - name: a volume that will be full in a day, and one that almost is
   interval: 1m
   input_series:

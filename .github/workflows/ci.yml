@@ -92,6 +92,7 @@ jobs:
       matrix:
         include:
           - {test: backup}
+          - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
           - {test: restore-drill}

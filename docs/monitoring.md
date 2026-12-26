@@ -61,6 +61,6 @@ Without the Prometheus operator, set `networkPolicy.monitoring` too, scrape the 
 | `bestgres_pooler_*` | Client and server connections, queues and traffic, for every [pooler](./pooling.md) pod |
 | `bestgres_volume_*` | Size and free space of the data volume |
 
-The alerts cover clusters without a primary or with missing instances, failing archiving and backups, restore drills that fail or do not happen, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
+The alerts cover clusters without a primary or with missing instances, failing archiving and backups, backups that are not locked, restore drills that fail or do not happen, volumes that fill up, too many connections, lagging replicas, unused replication slots, long transactions, transaction ID wraparound, failed rebalances, full poolers, standbys that do not follow their source, and a missing operator. The one for a sharded standby expects restore points at least every hour.
 
 The metrics contain the names of databases, but no data or queries. They have no password, so only what you list in `networkPolicy.monitoring` can read them.

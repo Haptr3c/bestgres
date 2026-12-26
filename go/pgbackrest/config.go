@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	bestgresv1 "bestgres/api/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -172,9 +174,13 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)
 	}
+	if spec.RepositoryTime != nil {
+		// pgBackRest wants the repository to be named with it, and passes both on to restore_command
+		args = append(args, "--repo=1", `"--repo-target-time=`+formatTime(spec.RepositoryTime)+`"`)
+	}
 	switch {
 	case spec.TargetTime != nil:
-		args = append(args, "--type=time", `"--target=`+spec.TargetTime.UTC().Format("2006-01-02 15:04:05")+`+00"`)
+		args = append(args, "--type=time", `"--target=`+formatTime(spec.TargetTime)+`"`)
 	case spec.TargetName != "":
 		args = append(args, "--type=name", "--target="+spec.TargetName)
 	case spec.TargetLSN != "":
@@ -189,6 +195,10 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	return strings.Join(append(args, "restore"), " ")
 }
 
+func formatTime(t *metav1.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05") + "+00"
+}
+
 // ArchivePushCommand is PostgreSQL's archive_command.
 func ArchivePushCommand() string {
 	return "pgbackrest --stanza=" + Stanza + ` archive-push "%p"`
@@ -197,6 +207,24 @@ func ArchivePushCommand() string {
 // ArchiveGetCommand is the restore_command that lets a lagging replica catch up.
 func ArchiveGetCommand() string {
 	return "pgbackrest --stanza=" + Stanza + ` archive-get %f "%p"`
+}
+
+// S3Keys reads the credentials back from a rendered configuration. Both are empty when the instance
+// role is used.
+func S3Keys(conf string) (id, secret string) {
+	for _, line := range strings.Split(conf, "\n") {
+		if value, ok := strings.CutPrefix(line, "repo1-s3-key="); ok {
+			id = value
+		} else if value, ok := strings.CutPrefix(line, "repo1-s3-key-secret="); ok {
+			secret = value
+		}
+	}
+	return id, secret
+}
+
+// ManifestKey is the object that holds the manifest of a backup. It is written once.
+func ManifestKey(repositoryPath, label string) string {
+	return repositoryPath + "/backup/" + Stanza + "/" + label + "/backup.manifest"
 }
 
 type config struct {
@@ -236,6 +264,9 @@ func (c *config) repository(repo bestgresv1.BackupRepository, path string, creds
 		c.set("repo1-s3-key-secret", creds.SecretAccessKey)
 	} else {
 		c.set("repo1-s3-key-type", "auto")
+	}
+	if repo.S3.KMSKeyID != "" {
+		c.set("repo1-s3-kms-key-id", repo.S3.KMSKeyID)
 	}
 	if repo.S3.CASecret != "" {
 		c.set("repo1-storage-ca-file", ConfigDir+"/"+caKey)

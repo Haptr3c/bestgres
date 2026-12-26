@@ -40,6 +40,9 @@ down, or find it by listing the bucket if the cluster is gone. Deleting a
 cluster or a `BGBackup` never deletes stored backups. Only the retention settings do, so remove
 the files of a cluster you no longer need yourself.
 
+Someone who breaks into the database can also reach its backups. [Protect backups from deletion and theft](backup-protection.md)
+shows how to prevent that with S3 Object Lock and KMS.
+
 ## Check that it works
 
 ```
@@ -93,6 +96,8 @@ spec:
 | A point made with `pg_create_restore_point('name')` | `targetName`, and `backupLabel` if a backup was taken after it |
 | A WAL position | `targetLSN` |
 
+- If stored backups were deleted or overwritten, `repositoryTime` reads the bucket as it was before. It needs
+  [versioning](backup-protection.md#restore-after-an-attack).
 - A restore that is interrupted, for example because its node fails, starts over.
 - `restore` is only read when the cluster is created. Changing it later does nothing.
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
