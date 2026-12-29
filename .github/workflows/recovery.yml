@@ -7,16 +7,28 @@ on:
   workflow_dispatch:
     inputs:
       runs:
-        description: Number of random runs
-        default: "20000"
+        description: Number of random runs in each job, if not the usual one
 
 permissions:
   contents: read
 
 jobs:
-  search:
+  # Go shows the failures of a test when all of its runs are done, and none if it runs out of time. So
+  # each job has to stay far below its limit.
+  random:
+    name: ${{ matrix.test }} (from ${{ matrix.first }})
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: RandomFaults, first: "000000", runs: 5000 }
+          - { test: RandomFaults, first: "100000", runs: 5000 }
+          - { test: RandomFaults, first: "200000", runs: 5000 }
+          - { test: RandomFaults, first: "300000", runs: 5000 }
+          - { test: DeletingAndCreatingAgain, first: "000000", runs: 20000 }
+          - { test: ChangingInstances, first: "000000", runs: 20000 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,12 +38,21 @@ jobs:
       - name: Random faults
         working-directory: go
         env:
-          SIM_SEED: ${{ github.run_id }}000000
-          SIM_RUNS: ${{ inputs.runs || '20000' }}
-        run: go test ./cmd/controller -run 'RandomFaults|DeletingAndCreatingAgain|ChangingInstances' -timeout 80m
+          SIM_SEED: ${{ github.run_id }}${{ matrix.first }}
+          SIM_RUNS: ${{ inputs.runs || matrix.runs }}
+        run: go test ./cmd/controller -run '^TestRecoveryFrom${{ matrix.test }}$' -timeout 90m
+
+  every-write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
       - name: Crash and stale cache at every write
-        if: always()
         working-directory: go
         env:
           SIM_EVERY: "1"
-        run: go test ./cmd/controller -run EveryWrite -timeout 60m
+        run: go test ./cmd/controller -run EveryWrite -timeout 90m

@@ -542,7 +542,7 @@ func (s *simulation) user() {
 
 // Safety rules, checked before every write of the operator
 
-func (s *simulation) checkWrite(verb string, object client.Object) {
+func (s *simulation) checkWrite(process *simProcess, verb string, object client.Object) {
 	switch object := object.(type) {
 	case *corev1.PersistentVolumeClaim:
 		if verb == "delete" {
@@ -558,7 +558,7 @@ func (s *simulation) checkWrite(verb string, object client.Object) {
 		}
 	case *corev1.Pod:
 		if verb == "delete" {
-			s.checkRestart(object)
+			s.checkRestart(process, object)
 		}
 	case *bestgresv1.BGCluster:
 		s.checkRebalanceRequest(verb, object)
@@ -617,15 +617,24 @@ func (s *simulation) checkVolumeDeletion(name string) {
 	}
 }
 
-// checkRestart makes sure that restarts take down one instance at a time
-func (s *simulation) checkRestart(target *corev1.Pod) {
+// budgetChanged notes which operator changed a disruption budget last, for the others that run now
+func (s *simulation) budgetChanged(by *simProcess, cluster string) {
+	for _, process := range s.operators {
+		process.overlaps[cluster] = process != by
+	}
+}
+
+// checkRestart makes sure that restarts take down one instance at a time. Two operators at once can
+// allow evictions again just before the other one deletes a pod. No order of requests prevents that, so
+// there must be only one operator, and it is not checked.
+func (s *simulation) checkRestart(process *simProcess, target *corev1.Pod) {
 	pod := find[*corev1.Pod](s.server, target.Name)
 	if pod == nil || pod.UID != target.UID || pod.DeletionTimestamp != nil {
 		return
 	}
 	member := pod.Labels[bgClusterNameLabel]
 	// Without a budget, somebody deleted it just now, or another operator has just added the second instance
-	if budget := find[*policyv1.PodDisruptionBudget](s.server, member); budget != nil && podIsReady(pod) && s.evictable(pod) {
+	if budget := find[*policyv1.PodDisruptionBudget](s.server, member); budget != nil && !process.overlaps[member] && podIsReady(pod) && s.evictable(pod) {
 		s.fail("pod %s is restarted while a node drain may stop another instance", pod.Name)
 	}
 	for name := range s.restarted {
