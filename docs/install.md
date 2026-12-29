@@ -82,12 +82,26 @@ helm install bestgres-operator oci://registry.example.com/charts/bestgres-operat
 
 ## Verify where an image came from
 
-Releases carry a signed statement that ties the operator image and the chart to the commit and workflow
-that built them:
+The images and the chart carry a signed statement that ties them to the commit and workflow that built them:
 
 ```bash
 gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.3.0 --repo Haptr3c/bestgres
 ```
+
+The same works for the database image, `postgres`, and the extension images, `pgvector` and `postgis`, if they were
+published on 2026-12-30 or later. The database image of release 0.3.0 is older. For these images there is also a
+signed SBOM for each platform, which this checks and saves:
+
+```bash
+name=ghcr.io/haptr3c/bestgres/postgres
+digest=$(docker buildx imagetools inspect $name:18 --raw | jq -r '.manifests[] | select(.platform.architecture == "amd64").digest')
+gh attestation verify "oci://$name@$digest" --repo Haptr3c/bestgres --predicate-type https://spdx.dev/Document/v2.3 \
+  --format json --jq '.[0].verificationResult.statement.predicate' > sbom.spdx.json
+```
+
+To accept only images that were built on `main`, add `--source-ref refs/heads/main`. The statements are in the registry
+too, next to the image: `--bundle-from-oci` reads them from there. The operator does not check them. To refuse images
+without one, use an admission policy, for example with Kyverno or the Sigstore policy controller.
 
 ## Other database images
 
