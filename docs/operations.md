@@ -32,7 +32,7 @@ repack-orders   bgcluster   repack   Completed   1 table repacked   2m
 | `repack` | Removes bloat with [pg_repack](https://reorg.github.io/pg_repack/), or with `REPACK (CONCURRENTLY)` since PostgreSQL 19 | Tables stay usable, except for a short lock at the start and end |
 | `restart` | Replaces the pods one at a time, replicas first | Connections to the pod that restarts are lost |
 | `benchmark` | Measures transactions per second with pgbench | The load competes with applications |
-| `rebalance` | Spreads shards evenly over the workers. Sharded clusters only | See the [README](../README.md#sharded-clusters) |
+| `rebalance` | Spreads shards evenly over the workers. Sharded clusters only | See [Sharded clusters](sharding.md#rebalance-on-request) |
 
 ## Vacuum and repack
 

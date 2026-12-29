@@ -9,7 +9,8 @@ A release is a pull request that raises the version in
    that pulled it at different times would run different images. Leave out `-fips`: the chart adds it to this tag, and the release fails if that image does not exist.
 3. Describe the version, with its known issues, in `docs/release-notes/<version>.md`. It becomes the start of the release notes.
 4. Set `FROM_VERSION` in [operator-upgrade.sh](../test/e2e/operator-upgrade.sh) to the last published version. CI upgrades from it under writes.
-5. Merge it to `main` when CI passes.
+5. In the [README](../README.md#features), move the features of this version to the current release, and change the version in the link to the guides.
+6. Merge it to `main` when CI passes.
 
 The [Release workflow](../.github/workflows/release.yml) then builds the operator for amd64 and arm64, fails if a finding
 has a fix, runs the README quickstart with these images, and publishes the operator image and the chart. Finally it runs the
