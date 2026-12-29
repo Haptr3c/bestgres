@@ -14,6 +14,7 @@ import (
 	"bestgres/cmd/operator"
 
 	"github.com/go-logr/logr"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,6 +53,7 @@ type simProcess struct {
 	cancel   context.CancelFunc
 	caches   map[string]*simInformer // only the operator has these
 	handler  chan struct{}           // held while an event handler runs
+	overlaps map[string]bool         // clusters whose disruption budget another operator changed last
 }
 
 func (p *simProcess) isDead() bool {
@@ -144,9 +146,12 @@ func (c *simClient) List(_ context.Context, list client.ObjectList, options ...c
 func (c *simClient) write(verb string, object client.Object, run func() error) error {
 	return c.process.do(c.caller, c.describe(verb, object, object.GetName()), true, func() error {
 		if c.process.operator {
-			c.process.sim.checkWrite(verb, object)
+			c.process.sim.checkWrite(c.process, verb, object)
 		}
 		err := run()
+		if _, ok := object.(*policyv1.PodDisruptionBudget); ok && err == nil && c.process.operator {
+			c.process.sim.budgetChanged(c.process, object.GetName())
+		}
 		object.GetObjectKind().SetGroupVersionKind(schema.GroupVersionKind{}) // typed clients lose it
 		return err
 	})
@@ -362,7 +367,7 @@ func (s *simulation) startOperator() {
 	s.operatorStarts++
 	process := &simProcess{
 		sim: s, name: fmt.Sprintf("operator-%d", s.operatorStarts), operator: true,
-		dead: make(chan struct{}), cancel: cancel, caches: map[string]*simInformer{}, handler: make(chan struct{}, 1),
+		dead: make(chan struct{}), cancel: cancel, caches: map[string]*simInformer{}, handler: make(chan struct{}, 1), overlaps: map[string]bool{},
 	}
 	s.operators = append(s.operators, process)
 	s.log("start %s", process.name)

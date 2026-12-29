@@ -121,6 +121,12 @@ func (s *simulation) statefulSetStep(name string) bool {
 	}
 
 	replicas := int(*set.Spec.Replicas)
+	for restarted := range s.restarted {
+		// Removed for good. If the cluster grows again, that is a new instance and not one that has to come back.
+		if ordinal, _ := strconv.Atoi(strings.TrimPrefix(restarted, name+"-")); strings.HasPrefix(restarted, name+"-") && ordinal >= replicas {
+			delete(s.restarted, restarted)
+		}
+	}
 	parallel := set.Spec.PodManagementPolicy == appsv1.ParallelPodManagement
 	for ordinal := 0; ordinal < replicas; ordinal++ {
 		pod := pods[ordinal]
