@@ -84,3 +84,12 @@ func TestCheckMeasuresOutage(t *testing.T) {
 		t.Errorf("got %v for an outage that has not ended", got)
 	}
 }
+
+func TestCheckCountsRefusedLogins(t *testing.T) {
+	refused := Op{Kind: "append", Outcome: "fail", Error: "connect: FATAL: password authentication failed (SQLSTATE 28P01)"}
+	untrusted := Op{Kind: "append", Outcome: "fail", Error: "connect: tls error: x509: certificate signed by unknown authority"}
+	other := Op{Kind: "append", Outcome: "fail", Error: "connect: connection refused"}
+	if got := check([]Op{refused, untrusted, other}, nil, "db"); got.Refused != 1 || got.Untrusted != 1 {
+		t.Errorf("got %d refused and %d untrusted", got.Refused, got.Untrusted)
+	}
+}

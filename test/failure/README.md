@@ -38,7 +38,23 @@ After every fault, all instances must recover by themselves and hold the same da
 | `api-server-stalls` | the Kubernetes API hangs 12 times for 8 to 10.5 seconds, so that it carries out requests that Patroni has given up on |
 | `api-down-then-kill`, `-freeze-pod`, `-freeze-patroni`, `-cut-off` | the same, and the primary breaks 45 seconds later. The API comes back after 5 more, so that a replica can take over |
 
-The last two rows hit every database in the Kubernetes cluster, so they only run when asked for.
+The last two rows hit every database in the Kubernetes cluster, so they only run when asked for. So do these, which need something special:
+
+| Fault | What happens | Needs |
+|---|---|---|
+| `power-loss-primary`, `-replica`, `-all` | the volumes lose everything that was not synced, and the pod is killed. The volume comes back at once | `volumes.sh` |
+| `power-loss-primary-long` | the same, but it comes back after a replica took over | `volumes.sh` |
+| `full-disk-primary`, `-replica`, `-all` | no byte is free on the data volume for a minute | `volumes.sh` |
+| `full-log-primary` | the same, and Postgres needs a new file for its write-ahead log, so it stops | `volumes.sh` |
+| `rotate-then-kill`, `-delete`, `-freeze-pod`, `-cut-off`, `-lose-operator` | the primary breaks within 4 seconds after a request for new passwords | |
+| `renew-then-kill`, `-cut-off` | the primary breaks while the pods get a new certificate | |
+| `new-ca-then-kill` | the same with a new CA, which takes over an hour to replace | |
+| `vault-down-then-kill`, `-cut-off` | the primary breaks while Vault does not answer | Vault, as in `release.sh` |
+| `vault-password-then-kill`, `-cut-off` | the primary breaks after the built-in passwords changed in Vault | Vault, as in `release.sh` |
+| `none` | nothing, for two minutes. For finding leaks | |
+
+With `-user app`, the clients log in as that entry of `spec.users`, and read its Secret again for every connection. Then a refused
+login fails the test too. All clients verify the certificate of the server. With `-pooler`, some of them use the pooler.
 
 ## Run it
 
@@ -56,6 +72,20 @@ go run . -cluster my-async-bgcluster -expect report                     # do not
 ```
 
 `-out` keeps every history, so a finding can be examined later.
+
+`-duration 5h` injects the chosen faults in random order for that long. After each fault, `samples.jsonl` gets the memory, open
+files and sessions of every pod and of the operator.
+
+## Check a release
+
+The workflow [reliability.yml](../../.github/workflows/reliability.yml) runs every part of `release.sh` against the published images and
+chart of a version, each on a kind cluster of its own. It takes about 6 hours. A release passes if:
+
+1. no confirmed write is lost, and no transaction is applied by half,
+2. there are never two primaries,
+3. every cluster recovers by itself, and all instances hold the same data then,
+4. no client of `spec.users` is refused while passwords and certificates change,
+5. memory, open files and sessions do not keep growing.
 
 ## Results
 
@@ -81,6 +111,7 @@ warned that no replica confirmed it, and `strict` returned 2 stale reads.
 ## What this does not prove
 
 - Tests show violations, they cannot show that there are none. More rounds make the evidence stronger.
-- The nodes share one machine and one disk. Losing power, disks that lie about writes and full disks are
-  not covered.
+- The nodes share one machine and one disk. Disks that lie about writes, and slow or broken networks between machines, are not covered.
+- A power loss here loses what the kernel had not written yet, as in the kernel's own file system tests. It does not lose what a disk
+  has in a cache of its own. The machine of the Kubernetes API keeps its power.
 - A test compares times of one client pod, so clocks that differ between nodes do not matter to it.
