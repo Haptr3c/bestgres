@@ -1,1 +1,1 @@
-{"version":"0.4.0","parts":["sharded-worker","sharded-coordinator","sharded-storage","sharded-soak"]}
+{"version":"source","parts":["secure","vault","disk","sharded-secure"]}

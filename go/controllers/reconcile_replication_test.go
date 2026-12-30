@@ -45,6 +45,23 @@ func TestNewClusterStartsWithItsReplicationMode(t *testing.T) {
 	}
 }
 
+// After a pg_rewind that failed halfway, for example on a full disk, an instance would never come back
+func TestFailedRewindTakesANewCopy(t *testing.T) {
+	text, err := (&BGClusterReconciler{}).createSpiloConfiguration(newCluster("db", 2), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := struct {
+		Postgresql map[string]interface{} `yaml:"postgresql"`
+	}{}
+	if err := yaml.Unmarshal([]byte(text), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.Postgresql["remove_data_directory_on_rewind_failure"] != true || config.Postgresql["pg_hba"] == nil {
+		t.Errorf("wrong Patroni settings: %v", config.Postgresql)
+	}
+}
+
 func TestReplicationModeOfRunningCluster(t *testing.T) {
 	ctx := context.Background()
 	cluster := newCluster("db", 2)

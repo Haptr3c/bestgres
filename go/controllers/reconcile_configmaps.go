@@ -372,7 +372,12 @@ func (r *BGClusterReconciler) createSpiloConfiguration(bgCluster *bestgresv1.BGC
 			{"auth-local": "trust"},
 		},
 	}
-	baseConfig := map[string]interface{}{"bootstrap": bootstrap}
+	baseConfig := map[string]interface{}{
+		"bootstrap": bootstrap,
+		// Postgres can neither start after a pg_rewind that failed or was stopped halfway, for example on a full
+		// disk, nor can pg_rewind repeat it. Patroni then takes a new copy, and only while a primary answers.
+		"postgresql": map[string]interface{}{"remove_data_directory_on_rewind_failure": true},
+	}
 
 	if group, sharded := citusGroup(bgCluster); sharded {
 		// This turns on Patroni's Citus support. It is passed as configuration and not as PATRONI_*

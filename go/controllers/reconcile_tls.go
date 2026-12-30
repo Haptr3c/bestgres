@@ -623,7 +623,12 @@ func addTLS(config map[string]interface{}, bgCluster *bestgresv1.BGCluster, veri
 		"local all all scram-sha-256",
 		network + " all all all scram-sha-256",
 		"hostssl replication all all scram-sha-256",
+		// Patroni asks its own instance over the socket how far it is, before it runs pg_rewind. That must not take
+		// the password: an old primary that missed a rotation only knows the previous one until it was rewound.
+		"local replication standby peer map=bestgres_local",
 	}
+	postgresql["pg_ident"] = []string{"include_if_exists " + sso.IdentitiesFile, "bestgres_local postgres standby"}
+	postgresql["use_unix_socket_repl"] = true
 	if bgCluster.Spec.Authentication != nil {
 		// Users with single sign-on, before the rules for passwords
 		postgresql["pg_hba"] = append([]string{"include_if_exists " + sso.RulesFile}, postgresql["pg_hba"].([]string)...)
