@@ -35,9 +35,15 @@ class BuildConfig(unittest.TestCase):
     def test_rules_for_single_sign_on_come_before_passwords(self):
         config = self.build()["postgresql"]
         self.assertEqual(config["pg_hba"][0], "include_if_exists /run/postgresql/sso_hba.conf")
-        self.assertEqual(config["pg_ident"], ["include_if_exists /run/postgresql/sso_ident.conf"])
+        self.assertEqual(config["pg_ident"][0], "include_if_exists /run/postgresql/sso_ident.conf")
         self.assertNotIn("ssl_ca_file", config["parameters"])
         self.assertEqual(self.build(SSL_CA_FILE="/ca.crt")["postgresql"]["parameters"]["ssl_ca_file"], "/ca.crt")
+
+    def test_patroni_reads_its_own_position_without_a_password(self):
+        config = self.build()["postgresql"]
+        self.assertTrue(config["use_unix_socket_repl"])
+        self.assertIn("local replication standby peer map=bestgres_local", config["pg_hba"])
+        self.assertIn("bestgres_local postgres standby", config["pg_ident"])
 
     def test_network_connections_are_always_encrypted(self):
         postgresql = self.build()["postgresql"]

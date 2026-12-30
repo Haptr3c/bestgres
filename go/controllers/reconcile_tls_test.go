@@ -51,6 +51,8 @@ func servedOf(t *testing.T, c client.Client, server string) certs.Served {
 type tlsPatroniConfig struct {
 	Postgresql struct {
 		Rules          []string                     `yaml:"pg_hba"`
+		Identities     []string                     `yaml:"pg_ident"`
+		SocketRepl     bool                         `yaml:"use_unix_socket_repl"`
 		Authentication map[string]map[string]string `yaml:"authentication"`
 		Parameters     map[string]string            `yaml:"parameters"`
 	}
@@ -91,6 +93,10 @@ func TestNewClusterEncryptsAndVerifies(t *testing.T) {
 		if !strings.HasPrefix(rule, "local ") && !strings.HasPrefix(rule, "hostssl ") {
 			t.Errorf("this rule accepts plaintext: %s", rule)
 		}
+	}
+	if !config.SocketRepl || !slices.Contains(config.Rules, "local replication standby peer map=bestgres_local") ||
+		!slices.Contains(config.Identities, "bestgres_local postgres standby") {
+		t.Errorf("Patroni needs a password to ask its own instance how far it is: %+v", config)
 	}
 	for _, user := range []string{"superuser", "replication"} {
 		if login := config.Authentication[user]; login["sslmode"] != "verify-ca" || login["sslrootcert"] != certs.TrustFile {

@@ -41,6 +41,13 @@ spec:
 - An old primary that was cut off or frozen can answer reads with old data for a short time, in every
   mode. It cannot confirm writes, except in `asynchronous` mode.
 
+## When an old primary comes back
+
+Patroni removes the writes that only the old primary had with `pg_rewind`, and it follows the new primary. If
+`pg_rewind` fails or is stopped halfway, for example on a full disk, PostgreSQL cannot use its result. The
+instance then deletes its own data and copies the new primary, which takes as long as adding a replica. This
+happens only while the new primary answers, and `pg_rewind` would have removed the same writes.
+
 ## Two primaries
 
 A primary holds a lease of 30 seconds in Kubernetes. Patroni renews it every 10 seconds, and stops

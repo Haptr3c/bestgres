@@ -106,6 +106,10 @@ def build_config(env):
             "bin_dir": BIN_DIR,
             "pgpass": f"{RUN_DIR}/pgpass",
             "use_unix_socket": True,
+            # Without a password, see the rule for it below
+            "use_unix_socket_repl": True,
+            # Postgres cannot start after a pg_rewind that failed halfway, so take a new copy then
+            "remove_data_directory_on_rewind_failure": True,
             # A new replica would otherwise wait for the next checkpoint, which takes minutes
             "basebackup": [{"checkpoint": "fast"}],
             "parameters": {
@@ -125,8 +129,11 @@ def build_config(env):
                 "local all all scram-sha-256",
                 "hostssl all all all scram-sha-256",
                 "hostssl replication all all scram-sha-256",
+                # Patroni asks its own instance how far it is, before it runs pg_rewind. An old primary
+                # that missed a rotation of the passwords only knows the previous one until then.
+                "local replication standby peer map=bestgres_local",
             ],
-            "pg_ident": [f"include_if_exists {RUN_DIR}/sso_ident.conf"],
+            "pg_ident": [f"include_if_exists {RUN_DIR}/sso_ident.conf", "bestgres_local postgres standby"],
             "authentication": {
                 "superuser": {
                     "username": env.get("PGUSER_SUPERUSER", "postgres"),
