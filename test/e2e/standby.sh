@@ -56,6 +56,7 @@ in_a
 old="$(primary src)"
 kubectl delete pod "$old" --wait=false
 wait_for 120 yes other_primary src "$old"
+wait_for 60 f sql src "SELECT pg_is_in_recovery()" # it has its role a moment before it accepts writes
 wait_for 60 one,two rows src
 sql src "INSERT INTO t (name) VALUES ('three')"
 in_b

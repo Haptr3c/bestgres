@@ -2,10 +2,10 @@ name: Database image
 
 on:
   pull_request:
-    paths: ['images/postgres/**', '.github/workflows/image.yml']
+    paths: &paths ['images/postgres/**', 'images/verify.sh', '.github/workflows/image.yml']
   push:
     branches: [main]
-    paths: ['images/postgres/**', '.github/workflows/image.yml']
+    paths: *paths
   schedule:
     # New advisories and Ubuntu fixes arrive without a change in this repository
     - cron: '17 5 * * 1'
@@ -101,7 +101,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read
       packages: write
+      id-token: write
+      attestations: write
     concurrency: publish-database-image-${{ matrix.major }}
     env:
       MAJOR: ${{ matrix.major }}
@@ -111,9 +114,13 @@ jobs:
       digest-18-fips: ${{ steps.push.outputs.digest-18-fips }}
       digest-19-fips: ${{ steps.push.outputs.digest-19-fips }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-${{ matrix.major }}-*
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-and-scan-${{ matrix.major }}-*
       - name: Log in
         env:
           TOKEN: ${{ github.token }}
@@ -131,14 +138,77 @@ jobs:
             done
             [ "$arch" = arm64 ] || version=$(docker run --rm --entrypoint postgres "$IMAGE:$MAJOR-$arch" --version | grep -oE '[0-9]+\.[0-9]+' | head -1)
           done
-          # The major version moves with every publish. The dated tag is never reused.
+          # The dated tag is never reused
           dated="$version-$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          echo "dated=$dated" >> "$GITHUB_OUTPUT"
           for suffix in '' -fips; do
             docker buildx imagetools create \
-              -t "$IMAGE:$MAJOR$suffix" -t "$IMAGE:$dated$suffix" "$IMAGE:$MAJOR$suffix-amd64" "$IMAGE:$MAJOR$suffix-arm64"
-            digest=$(docker buildx imagetools inspect "$IMAGE:$dated$suffix" --format '{{json .Manifest}}' | jq -r .digest)
-            echo "digest-$MAJOR$suffix=$digest" >> "$GITHUB_OUTPUT"
-            echo "Published \`$IMAGE:$dated$suffix\` and \`$IMAGE:$MAJOR$suffix\` as \`$digest\`" | tee -a "$GITHUB_STEP_SUMMARY"
+              -t "$IMAGE:$dated$suffix" "$IMAGE:$MAJOR$suffix-amd64" "$IMAGE:$MAJOR$suffix-arm64"
+            manifest=$(docker buildx imagetools inspect "$IMAGE:$dated$suffix" --format '{{json .Manifest}}')
+            digest=$(jq -r .digest <<< "$manifest")
+            [[ "$digest" == sha256:* ]]
+            printf '%s=%s\n' "digest-$MAJOR$suffix" "$digest" "digest$suffix" "$digest" >> "$GITHUB_OUTPUT"
+            for arch in amd64 arm64; do
+              digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch).digest' <<< "$manifest")
+              [[ "$digest" == sha256:* ]]
+              echo "$arch$suffix=$digest" >> "$GITHUB_OUTPUT"
+            done
+          done
+      # How the image was built, and for each platform what is in it
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.amd64 }}
+          sbom-path: sbom-and-scan-${{ matrix.major }}-amd64/postgres/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.arm64 }}
+          sbom-path: sbom-and-scan-${{ matrix.major }}-arm64/postgres/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest-fips }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.amd64-fips }}
+          sbom-path: sbom-and-scan-${{ matrix.major }}-amd64/postgres-fips/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.arm64-fips }}
+          sbom-path: sbom-and-scan-${{ matrix.major }}-arm64/postgres-fips/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Check the signatures and move the major version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATED: ${{ steps.push.outputs.dated }}
+        run: |
+          set -euo pipefail
+          for suffix in '' -fips; do
+            images/verify.sh "$IMAGE:$DATED$suffix" image.yml
+          done
+          for suffix in '' -fips; do
+            docker buildx imagetools create -t "$IMAGE:$MAJOR$suffix" "$IMAGE:$DATED$suffix"
+            digest=$(docker buildx imagetools inspect "$IMAGE:$DATED$suffix" --format '{{json .Manifest}}' | jq -r .digest)
+            docker buildx imagetools inspect "$IMAGE:$MAJOR$suffix" --format '{{json .Manifest}}' | jq -r .digest | grep -qx "$digest"
+            echo "Published and signed \`$IMAGE:$DATED$suffix\` and \`$IMAGE:$MAJOR$suffix\` as \`$digest\`" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
   verify:

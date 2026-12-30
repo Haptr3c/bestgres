@@ -42,7 +42,7 @@ because ConfigMaps hold something confidential, put clusters in different namesp
 Helm does not update CRDs, so apply them first:
 
 ```bash
-version=0.3.0
+version=0.4.0
 kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/bestgres/releases/download/v$version/crds.yaml
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres --version $version
 ```
@@ -56,7 +56,11 @@ when that happens. A new major version of PostgreSQL is never used without the t
 
 ### From 0.3.0 or earlier
 
-The operator now creates [NetworkPolicies](./network.md), also for existing clusters. **Applications in other namespaces and Prometheus lose access** if your network plugin enforces them. List them during the upgrade:
+Every database pod restarts once, and three things are closed that were open before. Look at each of them before you upgrade:
+
+1. **Clients without TLS are refused.** [This query](./tls.md#upgrade-from-030) finds them. To give them time, apply the new CRDs, set `tls.mode: optional` in the cluster, and then upgrade the operator.
+2. **Applications in other namespaces lose access**, if your network plugin enforces [NetworkPolicies](./network.md). The operator creates them for existing clusters too. List these applications during the upgrade, as below.
+3. **Prometheus needs a login, TLS and access** to the metrics. With `metrics.podMonitor.enabled`, the chart sets up the first two, and the upgrade fails until `networkPolicy.monitoring` is set, so that monitoring does not stop unnoticed. For your own configuration see [monitoring](./monitoring.md#metrics-and-alerts).
 
 ```yaml
 # values.yaml, for helm upgrade --reset-then-reuse-values -f values.yaml
@@ -68,7 +72,11 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
-Or set `networkPolicy.enabled` to `false` to keep everything open. With `metrics.podMonitor.enabled`, the upgrade fails until `networkPolicy.monitoring` is set, so that monitoring does not stop unnoticed.
+Or set `networkPolicy.enabled` to `false` to let everybody connect.
+
+Clusters with `spec.image.tag` keep the database image of 0.3.0, and work with it. But audit logging, single sign-on and FIPS mode need a newer one, and so does the password for reading Patroni's API.
+
+If you made a PodDisruptionBudget for a cluster yourself, delete it. The operator [creates one now](./operations.md#node-drains-and-kubernetes-upgrades), and Kubernetes does not evict pods that have two.
 
 ## Air-gapped clusters
 
@@ -82,12 +90,26 @@ helm install bestgres-operator oci://registry.example.com/charts/bestgres-operat
 
 ## Verify where an image came from
 
-Releases carry a signed statement that ties the operator image and the chart to the commit and workflow
-that built them:
+The images and the chart carry a signed statement that ties them to the commit and workflow that built them:
 
 ```bash
-gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.3.0 --repo Haptr3c/bestgres
+gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.4.0 --repo Haptr3c/bestgres
 ```
+
+The same works for the database image, `postgres`, and the extension images, `pgvector` and `postgis`, if they were
+published on 2026-12-30 or later. The database image of release 0.3.0 is older. For these images there is also a
+signed SBOM for each platform, which this checks and saves:
+
+```bash
+name=ghcr.io/haptr3c/bestgres/postgres
+digest=$(docker buildx imagetools inspect $name:18 --raw | jq -r '.manifests[] | select(.platform.architecture == "amd64").digest')
+gh attestation verify "oci://$name@$digest" --repo Haptr3c/bestgres --predicate-type https://spdx.dev/Document/v2.3 \
+  --format json --jq '.[0].verificationResult.statement.predicate' > sbom.spdx.json
+```
+
+To accept only images that were built on `main`, add `--source-ref refs/heads/main`. The statements are in the registry
+too, next to the image: `--bundle-from-oci` reads them from there. The operator does not check them. To refuse images
+without one, use an admission policy, for example with Kyverno or the Sigstore policy controller.
 
 ## Other database images
 

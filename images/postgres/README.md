@@ -32,7 +32,7 @@ Every change on `main` and every Monday run publishes the scanned image for amd6
 | `18.7-<date>.<run>.<attempt>` | One build, never reused. Use this or a digest in production |
 | Each of these with `-fips` | The [FIPS image](#fips-image) of the same build |
 
-The SBOM and the scan reports are attached to the workflow run.
+Each image has a signed statement of how it was built, and a signed SBOM for each platform. The major version only moves to a new build after both were checked. See [how to verify them](../../docs/install.md#verify-where-an-image-came-from). The scan reports are attached to the workflow run.
 
 ## Contract with the operator
 

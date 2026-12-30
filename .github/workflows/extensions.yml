@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Lower case, as registries require
-  REGISTRY: ghcr.io/haptr3c/bestgres
-
 jobs:
   build:
     strategy:
@@ -81,41 +77,84 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: build
     strategy:
+      fail-fast: false
       matrix:
         major: ['18', '19']
+        name: [pgvector, postgis]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       packages: write
-    concurrency: publish-extension-images-${{ matrix.major }}
+      id-token: write
+      attestations: write
+    concurrency: publish-extension-images-${{ matrix.major }}-${{ matrix.name }}
     env:
       MAJOR: ${{ matrix.major }}
+      NAME: ${{ matrix.name }}
+      # Lower case, as registries require
+      IMAGE: ghcr.io/haptr3c/bestgres/${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: extension-images-${{ matrix.major }}-*
+          pattern: extension*-${{ matrix.major }}-*
       - name: Log in
         env:
           TOKEN: ${{ github.token }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Push
+        id: push
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
             docker load -i "extension-images-$MAJOR-$arch/images.tar.gz"
-            for name in pgvector postgis; do
-              docker tag "bestgres/$name:ci" "$REGISTRY/$name:$MAJOR-$arch"
-              docker image inspect "$REGISTRY/$name:$MAJOR-$arch" --format '{{.Architecture}}' | grep -qx "$arch"
-              docker push "$REGISTRY/$name:$MAJOR-$arch"
-            done
+            docker tag "bestgres/$NAME:ci" "$IMAGE:$MAJOR-$arch"
+            docker image inspect "$IMAGE:$MAJOR-$arch" --format '{{.Architecture}}' | grep -qx "$arch"
+            docker push "$IMAGE:$MAJOR-$arch"
           done
-          for name in pgvector postgis; do
-            version=$(sed -n "s/^ARG ${name^^}_VERSION=//p" images/extensions/Dockerfile | head -1)
-            # The PostgreSQL version moves with every publish. The dated tag is never reused.
-            dated="$MAJOR-$version-$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
-            docker buildx imagetools create -t "$REGISTRY/$name:$MAJOR" -t "$REGISTRY/$name:$dated" \
-              "$REGISTRY/$name:$MAJOR-amd64" "$REGISTRY/$name:$MAJOR-arm64"
-            echo "Published \`$REGISTRY/$name:$dated\` and \`$REGISTRY/$name:$MAJOR\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          version=$(sed -n "s/^ARG ${NAME^^}_VERSION=//p" images/extensions/Dockerfile | head -1)
+          # The dated tag is never reused
+          dated="$MAJOR-$version-$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          docker buildx imagetools create -t "$IMAGE:$dated" "$IMAGE:$MAJOR-amd64" "$IMAGE:$MAJOR-arm64"
+          manifest=$(docker buildx imagetools inspect "$IMAGE:$dated" --format '{{json .Manifest}}')
+          digest=$(jq -r .digest <<< "$manifest")
+          [[ "$digest" == sha256:* ]]
+          printf '%s=%s\n' dated "$dated" digest "$digest" >> "$GITHUB_OUTPUT"
+          for arch in amd64 arm64; do
+            digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch).digest' <<< "$manifest")
+            [[ "$digest" == sha256:* ]]
+            echo "$arch=$digest" >> "$GITHUB_OUTPUT"
           done
+      # How the image was built, and for each platform what is in it
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.amd64 }}
+          sbom-path: extensions-sbom-and-scan-${{ matrix.major }}-amd64/${{ matrix.name }}/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.arm64 }}
+          sbom-path: extensions-sbom-and-scan-${{ matrix.major }}-arm64/${{ matrix.name }}/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Check the signatures and move the PostgreSQL version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATED: ${{ steps.push.outputs.dated }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          images/verify.sh "$IMAGE:$DATED" extensions.yml
+          docker buildx imagetools create -t "$IMAGE:$MAJOR" "$IMAGE:$DATED"
+          docker buildx imagetools inspect "$IMAGE:$MAJOR" --format '{{json .Manifest}}' | jq -r .digest | grep -qx "$DIGEST"
+          echo "Published and signed \`$IMAGE:$DATED\` and \`$IMAGE:$MAJOR\` as \`$DIGEST\`" | tee -a "$GITHUB_STEP_SUMMARY"

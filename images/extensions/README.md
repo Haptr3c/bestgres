@@ -26,6 +26,8 @@ Grype lists five findings for SQLite 3.55.0 in the PostGIS image, two of them hi
 | `18` | Latest build for PostgreSQL 18, moves with every publish |
 | `18-<version>-<date>.<run>.<attempt>` | One build, never reused. Use this or a digest in production |
 
+They are signed and have a signed SBOM, [like the database image](../postgres/README.md#published-image).
+
 ## Making your own
 
 | Path in the image | |

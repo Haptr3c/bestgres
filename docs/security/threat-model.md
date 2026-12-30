@@ -1,6 +1,6 @@
 # Threat model
 
-What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes the code on `main` on 2026-12-26, which is newer than release 0.3.0. Nobody outside the project has reviewed it, and there has been no penetration test.
+What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes release 0.4.0. Nobody outside the project has reviewed it, and there has been no penetration test.
 
 Numbers such as [C1](controls.md#what-bestgres-does) refer to the list of controls, which also says what is planned.
 
@@ -106,7 +106,7 @@ PostgreSQL's log does not show who used these rights. The audit log of the Kuber
 
 | Threat | Today | What remains |
 |---|---|---|
-| Changed operator image or chart | Both have a signed statement of the commit and workflow that built them | Someone has to verify it. The database and extension images have no such statement ([G3](controls.md#gaps)) |
+| Changed image or chart | All images and the chart have a signed statement of the commit and workflow that built them | Someone has to [verify it](../install.md#verify-where-an-image-came-from), because the operator does not. Older database and extension images have no such statement ([G3](controls.md#gaps)) |
 | Harmful code in a dependency | Sources are pinned to a commit, Python packages to a hash, and the base image to a digest. The jobs that publish images run no build code | Ubuntu packages are the newest at build time. Some CI jobs use actions by tag. They cannot write to the repository or the registry ([G5](controls.md#gaps)) |
 | Harmful change to this repository | Changes to `main` need a pull request and passing tests, also for administrators | No review by a second person is required ([G5](controls.md#gaps)) |
 | Known vulnerabilities | Every published image is scanned, and is not published while a finding has a fix. The database image is rebuilt every week | Findings without a fix are published in the scan report. A running cluster keeps its image until you change it ([G6](controls.md#gaps)) |
