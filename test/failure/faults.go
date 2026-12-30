@@ -207,7 +207,7 @@ func moveShardsThen(next func(pod) error) func(pod) error {
 			moved, err := output("kubectl", "exec", coordinator, "-c", *sharded+"-coordinator", "--", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-Atc",
 				`SELECT s.shardid, citus_move_shard_placement(s.shardid, s.nodename, s.nodeport, n.nodename, n.nodeport, 'force_logical')
 				FROM (SELECT s.* FROM citus_shards s JOIN pg_dist_node o USING (nodename, nodeport)
-					WHERE table_name = 'failure_lists'::regclass AND o.groupid <> `+p.group+` LIMIT 1) s, pg_dist_node n
+					WHERE table_name = 'failure_lists'::regclass AND o.groupid <> `+p.group+` AND o.noderole = 'primary' LIMIT 1) s, pg_dist_node n
 				WHERE n.groupid = `+p.group+` AND n.noderole = 'primary'`)
 			if err != nil {
 				return err

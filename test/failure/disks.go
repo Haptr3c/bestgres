@@ -100,14 +100,33 @@ func losePower(p pod) error {
 		return err
 	}
 	// The image of the node has no tool for this, so this program does it there too
+	if err := copyToNode(p.node); err != nil {
+		return err
+	}
+	return inPod(p, "failure shutdown "+strings.Join(paths, " ")+" || exit 1; kill -9 $init")
+}
+
+var (
+	copying sync.Mutex
+	copied  = map[string]bool{}
+)
+
+// copyToNode does it once, because a program that runs for another pod of the node cannot be replaced
+func copyToNode(node string) error {
+	copying.Lock()
+	defer copying.Unlock()
+	if copied[node] {
+		return nil
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := run("docker", "cp", self, p.node+":/usr/local/bin/failure"); err != nil {
+	if err := run("docker", "cp", self, node+":/usr/local/bin/failure"); err != nil {
 		return err
 	}
-	return inPod(p, "failure shutdown "+strings.Join(paths, " ")+" || exit 1; kill -9 $init")
+	copied[node] = true
+	return nil
 }
 
 // shutdown stops ext4 file systems at once, without flushing their journal
