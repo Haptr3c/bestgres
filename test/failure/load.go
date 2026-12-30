@@ -269,26 +269,33 @@ func outcomeOf(err error) string {
 	return "unknown"
 }
 
-// setup creates the table. In a sharded cluster it is spread over the workers.
+// setup creates the table. In a sharded cluster it is spread over the workers. Two errors go away by themselves:
+//   - Citus refuses to change distributed tables until every node knows the new address of an instance that was
+//     replaced. It tells them in up to about two minutes, see docs/sharding.md.
+//   - For two minutes after a failover, Linux may still send a connection through the Service to the old primary: if
+//     the client uses a port again, the connection takes the route of the one that had this port before.
 func setup(target string, sharded bool) error {
-	conn, err := connect(target)
-	if err != nil {
-		return err
-	}
-	// Citus refuses to change distributed tables until every node knows the new address of an instance that
-	// was replaced. It tells them by itself, in up to about two minutes, see docs/sharding.md.
-	const outOfSync = "55000"
 	for start := time.Now(); ; time.Sleep(time.Second) {
-		err := createTable(conn, sharded)
+		err := createTable(target, sharded)
 		var pgErr *pgconn.PgError
-		if err == nil || !sharded || !errors.As(err, &pgErr) || pgErr.Code != outOfSync || time.Since(start) > 3*time.Minute {
+		if !errors.As(err, &pgErr) {
+			return err
+		}
+		outOfSync := pgErr.Code == "55000" && time.Since(start) < 3*time.Minute
+		readOnly := pgErr.Code == "25006" && time.Since(start) < 30*time.Second
+		if !outOfSync && !readOnly {
 			return err
 		}
 	}
 }
 
-func createTable(conn *connection, sharded bool) error {
+func createTable(target string, sharded bool) error {
+	conn, err := connect(target)
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
+	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS failure_lists"); err != nil {
 		return err
 	}
@@ -298,7 +305,7 @@ func createTable(conn *connection, sharded bool) error {
 	if !sharded {
 		return nil
 	}
-	_, err := conn.Exec(ctx, "SELECT create_distributed_table('failure_lists', 'k')")
+	_, err = conn.Exec(ctx, "SELECT create_distributed_table('failure_lists', 'k')")
 	return err
 }
 
@@ -314,11 +321,18 @@ func ping(target string) error {
 	return err
 }
 
-// dump prints every list of a server
+// dump prints every list of the primary. A replica may lack the last writes, see setup for how one could answer.
 func dump(target string, sharded bool) error {
 	conn, err := connect(target)
 	if err != nil {
 		return err
+	}
+	var replica bool
+	if err := conn.QueryRow(context.Background(), "SELECT pg_is_in_recovery()").Scan(&replica); err != nil {
+		return err
+	}
+	if replica {
+		return fmt.Errorf("a replica answered")
 	}
 	if sharded {
 		// A commit that a failure interrupted is finished by Citus later. That has to happen by itself.
