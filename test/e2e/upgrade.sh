@@ -71,6 +71,7 @@ kubectl patch bgcluster up --subresource=status --type merge -p "{\"status\": {\
 kubectl patch statefulset up --type json -p '[{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": "does.not/exist:1"}]'
 kubectl delete pod up-0 --grace-period=0 --force
 wait_for 120 up-1 primary up
+wait_for 60 f sql up "SELECT pg_is_in_recovery()" # it has its role a moment before it accepts writes
 sql up "CREATE TABLE late AS SELECT generate_series(1, 1000) AS id"
 kubectl scale statefulset up --replicas 0
 no_pods() { [[ -z "$(kubectl get pods -l bgcluster.bestgres.io/name=up,role -o name)" ]] && echo yes; }
