@@ -1,6 +1,6 @@
 # Threat model
 
-What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes the code on `main` on 2026-12-26, which is newer than release 0.3.0. Nobody outside the project has reviewed it, and there has been no penetration test.
+What an attacker could try against a database that Bestgres runs, what stops them today, and what does not. It describes release 0.4.0. Nobody outside the project has reviewed it, and there has been no penetration test.
 
 Numbers such as [C1](controls.md#what-bestgres-does) refer to the list of controls, which also says what is planned.
 

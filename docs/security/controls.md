@@ -4,7 +4,7 @@ This helps you answer an auditor's questions about a system that uses Bestgres. 
 
 > **Bestgres is not certified, audited or compliant with anything, and using it does not make you compliant.** An audit covers your organization and your system. Bestgres can support some of the controls in it. This list was written by the project itself, and nobody outside has checked it.
 
-It describes `main` on 2026-12-26, with the Bestgres database image. Release 0.3.0 does not have audit logging, password rotation, `spec.users`, single sign-on, passwords as files, the connection to HashiCorp Vault, the network policies, the disruption budgets, the narrow Role of database pods (G1), restore drills, FIPS mode, the checks of Object Lock, `kmsKeyId` and a signed database image yet. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
+It describes release 0.4.0 with the Bestgres database image. Release 0.3.0 does not have audit logging, password rotation, `spec.users`, single sign-on, passwords as files, the connection to HashiCorp Vault, the network policies, the disruption budgets, the narrow Role of database pods (G1), restore drills, FIPS mode, the checks of Object Lock, `kmsKeyId` and a signed database image. Spilo and other images with `runAsRoot` are not covered: they run as root, without the restrictions of C5. See also the [threat model](threat-model.md) and the [security policy](../../SECURITY.md).
 
 | Status | Meaning |
 |---|---|
@@ -113,7 +113,7 @@ kubectl get bgrestoredrills -n bestgres -o yaml
 kubectl get bgcluster demo -n bestgres -o jsonpath='{.status.backup}'
 kubectl get bgbackups -n bestgres
 # How the operator image was built. docs/install.md has the same for the database image, and its SBOM
-gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.3.0 --repo Haptr3c/bestgres
+gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.4.0 --repo Haptr3c/bestgres
 ```
 
 ## CIS PostgreSQL 18 Benchmark

@@ -109,11 +109,6 @@ To remove everything again, see [Uninstall](docs/install.md#uninstall).
 | [Monitoring](docs/monitoring.md) | Clear status messages, Prometheus metrics and ready-made alerts |
 | [Extensions](docs/extensions.md) | pgvector, PostGIS or your own, mounted from images without rebuilding the database image. Needs Kubernetes 1.35 |
 | [Tuning](docs/tuning.md) | PostgreSQL parameters, resources and node placement |
-
-**On `main`, for the next release:**
-
-| | |
-|---|---|
 | [Required TLS](docs/tls.md) | Plaintext is refused. Certificates come from the operator, cert-manager, Vault or you |
 | [Network policies](docs/network.md) | By default, only pods in the same namespace can connect |
 | [Users and passwords](docs/users.md) | Declare users with only the rights they need, and rotate passwords without downtime |
@@ -131,7 +126,7 @@ To remove everything again, see [Uninstall](docs/install.md#uninstall).
 - **Run it:** the guides linked under [Features](#features)
 - **Go deeper:** [measured speed at 1 and 2 TB](docs/scale.md), [the database image](images/postgres/README.md), [recovery tests](docs/recovery-tests.md)
 
-The guides on `main` describe the next release. If you run a released version, read the guides at its tag, such as [v0.3.0](https://github.com/Haptr3c/bestgres/tree/v0.3.0/docs).
+The guides on `main` describe the next release. If you run a released version, read the guides at its tag, such as [v0.4.0](https://github.com/Haptr3c/bestgres/tree/v0.4.0/docs).
 
 ## Project status
 
