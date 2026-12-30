@@ -92,4 +92,9 @@ func TestCheckCountsRefusedLogins(t *testing.T) {
 	if got := check([]Op{refused, untrusted, other}, nil, "db"); got.Refused != 1 || got.Untrusted != 1 {
 		t.Errorf("got %d refused and %d untrusted", got.Refused, got.Untrusted)
 	}
+	behind := refused
+	behind.Target = "db-1"
+	if got := check([]Op{refused, behind}, nil, "db", "db-0", "db-1"); got.Refused != 1 {
+		t.Errorf("got %d refused, but an instance that is behind does not count", got.Refused)
+	}
 }

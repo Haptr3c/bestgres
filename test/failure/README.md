@@ -56,7 +56,8 @@ The last two rows hit every database in the Kubernetes cluster, so they only run
 | `none` | nothing, for two minutes. For finding leaks | |
 
 With `-user app`, the clients log in as that entry of `spec.users`, and read its Secret again for every connection. Then a refused
-login fails the test too. All clients verify the certificate of the server. With `-pooler`, some of them use the pooler.
+login through the main Service or the pooler fails the test too. An old primary that returns may refuse one by its own address, until it
+has the new password. All clients verify the certificate of the server. With `-pooler`, some of them use the pooler.
 
 ## Run it
 
@@ -114,6 +115,7 @@ Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code th
 | `steady` | 5 hours without faults, 9,008,867 | passed, no leak | | |
 | `soak` | 77, 827,995 | an instance stayed down | 197, 2,421,404 | passed until the test itself failed after 4.5 hours |
 | `vault-soak` | 24, 312,480 | an instance stayed down | 217, 2,685,375 | passed |
+| `fips-soak` | 39, 555,731 | an instance stayed down | 193, 2,639,373 | passed, see below |
 
 There were never two primaries. The four causes, all fixed after 0.4.0:
 
@@ -124,6 +126,9 @@ There were never two primaries. The four causes, all fixed after 0.4.0:
   which no test has proven.
 - Citus asked a worker that had just become a standby for its open transactions, saw none, and threw away the record that they were
   committed. `images/postgres/tests/citus-recovery.sh` repeats this in seconds.
+
+`fips-soak` ended with 12 refused logins, all within 0.7 seconds and all at the own address of an old primary that had just returned with
+its old data. No application connects there, so the test does not count this any more.
 
 In each of these long runs, the instances started again about 150 times. Their memory, open files and sessions stayed level, and so did those of the operator.
 

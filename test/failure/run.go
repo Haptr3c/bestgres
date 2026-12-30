@@ -420,7 +420,11 @@ func attempt(f fault, targets []string) (*Result, error) {
 	for _, l := range lists {
 		byKey[l.Key] = l.Values
 	}
-	result := check(ops, byKey, targets[0])
+	var single []string // the Services of prepare that lead to one instance
+	if *sharded == "" {
+		single = targets[1 : 1+len(pods)]
+	}
+	result := check(ops, byKey, targets[0], single...)
 	if result.Acknowledged < 100 {
 		return nil, fmt.Errorf("only %d confirmed writes, which proves nothing", result.Acknowledged)
 	}

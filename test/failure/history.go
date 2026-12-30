@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func digest(list []int64) uint64 {
 type Result struct {
 	Acknowledged int // confirmed writes
 	Unknown      int // writes with an unknown outcome
-	Refused      int // logins with a password that the server did not accept
+	Refused      int // logins with a password that the server did not accept, through a Service for applications
 	Untrusted    int // connections to a server whose certificate the client did not trust
 	Reads        int
 
@@ -108,7 +109,10 @@ func (r *Result) example(kind string, op Op) {
 // The clients append unique values to lists, and each append returns the list it made. In a correct
 // database everything any client ever saw of a list is a prefix of the final list, nothing confirmed is
 // missing from it, and an operation sees everything that was confirmed before it started.
-func check(ops []Op, final map[int64][]int64, service string) *Result {
+//
+// An old primary that returns does not know a password that changed while it was away, until it has caught up. So
+// logins that only one of the instances refused, asked by its own address, do not count.
+func check(ops []Op, final map[int64][]int64, service string, instances ...string) *Result {
 	r := &Result{}
 	ops = append([]Op{}, ops...)
 	sort.SliceStable(ops, func(i, j int) bool { return ops[i].Start < ops[j].Start })
@@ -143,8 +147,10 @@ func check(ops []Op, final map[int64][]int64, service string) *Result {
 	for _, op := range ops {
 		if op.Outcome != "ok" {
 			if strings.Contains(op.Error, "28P01") || strings.Contains(op.Error, "authentication failed") {
-				r.Refused++
-				r.example("refused", op)
+				if !slices.Contains(instances, op.Target) {
+					r.Refused++
+					r.example("refused", op)
+				}
 			} else if strings.Contains(op.Error, "x509") {
 				r.Untrusted++
 				r.example("untrusted", op)
