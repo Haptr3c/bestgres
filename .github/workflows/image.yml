@@ -52,6 +52,8 @@ jobs:
             images/postgres
       - name: FIPS mode
         run: images/postgres/tests/fips.sh bestgres/postgres:ci-fips
+      - name: Citus finishes a commit on a worker that was a standby
+        run: images/postgres/tests/citus-recovery.sh bestgres/postgres:ci
       - name: Programs start as an unprivileged user on a read-only filesystem
         run: |
           for image in bestgres/postgres:ci bestgres/postgres:ci-fips; do
