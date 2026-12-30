@@ -55,7 +55,7 @@ jobs:
           cache-dependency-path: test/failure/go.sum
       - name: Create cluster
         run: |
-          (cd test/failure && go build -o /tmp/failure .)
+          (cd test/failure && CGO_ENABLED=0 go build -o /tmp/failure .)
           docker build --provenance=false -t bestgres/failure:e2e test/failure
           kind create cluster --wait 120s --config test/failure/kind.yaml
           kind load docker-image bestgres/failure:e2e

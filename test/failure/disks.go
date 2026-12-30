@@ -3,9 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 // These faults need the disks of volumes.sh, one file system for each volume.
@@ -75,13 +78,35 @@ func losePower(p pod) error {
 	if err != nil {
 		return err
 	}
-	return inPod(p, fmt.Sprintf(`python3 -c '
-import fcntl, os, struct, sys
-opened = [os.open(path, os.O_RDONLY) for path in sys.argv[1:]]
-for f in opened:
-    fcntl.ioctl(f, 0x8004587d, struct.pack("I", 2)) # EXT4_IOC_SHUTDOWN, EXT4_GOING_FLAGS_NOLOGFLUSH
-' %s || exit 1
-		kill -9 $init`, strings.Join(paths, " ")))
+	// The image of the node has no tool for this, so this program does it there too
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := run("docker", "cp", self, p.node+":/usr/local/bin/failure"); err != nil {
+		return err
+	}
+	return inPod(p, "failure shutdown "+strings.Join(paths, " ")+" || exit 1; kill -9 $init")
+}
+
+// shutdown stops ext4 file systems at once, without flushing their journal
+func shutdown(paths []string) error {
+	const request, noLogFlush = 0x8004587d, 2 // EXT4_IOC_SHUTDOWN
+	flags := uint32(noLogFlush)
+	var opened []*os.File
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		opened = append(opened, f)
+	}
+	for _, f := range opened {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), request, uintptr(unsafe.Pointer(&flags))); errno != 0 {
+			return fmt.Errorf("%s: %w", f.Name(), errno)
+		}
+	}
+	return nil
 }
 
 // powerOn mounts the file systems again, which replays their journals, and lets a new pod use them

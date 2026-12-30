@@ -1,1 +1,1 @@
-["synchronous","strict","asynchronous","api","sharded-worker","sharded-coordinator","sharded-secure","secure","vault","fips","power","power-strict","disk","sharded-storage","soak","fips-soak","vault-soak","sharded-soak","steady"]
+["power","power-strict","sharded-storage","soak","fips-soak","vault-soak","sharded-soak"]

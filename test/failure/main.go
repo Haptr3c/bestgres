@@ -48,6 +48,8 @@ func main() {
 		time.Sleep(24 * time.Hour)
 	case args[0] == "clear":
 		err = clearFiles()
+	case args[0] == "shutdown":
+		err = shutdown(args[1:])
 	case args[0] == "stop":
 		err = os.WriteFile(stopFile, nil, 0o600)
 	case args[0] == "history":
