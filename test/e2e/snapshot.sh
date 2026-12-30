@@ -120,7 +120,7 @@ annotation="$(kubectl get volumesnapshot "$name" -o 'jsonpath={.metadata.annotat
 [[ "$(jq -S . <<<"$annotation")" == "$(jq -S . <<<"$restore")" ]] || fail "the snapshot does not say how to restore it"
 cluster src 1 "restore: $annotation"
 # The restore goes on after its pod is lost in the middle
-replaying() { kubectl logs src-0 -c src 2>/dev/null | grep -q 'restored log file "0' && echo yes; }
+replaying() { kubectl logs src-0 -c src 2>/dev/null | grep 'restored log file "0' >/dev/null && echo yes; }
 wait_for 120 yes replaying
 kubectl logs src-0 -c src | grep "archive recovery complete" && fail "the restore was too fast to be interrupted"
 kubectl delete pod src-0 --grace-period=0 --force

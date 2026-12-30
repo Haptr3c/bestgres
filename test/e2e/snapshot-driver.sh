@@ -23,3 +23,12 @@ kubectl annotate volumesnapshotclass csi-hostpath-snapclass snapshot.storage.kub
 # The controller does not notice this annotation on a class that it already knows
 kubectl -n kube-system rollout restart deployment/snapshot-controller
 kubectl -n kube-system rollout status deployment/snapshot-controller --timeout=180s
+
+# The driver makes a snapshot with tar, which exits with 1 when a file changes meanwhile. Real storage copies
+# a volume at one moment. This is a harder test, because Postgres must repair files from different moments.
+kubectl rollout status statefulset/csi-hostpathplugin --timeout=180s
+kubectl exec csi-hostpathplugin-0 -c hostpath -- sh -c '
+  tar="$(command -v tar)"
+  mv "$tar" "$tar.real"
+  printf "#!/bin/sh\n%s.real \"\$@\"\ncode=\$?\n[ \$code -eq 1 ] && exit 0\nexit \$code\n" "$tar" > "$tar"
+  chmod +x "$tar"'
