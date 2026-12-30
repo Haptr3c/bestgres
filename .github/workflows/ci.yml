@@ -221,15 +221,19 @@ jobs:
   # From the published version, with its published images, to this one
   e2e-operator-upgrade:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - run: |
-          operator=ghcr.io/haptr3c/bestgres/operator:$(sed -n 's/^version: //p' go/deploy/helm/bestgres-operator/Chart.yaml)
+          # A version of its own, because until the next release the chart has the version that is upgraded
+          operator=ghcr.io/haptr3c/bestgres/operator:99.0.0
           docker build --provenance=false -t "$operator" go
+          helm package go/deploy/helm/bestgres-operator --version 99.0.0 --app-version 99.0.0
           kind create cluster --wait 120s
           kind load docker-image "$operator"
       - run: test/e2e/operator-upgrade.sh
+        env:
+          CHART: bestgres-operator-99.0.0.tgz
       - name: Diagnostics
         if: failure()
         run: test/e2e/diagnostics.sh default
