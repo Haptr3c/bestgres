@@ -53,21 +53,40 @@ var (
 // shortly waits a random time, so that the fault hits another step of the change each time
 func shortly(limit time.Duration) { time.Sleep(rand.N(limit)) }
 
-// rotatingThen breaks something right after a request for new passwords: the built-in ones, and that of the
-// user the clients log in with
-func rotatingThen(next func(pod) error) func(pod) error {
-	return func(p pod) (err error) {
-		if before, err = secretValue(credentialsSecret(), "superuser-password"); err != nil {
+// rotate asks for new passwords: the built-in ones, and that of the user the clients log in with
+func rotate() (err error) {
+	if before, err = secretValue(credentialsSecret(), "superuser-password"); err != nil {
+		return err
+	}
+	secrets := []string{credentialsSecret()}
+	if *user != "" {
+		secrets = append(secrets, userSecret())
+	}
+	for _, secret := range secrets {
+		if err := run("kubectl", "annotate", "secret", secret, "bestgres.io/rotate=true", "--overwrite"); err != nil {
 			return err
 		}
-		secrets := []string{credentialsSecret()}
-		if *user != "" {
-			secrets = append(secrets, userSecret())
+	}
+	return nil
+}
+
+// thenRotate breaks the primary, and changes the passwords when another one has taken over. So the old
+// primary has to come back without ever having seen the new passwords.
+func thenRotate(first func(pod) error) func(pod) error {
+	return func(p pod) error {
+		if err := first(p); err != nil {
+			return err
 		}
-		for _, secret := range secrets {
-			if err := run("kubectl", "annotate", "secret", secret, "bestgres.io/rotate=true", "--overwrite"); err != nil {
-				return err
-			}
+		time.Sleep(45 * time.Second)
+		return rotate()
+	}
+}
+
+// rotatingThen breaks something right after a request for new passwords
+func rotatingThen(next func(pod) error) func(pod) error {
+	return func(p pod) error {
+		if err := rotate(); err != nil {
+			return err
 		}
 		shortly(4 * time.Second)
 		return next(p)

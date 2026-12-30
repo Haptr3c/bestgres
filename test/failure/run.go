@@ -166,7 +166,11 @@ func replicated(pods []pod) error {
 	if err != nil || mode == "asynchronous" {
 		return err
 	}
-	standbys, err := output("kubectl", "get", "configmap", *cluster+"-sync", "-o", "jsonpath={.metadata.annotations.sync_standby}")
+	name := *cluster + "-sync"
+	if *sharded != "" {
+		name = *sharded + "-citus-" + pods[0].group + "-sync"
+	}
+	standbys, err := output("kubectl", "get", "configmap", name, "-o", "jsonpath={.metadata.annotations.sync_standby}")
 	if err != nil {
 		return err
 	}

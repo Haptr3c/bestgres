@@ -66,6 +66,27 @@ func onAll(do func(pod) error) func(pod) error {
 	}
 }
 
+// onEverything also hits the other members of a sharded cluster, as when the whole room loses power
+func onEverything(do func(pod) error) func(pod) error {
+	return func(pod) error {
+		out, err := output("kubectl", "get", "pods", "-l", "cluster-name="+*sharded+"-citus", "-o",
+			`jsonpath={range .items[*]}{.metadata.name} {.metadata.uid} {.spec.nodeName} {.metadata.labels.bgcluster\.bestgres\.io/name}{"\n"}{end}`)
+		if err != nil {
+			return err
+		}
+		broken = nil
+		for line := range strings.Lines(out) {
+			if f := strings.Fields(line); len(f) == 4 {
+				broken = append(broken, pod{name: f[0], uid: f[1], node: f[2], container: f[3]})
+			}
+		}
+		if len(broken) < 2 {
+			return fmt.Errorf("no sharded cluster found")
+		}
+		return onEach(broken, do)
+	}
+}
+
 func healBroken(do func(pod) error) func(pod) error {
 	return func(pod) error { return onEach(broken, do) }
 }
@@ -109,17 +130,23 @@ func shutdown(paths []string) error {
 	return nil
 }
 
-// powerOn mounts the file systems again, which replays their journals, and lets a new pod use them
-func powerOn(p pod) error {
+// powerOn mounts the file systems again, which replays their journals, and lets new pods use them
+func powerOn(pod) error {
+	// A new pod must not find the old mounts, so none starts on these nodes for now
+	for _, p := range broken {
+		if err := run("kubectl", "cordon", p.node); err != nil {
+			return err
+		}
+		defer run("kubectl", "uncordon", p.node)
+	}
+	return onEach(broken, remount)
+}
+
+func remount(p pod) error {
 	paths, err := disks(p)
 	if err != nil {
 		return err
 	}
-	// A new pod must not find the old mounts, so none starts here for now
-	if err := run("kubectl", "cordon", p.node); err != nil {
-		return err
-	}
-	defer run("kubectl", "uncordon", p.node)
 	if err := run("kubectl", "delete", "pod", p.name, "--grace-period=0", "--force"); err != nil {
 		return err
 	}

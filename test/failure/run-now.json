@@ -1,1 +1,1 @@
-["power","power-strict","sharded-storage","soak","fips-soak","vault-soak","sharded-soak"]
+{"version":"0.4.0","parts":["sharded-worker","sharded-coordinator","sharded-storage","sharded-soak"]}

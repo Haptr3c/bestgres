@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Published version to test
+        description: Published version to test, or source for this branch
         required: true
       parts:
         description: 'Only these parts of test/failure/release.sh, as JSON, such as ["power", "disk"]'
@@ -24,6 +24,7 @@ jobs:
   parts:
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.choose.outputs.version }}
       parts: ${{ steps.choose.outputs.parts }}
     steps:
       - uses: actions/checkout@v4 # TEMPORARY
@@ -34,7 +35,9 @@ jobs:
             ["synchronous", "strict", "asynchronous", "api", "sharded-worker", "sharded-coordinator", "sharded-secure",
             "secure", "vault", "fips", "power", "power-strict", "disk", "sharded-storage",
             "soak", "fips-soak", "vault-soak", "sharded-soak", "steady"]
-        run: echo "parts=$(jq -c . <<<"${PARTS:-$(cat test/failure/run-now.json)}")" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "parts=$(jq -c . <<<"${PARTS:-$(jq -c .parts test/failure/run-now.json)}")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version test/failure/run-now.json)" >> "$GITHUB_OUTPUT"
 
   break:
     needs: parts
@@ -63,7 +66,7 @@ jobs:
         run: test/failure/release.sh "$PART"
         env:
           PART: ${{ matrix.part }}
-          VERSION: ${{ inputs.version || '0.4.0' }}
+          VERSION: ${{ inputs.version || needs.parts.outputs.version }}
           DURATION: ${{ inputs.duration || '5h' }}
           ROUNDS: 3
       - name: Diagnostics

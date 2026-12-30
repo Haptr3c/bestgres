@@ -44,9 +44,11 @@ The last two rows hit every database in the Kubernetes cluster, so they only run
 |---|---|---|
 | `power-loss-primary`, `-replica`, `-all` | the volumes lose everything that was not synced, and the pod is killed. The volume comes back at once | `volumes.sh` |
 | `power-loss-primary-long` | the same, but it comes back after a replica took over | `volumes.sh` |
+| `power-loss-everything` | the same for all members of a sharded cluster at once | `volumes.sh` |
 | `full-disk-primary`, `-replica`, `-all` | no byte is free on the data volume for a minute | `volumes.sh` |
 | `full-log-primary` | the same, and Postgres needs a new file for its write-ahead log, so it stops | `volumes.sh` |
 | `rotate-then-kill`, `-delete`, `-freeze-pod`, `-cut-off`, `-lose-operator` | the primary breaks within 4 seconds after a request for new passwords | |
+| `freeze-pod-then-rotate`, `cut-off-then-rotate` | the passwords change after another instance took over, so the old primary comes back with the previous ones | |
 | `renew-then-kill`, `-cut-off` | the primary breaks while the pods get a new certificate | |
 | `new-ca-then-kill` | the same with a new CA, which takes over an hour to replace | |
 | `vault-down-then-kill`, `-cut-off` | the primary breaks while Vault does not answer | Vault, as in `release.sh` |

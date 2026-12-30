@@ -73,10 +73,11 @@ var faults = []fault{
 
 	{name: "none", special: true, hold: 2 * time.Minute, inject: func(pod) error { return nil }},
 	// The power is back at once, or only after a replica took over
-	{name: "power-loss-primary", special: true, inject: onVictim(losePower), heal: healBroken(powerOn)},
-	{name: "power-loss-primary-long", special: true, hold: 50 * time.Second, inject: onVictim(losePower), heal: healBroken(powerOn)},
-	{name: "power-loss-replica", special: true, replica: true, inject: onVictim(losePower), heal: healBroken(powerOn)},
-	{name: "power-loss-all", special: true, inject: onAll(losePower), heal: healBroken(powerOn)},
+	{name: "power-loss-primary", special: true, inject: onVictim(losePower), heal: powerOn},
+	{name: "power-loss-primary-long", special: true, hold: 50 * time.Second, inject: onVictim(losePower), heal: powerOn},
+	{name: "power-loss-replica", special: true, replica: true, inject: onVictim(losePower), heal: powerOn},
+	{name: "power-loss-all", special: true, inject: onAll(losePower), heal: powerOn},
+	{name: "power-loss-everything", special: true, moves: true, inject: onEverything(losePower), heal: powerOn},
 	{name: "full-disk-primary", special: true, hold: 60 * time.Second, inject: onVictim(fillDisk), heal: healBroken(freeDisk)},
 	{name: "full-log-primary", special: true, hold: 60 * time.Second, inject: onVictim(fillWithLog), heal: healBroken(freeDisk)},
 	{name: "full-disk-replica", special: true, replica: true, hold: 60 * time.Second, inject: onVictim(fillDisk), heal: healBroken(freeDisk)},
@@ -91,6 +92,10 @@ var faults = []fault{
 	{name: "rotate-then-cut-off", special: true, hold: 60 * time.Second,
 		inject: rotatingThen(cut("peers", "api")), heal: mend, after: passwordChanged},
 	{name: "rotate-then-lose-operator", special: true, inject: rotatingThen(loseOperatorThen(killContainer)), after: passwordChanged},
+	{name: "freeze-pod-then-rotate", special: true, hold: 30 * time.Second,
+		inject: thenRotate(signalAll("STOP", "")), heal: signalAll("CONT", ""), after: passwordChanged},
+	{name: "cut-off-then-rotate", special: true, hold: 30 * time.Second,
+		inject: thenRotate(cut("peers", "api")), heal: mendAPIFirst, after: passwordChanged},
 	{name: "renew-then-kill", special: true, inject: renewingThen(killContainer), after: certificateChanged},
 	{name: "renew-then-cut-off", special: true, hold: 60 * time.Second,
 		inject: renewingThen(cut("peers", "api")), heal: mend, after: certificateChanged},
@@ -261,6 +266,19 @@ func cut(from ...string) func(pod) error {
 
 func mend(p pod) error {
 	return onNode(p, fmt.Sprintf("iptables -D FORWARD -j %[1]s; iptables -F %[1]s; iptables -X %[1]s", chain(p)))
+}
+
+// mendAPIFirst lets the pod reach the Kubernetes API again, and its peers only later. So it reads new
+// passwords before it can follow the new primary, while its own data has the previous ones.
+func mendAPIFirst(p pod) error {
+	if err := mend(p); err != nil {
+		return err
+	}
+	if err := cut("peers")(p); err != nil {
+		return err
+	}
+	time.Sleep(30 * time.Second)
+	return mend(p)
 }
 
 func chain(p pod) string { return "CUT-" + p.uid[:8] }

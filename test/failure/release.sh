@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one part of the reliability checks of a published release, on a new kind cluster. See README.md.
 #
-# release.sh <part>, with VERSION, ROUNDS, DURATION and OUT from the environment
+# release.sh <part>, with VERSION (or "source" for the code in this directory), ROUNDS, DURATION and OUT from the environment
 set -euo pipefail
 cd "$(dirname "$0")"
 part="${1:?}" version="${VERSION:?}" rounds="${ROUNDS:-1}" duration="${DURATION:-5h}"
@@ -16,8 +16,18 @@ ready() { # <kind> <name>
 }
 
 install() { # <chart settings...>
-  step "Install release $version"
-  helm upgrade --install bestgres-operator "$CHART" --version "$version" "$@"
+  step "Install $version"
+  if [[ "$version" == source ]]; then
+    local fips="" operator=docker.io/bestgres/operator database=docker.io/bestgres/postgres:source
+    [[ "$part" != fips* ]] || fips=-fips
+    docker build --provenance=false -t "$operator:source$fips" ${fips:+--build-arg GOFIPS140=v1.26.0} ../../go
+    docker build --provenance=false -t "$database$fips" ${fips:+--target fips} ../../images/postgres
+    kind load docker-image "$operator:source$fips" "$database$fips"
+    helm upgrade --install bestgres-operator ../../go/deploy/helm/bestgres-operator \
+      --set "image.repository=$operator,image.tag=source,databaseImage=$database" "$@"
+  else
+    helm upgrade --install bestgres-operator "$CHART" --version "$version" "$@"
+  fi
   kubectl rollout status deployment/bestgres-operator --timeout=300s
 }
 
@@ -62,7 +72,7 @@ ORDINARY=delete-primary,kill-primary,kill-postgres,freeze-pod,freeze-patroni,kil
 API=api-server-down,api-server-stalls,api-down-then-kill,api-down-then-cut-off,api-down-then-freeze-pod,api-down-then-freeze-patroni
 POWER=power-loss-primary,power-loss-primary-long,power-loss-replica,power-loss-all
 DISK=full-disk-primary,full-log-primary,full-disk-replica,full-disk-all
-ROTATE=rotate-then-kill,rotate-then-delete,rotate-then-freeze-pod,rotate-then-cut-off,rotate-then-lose-operator
+ROTATE=rotate-then-kill,rotate-then-delete,rotate-then-freeze-pod,rotate-then-cut-off,rotate-then-lose-operator,freeze-pod-then-rotate,cut-off-then-rotate
 RENEW=renew-then-kill,renew-then-cut-off
 VAULT=vault-down-then-kill,vault-down-then-cut-off,vault-password-then-kill,vault-password-then-cut-off
 
@@ -167,7 +177,7 @@ case "$part" in
   sharded-storage)
     ./volumes.sh 2
     sharded disk ""
-    break_it -sharded shop -cluster shop-worker-0 -faults "$POWER,$DISK" -rounds "$rounds"
+    break_it -sharded shop -cluster shop-worker-0 -faults "power-loss-everything,$POWER,$DISK" -rounds "$rounds"
     break_it -sharded shop -cluster shop-coordinator -faults "$POWER,$DISK" -rounds "$rounds" ;;
   soak | fips-soak)
     ./volumes.sh
@@ -181,7 +191,7 @@ case "$part" in
   sharded-soak)
     ./volumes.sh 2
     sharded disk "  audit: {}"
-    break_it -sharded shop -cluster shop-worker-0 -faults "$ORDINARY,$API,$POWER,$DISK,$ROTATE,move-shards-then-kill,move-shards-then-cut-off" -duration "$duration" ;;
+    break_it -sharded shop -cluster shop-worker-0 -faults "$ORDINARY,$API,$POWER,$DISK,$ROTATE,power-loss-everything,move-shards-then-kill,move-shards-then-cut-off" -duration "$duration" ;;
   steady)
     # Nothing breaks, so what grows here is a leak
     cluster db standard "$SECURE"
