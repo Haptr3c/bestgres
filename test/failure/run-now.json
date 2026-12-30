@@ -1,1 +1,1 @@
-{"version":"source","parts":["fips","sharded-worker","sharded-coordinator","sharded-secure","sharded-storage","sharded-soak"]}
+{"version":"source","parts":["sharded-coordinator","sharded-soak"]}
