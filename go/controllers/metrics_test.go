@@ -13,7 +13,7 @@ import (
 
 func TestClusterMetrics(t *testing.T) {
 	cluster := newCluster("db", 2)
-	cluster.Spec.Backup = &bestgresv1.BackupSpec{}
+	cluster.Spec.Backup = &bestgresv1.BackupSpec{Snapshots: &bestgresv1.SnapshotSettings{Keep: 3}}
 	cluster.Status = bestgresv1.BGClusterStatus{
 		Phase: bestgresv1.ClusterDegraded, ReadyInstances: 1, Backup: &bestgresv1.ClusterBackupStatus{Archiving: true},
 	}
@@ -33,7 +33,12 @@ func TestClusterMetrics(t *testing.T) {
 			Rebalance: &bestgresv1.RebalanceStatus{State: "failed"},
 		},
 	}
-	c, _ := newFakeClient(t, cluster, sharded,
+	snapshot := func(name string, phase bestgresv1.BackupPhase, at int64) *bestgresv1.BGBackup {
+		b := backup(name, phase, at)
+		b.Spec.Type = bestgresv1.BackupSnapshot
+		return b
+	}
+	c, _ := newFakeClient(t, cluster, sharded, snapshot("good-snapshot", bestgresv1.BackupCompleted, 5000), snapshot("bad-snapshot", bestgresv1.BackupFailed, 4000),
 		backup("old", bestgresv1.BackupFailed, 1000), backup("good", bestgresv1.BackupCompleted, 2000), backup("bad", bestgresv1.BackupFailed, 3000))
 	collector := &ClusterCollector{Client: c, Namespace: testNamespace}
 
@@ -44,6 +49,12 @@ bestgres_cluster_last_backup_failed{bgcluster="db"} 1
 # HELP bestgres_cluster_last_backup_time_seconds When the newest backup completed, as Unix time
 # TYPE bestgres_cluster_last_backup_time_seconds gauge
 bestgres_cluster_last_backup_time_seconds{bgcluster="db"} 2000
+# HELP bestgres_cluster_last_snapshot_failed Whether the latest finished volume snapshot failed. Only for clusters with spec.backup.snapshots.
+# TYPE bestgres_cluster_last_snapshot_failed gauge
+bestgres_cluster_last_snapshot_failed{bgcluster="db"} 0
+# HELP bestgres_cluster_last_snapshot_time_seconds When the newest volume snapshot that can be restored was completed, as Unix time
+# TYPE bestgres_cluster_last_snapshot_time_seconds gauge
+bestgres_cluster_last_snapshot_time_seconds{bgcluster="db"} 5000
 # HELP bestgres_cluster_phase 1 for the current phase of a BGCluster
 # TYPE bestgres_cluster_phase gauge
 bestgres_cluster_phase{bgcluster="db",phase="Creating"} 0
@@ -68,7 +79,8 @@ bestgres_sharded_cluster_rebalance_failed{bgshardedcluster="sh"} 1
 bestgres_sharded_cluster_shards{bgcluster="sh-worker-0",bgshardedcluster="sh"} 32
 `
 	if err := testutil.CollectAndCompare(collector, strings.NewReader(expected), "bestgres_cluster_phase",
-		"bestgres_cluster_last_backup_failed", "bestgres_cluster_last_backup_time_seconds", "bestgres_cluster_wal_archiving", "bestgres_cluster_restorable",
+		"bestgres_cluster_last_backup_failed", "bestgres_cluster_last_backup_time_seconds",
+		"bestgres_cluster_last_snapshot_failed", "bestgres_cluster_last_snapshot_time_seconds", "bestgres_cluster_wal_archiving", "bestgres_cluster_restorable",
 		"bestgres_sharded_cluster_rebalance_failed", "bestgres_sharded_cluster_shards"); err != nil {
 		t.Error(err)
 	}

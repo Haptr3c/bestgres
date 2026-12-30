@@ -26,6 +26,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == pgbackrest.StandbyWALGetArgument {
 		os.Exit(controller.RunStandbyWALGet(os.Args[2:]))
 	}
+	// So does Patroni
+	if len(os.Args) > 1 && os.Args[1] == pgbackrest.SnapshotRestoreArgument {
+		os.Exit(controller.RunSnapshotRestore())
+	}
 	// pg_upgrade calls us under this name in images without coreutils
 	if filepath.Base(os.Args[0]) == "cp" {
 		os.Exit(job.Copy(os.Args[1:]))

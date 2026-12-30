@@ -133,6 +133,7 @@ func RunController() {
 	}
 
 	go runBackupLoop(c, bgCluster.Name)
+	go runSnapshotLoop(c, bgCluster.Name)
 
 	// The container lives as long as its main process
 	select {}

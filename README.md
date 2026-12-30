@@ -120,6 +120,12 @@ To remove everything again, see [Uninstall](docs/install.md#uninstall).
 | [Node drain protection](docs/operations.md#node-drains-and-kubernetes-upgrades) | Drains stop one instance at a time |
 | [FIPS 140-3 mode](docs/fips.md) | Images that use validated cryptographic modules, with documented exceptions |
 
+**On `main`, for the next release:**
+
+| | |
+|---|---|
+| [Volume snapshots](docs/backup.md#volume-snapshots-for-large-databases) | Back up and restore very large databases without copying them to and from S3, still to any moment |
+
 ## Documentation
 
 - **Get started:** [install, configure and upgrade](docs/install.md), including air-gapped clusters, and [examples](examples)

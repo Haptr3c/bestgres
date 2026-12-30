@@ -95,6 +95,9 @@ jobs:
           - {test: backup-locked}
           - {test: backup-sharded, database: app}
           - {test: backup-sharded, database: postgres}
+          - {test: snapshot, snapshots: true}
+          - {test: backup-sharded, database: app, snapshots: true}
+          - {test: backup-sharded, database: postgres, snapshots: true}
           - {test: restore-drill}
           - {test: restore-drill-sharded, database: app}
           - {test: restore-drill-sharded, database: postgres}
@@ -146,8 +149,12 @@ jobs:
         run: |
           helm install bestgres-operator go/deploy/helm/bestgres-operator --set image.repository=docker.io/bestgres/operator,image.tag=e2e,fips=${{ matrix.fips && 'true' || 'false' }}
           kubectl rollout status deployment/bestgres-operator --timeout=120s
+      - name: Install a storage driver with snapshots
+        if: matrix.snapshots
+        run: test/e2e/snapshot-driver.sh
       - run: test/e2e/${{ matrix.test }}.sh
         env:
+          SNAPSHOTS: ${{ matrix.snapshots }}
           DATABASE: ${{ matrix.database }}
       - name: Diagnostics
         if: failure()

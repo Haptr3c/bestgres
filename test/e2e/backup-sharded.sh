@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end test of restoring a whole sharded cluster to one restore point, while its source keeps
-# running. See backup-lib.sh for what it needs.
+# running. See backup-lib.sh for what it needs. With SNAPSHOTS=true it restores from volume snapshots, which
+# need the storage from snapshot-driver.sh.
 set -euo pipefail
 
+SNAPSHOTS="${SNAPSHOTS:-false}"
+[[ "$SNAPSHOTS" == true ]] && STORAGE_CLASS="${STORAGE_CLASS:-csi-hostpath-sc}"
 source "$(dirname "$0")/backup-lib.sh"
 
 # Database that Citus runs in. The default one is special, because Patroni sets passwords there.
@@ -10,7 +13,7 @@ DATABASE="${DATABASE:-app}"
 
 # sharded <name> <shards> <worker instances> <extra spec, as a YAML flow map body>
 sharded() {
-  local member="volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}, image: {tag: \"$POSTGRES_IMAGE\"}, backup: {repository: $(repository)}"
+  local member="volumeSpec: {persistentVolumeSize: 1Gi, storageClass: $STORAGE_CLASS}, image: {tag: \"$POSTGRES_IMAGE\"}, backup: {repository: $(repository)$([[ "$SNAPSHOTS" == true ]] && echo ", snapshots: {}")}"
   kubectl apply -f - <<YAML
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
@@ -64,6 +67,13 @@ kubectl exec "$(primary shop-coordinator)" -- sh -c \
   "while psql -U postgres -d $DATABASE -v ON_ERROR_STOP=1 -qc 'UPDATE counters SET n = n + 1'; do :; done" >/dev/null 2>&1 &
 writer=$!
 sleep 5
+if [[ "$SNAPSHOTS" == true ]]; then
+  # One after the other, so every member's data is from another moment
+  for member in shop-worker-1 shop-coordinator shop-worker-0; do
+    backup "$member-snapshot" "$member" snapshot
+    wait_for 240 Completed field bgbackup "$member-snapshot" '{.status.phase}'
+  done
+fi
 at_least="$(app shop-coordinator "SELECT max(n) FROM counters")"
 restore_point manual shop
 wait_for 120 Completed phase manual
@@ -72,8 +82,11 @@ at_most="$(app shop-coordinator "SELECT max(n) FROM counters")"
 echo "The restore point is between update $at_least and $at_most"
 
 step "Restore next to the running source, with an extra worker"
-restore="$(field bgrestorepoint manual '{.status.restore}')"
-[[ "$(field bgrestorepoint manual '{.status.restore.workers[*].targetTimeline}')" == "1 2" ]] || fail "wrong timelines"
+from=restore
+[[ "$SNAPSHOTS" == true ]] && from=restoreFromSnapshots
+restore="$(field bgrestorepoint manual "{.status.$from}")"
+[[ -n "$restore" ]] || fail "the restore point has no $from"
+[[ "$(field bgrestorepoint manual "{.status.$from.workers[*].targetTimeline}")" == "1 2" ]] || fail "wrong timelines"
 sharded copy 3 1 "restore: $restore"
 wait_for 600 Ready field bgshardedcluster copy '{.status.status}'
 wait_for 60 before names copy-coordinator

@@ -113,7 +113,7 @@ func StandbyConfig(spec *bestgresv1.StandbySpec, creds Credentials) (string, err
 // and stay like that until they are promoted.
 func StandbyCreateCommand(sharded bool) string {
 	if sharded {
-		return sourceCommand("--type=standby " + strings.Join(citusFence, " ") + " restore")
+		return sourceCommand("--type=standby " + quoteArguments(citusFence) + " restore")
 	}
 	return sourceCommand("--type=none restore")
 }
@@ -142,7 +142,7 @@ const CitusFenceMarker = "sslrootcert=/bestgres-restoring"
 // Addresses that do not answer would take 30 seconds each, and Citus can hold locks meanwhile that
 // removing them needs.
 var citusFence = []string{
-	`"--recovery-option=citus.node_conninfo=sslmode=verify-ca ` + CitusFenceMarker + `"`,
+	"--recovery-option=citus.node_conninfo=sslmode=verify-ca " + CitusFenceMarker,
 	"--recovery-option=citus.enable_ddl_propagation=off",
 	"--recovery-option=citus.node_connection_timeout=1000",
 }
@@ -164,6 +164,9 @@ var drillFence = []string{
 // blocked. post_init.py in the database image removes the old addresses, and the controller in the
 // pod lifts the block when Patroni is done.
 func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
+	if spec.Snapshot != nil {
+		return "/app/controller " + SnapshotRestoreArgument
+	}
 	args := []string{"pgbackrest", "--config=" + RestoreConfigPath, "--stanza=" + Stanza}
 	if sharded {
 		args = append(args, citusFence...)
@@ -174,13 +177,10 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	if spec.BackupLabel != "" {
 		args = append(args, "--set="+spec.BackupLabel)
 	}
-	if spec.RepositoryTime != nil {
-		// pgBackRest wants the repository to be named with it, and passes both on to restore_command
-		args = append(args, "--repo=1", `"--repo-target-time=`+formatTime(spec.RepositoryTime)+`"`)
-	}
+	args = append(args, repositoryTime(spec)...)
 	switch {
 	case spec.TargetTime != nil:
-		args = append(args, "--type=time", `"--target=`+formatTime(spec.TargetTime)+`"`)
+		args = append(args, "--type=time", "--target="+formatTime(spec.TargetTime))
 	case spec.TargetName != "":
 		args = append(args, "--type=name", "--target="+spec.TargetName)
 	case spec.TargetLSN != "":
@@ -192,7 +192,63 @@ func RestoreCommand(spec *bestgresv1.RestoreSpec, sharded, drill bool) string {
 	if spec.TargetTimeline != 0 {
 		args = append(args, fmt.Sprintf("--target-timeline=%d", spec.TargetTimeline))
 	}
-	return strings.Join(append(args, "restore"), " ")
+	return quoteArguments(append(args, "restore"))
+}
+
+// SnapshotRestoreArgument makes the controller binary put the data of a volume snapshot in place, where
+// pgBackRest would otherwise copy a backup to.
+const SnapshotRestoreArgument = "restore-snapshot"
+
+// RecoverySettings are the PostgreSQL settings with which a volume snapshot recovers. pgBackRest writes the
+// same ones itself when it restores a backup.
+func RecoverySettings(spec *bestgresv1.RestoreSpec, sharded bool) [][2]string {
+	get := append([]string{"pgbackrest", "--config=" + RestoreConfigPath}, repositoryTime(spec)...)
+	settings := [][2]string{
+		{"restore_command", quoteArguments(append(get, "--stanza="+Stanza)) + ` archive-get %f "%p"`},
+	}
+	if sharded {
+		for _, option := range citusFence {
+			name, value, _ := strings.Cut(strings.TrimPrefix(option, "--recovery-option="), "=")
+			settings = append(settings, [2]string{name, value})
+		}
+	}
+	switch {
+	case spec.TargetTime != nil:
+		settings = append(settings, [2]string{"recovery_target_time", formatTime(spec.TargetTime)})
+	case spec.TargetName != "":
+		settings = append(settings, [2]string{"recovery_target_name", spec.TargetName})
+	case spec.TargetLSN != "":
+		settings = append(settings, [2]string{"recovery_target_lsn", spec.TargetLSN})
+	}
+	if spec.TargetTime != nil || spec.TargetName != "" || spec.TargetLSN != "" {
+		settings = append(settings, [2]string{"recovery_target_action", "promote"})
+	}
+	timeline := "latest"
+	if spec.TargetTimeline != 0 {
+		timeline = fmt.Sprint(spec.TargetTimeline)
+	}
+	return append(settings, [2]string{"recovery_target_timeline", timeline})
+}
+
+// repositoryTime are the options to read the repository as it was before. pgBackRest wants the repository
+// to be named with it, and passes both on to restore_command.
+func repositoryTime(spec *bestgresv1.RestoreSpec) []string {
+	if spec.RepositoryTime == nil {
+		return nil
+	}
+	return []string{"--repo=1", "--repo-target-time=" + formatTime(spec.RepositoryTime)}
+}
+
+// quoteArguments joins arguments to a command. None of them has quotes itself.
+func quoteArguments(args []string) string {
+	quoted := []string{}
+	for _, arg := range args {
+		if strings.Contains(arg, " ") {
+			arg = `"` + arg + `"`
+		}
+		quoted = append(quoted, arg)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func formatTime(t *metav1.Time) string {
@@ -304,7 +360,11 @@ func WALArchived(file, last string) (bool, error) {
 	if len(last) < walNameLength {
 		return false, nil
 	}
-	if last[:WALTimelineLength] != file[:WALTimelineLength] || strings.HasSuffix(last, ".partial") {
+	if last[:WALTimelineLength] < file[:WALTimelineLength] {
+		// The file is from right after a failover, and the last one still from before it
+		return false, nil
+	}
+	if last[:WALTimelineLength] > file[:WALTimelineLength] || strings.HasSuffix(last, ".partial") {
 		// The old primary may have been lost before it archived the file
 		return false, fmt.Errorf("there was a failover")
 	}

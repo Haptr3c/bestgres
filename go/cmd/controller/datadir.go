@@ -40,6 +40,8 @@ type dataDirectory struct {
 	// creator is true for the only pod that can create the database. All pods start at once, so the
 	// others have to wait until it did.
 	creator bool
+	// snapshot is only set for a cluster that is restored from a volume snapshot
+	snapshot *snapshotRestore
 }
 
 func newDataDirectory(c client.Client, bgCluster *bestgresv1.BGCluster) *dataDirectory {
@@ -53,11 +55,17 @@ func newDataDirectory(c client.Client, bgCluster *bestgresv1.BGCluster) *dataDir
 		data:    filepath.Join(os.Getenv("PGROOT"), "data"),
 		config:  types.NamespacedName{Name: config + "-config", Namespace: namespace},
 		creator: strings.HasSuffix(podName, "-0"),
+		snapshot: newSnapshotRestore(bgCluster),
 	}
 }
 
 // prepare must be called before Patroni starts. It fails while this pod has to wait for the database.
 func (d *dataDirectory) prepare(ctx context.Context) error {
+	if d.snapshot != nil {
+		if prepared, err := d.prepareSnapshot(ctx); err != nil || prepared {
+			return err
+		}
+	}
 	interrupted, err := exists(d.marker)
 	if err != nil {
 		return err
@@ -93,7 +101,7 @@ func (d *dataDirectory) prepare(ctx context.Context) error {
 	}
 	log.Println("The container stopped before its database was complete, starting over")
 	// Patroni renames the directory to the second one after a failure that it noticed
-	for _, path := range []string{d.data, d.data + ".failed"} {
+	for _, path := range []string{d.data, d.data + failedSuffix} {
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}
@@ -101,7 +109,11 @@ func (d *dataDirectory) prepare(ctx context.Context) error {
 	if initialized {
 		return nil
 	}
-	// Otherwise Patroni waits for whoever was creating the database
+	return d.resetPatroni(ctx)
+}
+
+// resetPatroni makes Patroni create the database again. Otherwise it waits for whoever was doing that.
+func (d *dataDirectory) resetPatroni(ctx context.Context) error {
 	config := &corev1.ConfigMap{}
 	config.Name, config.Namespace = d.config.Name, d.config.Namespace
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+initializeAnnotation+`":null}}}`))
@@ -150,18 +162,7 @@ func (d *dataDirectory) initialized(ctx context.Context) (bool, error) {
 
 // mark writes the marker to disk before anything else happens, so that it survives a node failure.
 func (d *dataDirectory) mark() error {
-	file, err := os.Create(d.marker)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
-		return err
-	}
-	directory, err := os.Open(filepath.Dir(d.marker))
-	if err != nil {
-		return err
-	}
-	return errors.Join(directory.Sync(), directory.Close())
+	return writeDurably(d.marker, "")
 }
 
 func exists(path string) (bool, error) {

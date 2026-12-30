@@ -97,3 +97,39 @@ func TestDrillsDoNotActForTheirSource(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotRecoversLikeABackup(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 1, 2, 5, 4, 5, 0, time.FixedZone("", 2*3600)))
+	snapshot := &bestgresv1.SnapshotSource{Name: "s"}
+	const get = `restore_command=pgbackrest --config=/etc/pgbackrest/restore.conf --stanza=db archive-get %f "%p"`
+	for want, spec := range map[string]bestgresv1.RestoreSpec{
+		get + "|recovery_target_timeline=latest": {},
+		get + "|recovery_target_time=2026-01-02 03:04:05+00|recovery_target_action=promote|recovery_target_timeline=latest": {TargetTime: &at},
+		get + "|recovery_target_name=n|recovery_target_action=promote|recovery_target_timeline=2":                           {TargetName: "n", TargetTimeline: 2},
+		get + "|recovery_target_lsn=0/1|recovery_target_action=promote|recovery_target_timeline=latest":                     {TargetLSN: "0/1"},
+		strings.Replace(get, " --stanza", ` --repo=1 "--repo-target-time=2026-01-02 03:04:05+00" --stanza`, 1) + "|recovery_target_timeline=latest": {
+			RepositoryTime: &at},
+	} {
+		spec.Snapshot = snapshot
+		settings := []string{}
+		for _, setting := range RecoverySettings(&spec, false) {
+			settings = append(settings, setting[0]+"="+setting[1])
+		}
+		if got := strings.Join(settings, "|"); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+		if command := RestoreCommand(&spec, false, false); command != "/app/controller restore-snapshot" {
+			t.Errorf("command: %s", command)
+		}
+	}
+
+	// Members of a sharded cluster must not talk to the nodes of their source, however they are restored
+	fence := map[string]string{}
+	for _, setting := range RecoverySettings(&bestgresv1.RestoreSpec{Snapshot: snapshot}, true) {
+		fence[setting[0]] = setting[1]
+	}
+	command := RestoreCommand(&bestgresv1.RestoreSpec{}, true, false)
+	if fence["citus.node_conninfo"] == "" || !strings.Contains(command, "--recovery-option=citus.node_conninfo="+fence["citus.node_conninfo"]) {
+		t.Errorf("settings %v, command %s", fence, command)
+	}
+}

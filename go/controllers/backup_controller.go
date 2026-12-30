@@ -227,7 +227,8 @@ func (r *BackupReconciler) reconcileSchedules(ctx context.Context, bgCluster *be
 	}
 	hasBackup := false
 	for i := range backups.Items {
-		hasBackup = hasBackup || backups.Items[i].BelongsTo(bgCluster)
+		// A snapshot is no replacement for the first backup in the repository
+		hasBackup = hasBackup || backups.Items[i].Spec.Type != bestgresv1.BackupSnapshot && backups.Items[i].BelongsTo(bgCluster)
 	}
 	if !hasBackup {
 		if err := r.createBackup(ctx, bgCluster, bgCluster.Name+"-initial", bestgresv1.BackupFull); err != nil {
@@ -240,6 +241,9 @@ func (r *BackupReconciler) reconcileSchedules(ctx context.Context, bgCluster *be
 		schedule, err := cron.ParseStandard(s.Cron)
 		if err != nil {
 			return 0, fmt.Errorf("invalid backup schedule %q: %w", s.Cron, err)
+		}
+		if s.Type == bestgresv1.BackupSnapshot && bgCluster.Spec.Backup.Snapshots == nil {
+			return 0, fmt.Errorf("the backup schedule %q takes snapshots, which needs backup.snapshots", s.Cron)
 		}
 		if due := lastDue(schedule, now); hasBackup && due.After(bgCluster.CreationTimestamp.Time) {
 			name := fmt.Sprintf("%s-%s-%s", bgCluster.Name, s.Type, due.Format("200601021504"))

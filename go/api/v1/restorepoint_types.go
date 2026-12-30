@@ -67,6 +67,9 @@ type BGRestorePointStatus struct {
 	Message string `json:"message,omitempty"`
 	// Use this as spec.restore of a new BGShardedCluster
 	Restore *ShardedRestoreSpec `json:"restore,omitempty"`
+	// The same, but from volume snapshots, which is faster. Only while every member has one from before
+	// the restore point.
+	RestoreFromSnapshots *ShardedRestoreSpec `json:"restoreFromSnapshots,omitempty"`
 }
 
 // +kubebuilder:object:root=true
