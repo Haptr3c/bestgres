@@ -276,6 +276,18 @@ func setup(target string, sharded bool) error {
 		return err
 	}
 	ctx := context.Background()
+	if sharded {
+		// Citus refuses to change distributed tables until every node knows the new address of an instance that
+		// was replaced. It tells them by itself, in up to about two minutes, see docs/sharding.md.
+		for start, synced := time.Now(), false; !synced; time.Sleep(time.Second) {
+			if err := conn.QueryRow(ctx, "SELECT coalesce(bool_and(metadatasynced), true) FROM pg_dist_node WHERE hasmetadata").Scan(&synced); err != nil {
+				return err
+			}
+			if !synced && time.Since(start) > 3*time.Minute {
+				return errors.New("Citus did not tell its nodes about a new address for 3 minutes")
+			}
+		}
+	}
 	if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS failure_lists"); err != nil {
 		return err
 	}
