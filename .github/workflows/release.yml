@@ -53,6 +53,9 @@ jobs:
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -73,6 +76,15 @@ jobs:
           # The chart adds -fips to both tags, so the database image needs that tag as well
           database=$(sed -n 's/^databaseImage: //p' "$CHART_DIR/values.yaml")
           docker buildx imagetools inspect "$database-fips" > /dev/null
+      - name: Check that the database images are signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          database=$(sed -n 's/^databaseImage: //p' "$CHART_DIR/values.yaml")
+          for suffix in '' -fips; do
+            images/verify.sh "$database$suffix" image.yml
+          done
       - name: Scan and write the SBOM
         run: |
           set -o pipefail
