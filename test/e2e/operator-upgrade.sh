@@ -15,6 +15,8 @@ CLIENT_IMAGE="${CLIENT_IMAGE:-docker.io/library/postgres:18}"
 DATABASE_IMAGE="$(helm show values "$CHART" | sed -n 's/^databaseImage: //p')"
 OLD_DATABASE_IMAGE="$(helm show values "$PUBLISHED" --version "$FROM_VERSION" | sed -n 's/^databaseImage: //p')"
 PODS=10 # of all clusters
+# 0.3.0 had no required TLS, no network policies and no login for Patroni's API
+[[ "$FROM_VERSION" == 0.3.* ]] && before_tls=yes || before_tls=
 POSTGRES_IMAGE="$DATABASE_IMAGE"
 . test/e2e/backup-lib.sh
 
@@ -36,7 +38,7 @@ patroni_encrypts() { # the pods whose Patroni uses TLS. Reading takes a password
   local pod count=0 expected
   for pod in $(database_pods '{.metadata.name}'); do
     expected="provide credentials"
-    [[ "$pod" != legacy-* ]] || expected='"state": "running"'
+    [[ "$pod" != legacy-* || -z "$before_tls" ]] || expected='"state": "running"'
     [[ "$(kubectl get --raw "/api/v1/namespaces/default/pods/https:$pod:8009/proxy/patroni" 2>&1 || true)" != *"$expected"* ]] || count=$((count + 1))
   done
   echo "$count"
@@ -74,7 +76,14 @@ check() { # <writer> <host> <password> [<table>]
 }
 
 step "Install version $FROM_VERSION"
-helm install bestgres-operator "$PUBLISHED" --version "$FROM_VERSION" --wait --timeout 5m
+allow_apps="$(cat <<YAML
+networkPolicy:
+  clients:
+    - podSelector: {}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: apps}}
+YAML
+)"
+helm install bestgres-operator "$PUBLISHED" --version "$FROM_VERSION" --wait --timeout 5m -f - <<<"$allow_apps"
 kubectl run client --image="$CLIENT_IMAGE" --restart=Never --command -- sleep infinity
 start_storage
 kubectl apply -f - <<YAML
@@ -94,6 +103,7 @@ spec:
   instances: 2
   volumeSpec: {persistentVolumeSize: 1Gi}
   image: {tag: "$OLD_DATABASE_IMAGE"}
+  ${before_tls:+# }tls: {mode: optional}
 ---
 apiVersion: bestgres.io/v1
 kind: BGShardedCluster
@@ -139,12 +149,7 @@ query="$(sed -n '/^SELECT usename.*NOT ssl;$/p' docs/tls.md)"
 step "Upgrade the way docs/install.md says, and allow the application that does not encrypt"
 helm show crds "$CHART" | kubectl apply --server-side --force-conflicts -f -
 kubectl patch bgcluster legacy --type merge -p '{"spec": {"tls": {"mode": "optional"}}}'
-helm upgrade bestgres-operator "$CHART" --wait --timeout 5m --reset-then-reuse-values -f - <<YAML
-networkPolicy:
-  clients:
-    - podSelector: {}
-    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: apps}}
-YAML
+helm upgrade bestgres-operator "$CHART" --wait --timeout 5m --reset-then-reuse-values -f - <<<"$allow_apps"
 wait_for 1500 "$PODS" new_pods
 wait_for 600 "True True True" all_ready
 [[ "$(database_pods '{.metadata.uid}' | wc -l)" == "$PODS" ]] || fail "expected $PODS pods after the upgrade"
@@ -157,7 +162,7 @@ refuses_plaintext ha "$HA_PASSWORD"
 refuses_plaintext sh-coordinator "$SH_PASSWORD"
 [[ "$(sql legacy "$LEGACY_PASSWORD" "SELECT 'ok'" disable)" == ok ]] || fail "legacy refuses connections without encryption"
 
-step "Patroni starts to encrypt about 5 minutes later, without another restart"
+step "Patroni encrypts, after an upgrade from 0.3.0 about 5 minutes later, without another restart"
 wait_for 600 "$PODS" patroni_encrypts
 sleep 30
 wait_for 60 "True True True" all_ready

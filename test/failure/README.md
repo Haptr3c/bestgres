@@ -94,7 +94,7 @@ chart of a version, each on a kind cluster of its own. It takes about 6 hours. A
 
 ### Release 0.4.0, 2026-12-30
 
-Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code that becomes 0.4.1.
+Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code that became 0.4.1.
 
 | Part | 0.4.0: faults, confirmed writes | Result | Fixed: faults, confirmed writes | Result |
 |---|---|---|---|---|
@@ -116,6 +116,7 @@ Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code th
 | `soak` | 77, 827,995 | an instance stayed down | 197, 2,421,404 | passed until the test itself failed after 4.5 hours |
 | `vault-soak` | 24, 312,480 | an instance stayed down | 217, 2,685,375 | passed |
 | `fips-soak` | 39, 555,731 | an instance stayed down | 193, 2,639,373 | passed, see below |
+| `sharded-soak` | 2, 13,696 | an instance stayed down | 398 in two runs, 2,892,356 | passed |
 
 There were never two primaries. The four causes, all fixed after 0.4.0:
 

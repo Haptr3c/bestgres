@@ -218,10 +218,14 @@ jobs:
         if: failure()
         run: test/e2e/diagnostics.sh bestgres
 
-  # From the published version, with its published images, to this one
+  # From published versions, with their published images, to this one
   e2e-operator-upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ["0.3.0", "0.4.0"]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -234,6 +238,7 @@ jobs:
       - run: test/e2e/operator-upgrade.sh
         env:
           CHART: bestgres-operator-99.0.0.tgz
+          FROM_VERSION: ${{ matrix.from }}
       - name: Diagnostics
         if: failure()
         run: test/e2e/diagnostics.sh default
