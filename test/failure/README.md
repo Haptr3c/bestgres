@@ -91,7 +91,44 @@ chart of a version, each on a kind cluster of its own. It takes about 6 hours. A
 
 ## Results
 
-On a kind cluster on one machine, 2026-12-25. Every fault ran for about a minute with 16 clients.
+### Release 0.4.0, 2026-12-30
+
+Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code that becomes 0.4.1.
+
+| Part | 0.4.0: faults, confirmed writes | Result | Fixed: faults, confirmed writes | Result |
+|---|---|---|---|---|
+| `synchronous` | 36, 176,479 | passed | | |
+| `strict` | 36, 189,347 | passed | | |
+| `asynchronous` | 6, 33,090 | passed | | |
+| `api` | 18, 420,642 | passed | | |
+| `power` | 48, 286,334 | passed | | |
+| `power-strict` | 48, 295,780 | passed | | |
+| `disk` | | an instance stayed down | 36, 518,567 | passed |
+| `secure` | | an instance stayed down | 81, 1,274,133 | passed |
+| `vault` | | an instance stayed down | 48, 1,539,075 | passed |
+| `fips` | | an instance stayed down | 63, 699,920 | passed |
+| `sharded-coordinator` | 36, 128,532 | passed | 36, 181,384 | passed |
+| `sharded-worker` | about 142,000 writes | **1 confirmed write lost** | 42, 196,456 | passed |
+| `sharded-secure` | | not run | 48, 629,186 | passed |
+| `sharded-storage` | | not run | 51, 306,702 | passed |
+| `steady` | 5 hours without faults, 9,008,867 | passed, no leak | | |
+| `soak` | 77, 827,995 | an instance stayed down | 197, 2,421,404 | passed until the test itself failed after 4.5 hours |
+
+There were never two primaries. The four causes, all fixed after 0.4.0:
+
+- After a password change around a failover, the old primary asked itself for its timeline with the new password, which its data did
+  not know. So it never rejoined.
+- `pg_rewind` failed halfway on a full disk, and that data can neither start nor be rewound again. The instance now copies the new primary.
+- PostgreSQL once hung while it stopped before `pg_rewind`. This was seen once and never again. There is now a limit of 60 seconds,
+  which no test has proven.
+- Citus asked a worker that had just become a standby for its open transactions, saw none, and threw away the record that they were
+  committed. `images/postgres/tests/citus-recovery.sh` repeats this in seconds.
+
+In `soak`, the instances started again about 150 times. Their memory, open files and sessions stayed level, and so did those of the operator.
+
+### Before 0.2.0, 2026-12-25
+
+On a kind cluster on one machine. Every fault ran for about a minute with 16 clients.
 
 | Cluster | Mode | Faults | Confirmed writes lost | Half transactions |
 |---|---|---|---|---|
