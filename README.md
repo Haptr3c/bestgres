@@ -116,10 +116,15 @@ To remove everything again, see [Uninstall](docs/install.md#uninstall).
 | [Single sign-on](docs/single-sign-on.md) | Log in with OAuth tokens or client certificates |
 | [Audit logging](docs/audit.md) | Record who read or changed what, with pgAudit |
 | [Tamper-proof backups](docs/backup-protection.md) | S3 Object Lock and KMS |
-| [Volume snapshots](docs/backup.md#volume-snapshots-for-large-databases) | Back up and restore very large databases much faster, still to any moment |
 | [Restore drills](docs/backup.md#restore-drills) | Scheduled restores that check that your backups work |
 | [Node drain protection](docs/operations.md#node-drains-and-kubernetes-upgrades) | Drains stop one instance at a time |
 | [FIPS 140-3 mode](docs/fips.md) | Images that use validated cryptographic modules, with documented exceptions |
+
+**On `main`, for the next release:**
+
+| | |
+|---|---|
+| [Volume snapshots](docs/backup.md#volume-snapshots-for-large-databases) | Back up and restore very large databases without copying them to and from S3, still to any moment |
 
 ## Documentation
 
