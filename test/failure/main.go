@@ -55,7 +55,9 @@ func main() {
 	case args[0] == "history":
 		err = printHistory()
 	case args[0] == "dump":
-		err = dump(args[1], *sharded != "")
+		err = dump(args[1], *sharded != "", false)
+	case args[0] == "dump-primary":
+		err = dump(args[1], *sharded != "", true)
 	default:
 		err = fmt.Errorf("unknown command %q", args[0])
 	}

@@ -321,8 +321,9 @@ func ping(target string) error {
 	return err
 }
 
-// dump prints every list of the primary. A replica may lack the last writes, see setup for how one could answer.
-func dump(target string, sharded bool) error {
+// dump prints every list of a server. With primary it refuses to read from a replica, which may lack the last
+// writes. See setup for how one could answer.
+func dump(target string, sharded, primary bool) error {
 	conn, err := connect(target)
 	if err != nil {
 		return err
@@ -331,7 +332,7 @@ func dump(target string, sharded bool) error {
 	if err := conn.QueryRow(context.Background(), "SELECT pg_is_in_recovery()").Scan(&replica); err != nil {
 		return err
 	}
-	if replica {
+	if primary && replica {
 		return fmt.Errorf("a replica answered")
 	}
 	if sharded {

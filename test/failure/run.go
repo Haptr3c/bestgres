@@ -394,7 +394,7 @@ func attempt(f fault, targets []string) (*Result, error) {
 	}
 	var final string
 	if err := eventually(*recovery, "the end of all transactions", func() (err error) {
-		final, err = inClient("dump", targets[0])
+		final, err = inClient("dump-primary", targets[0])
 		return err
 	}); err != nil {
 		return nil, err
