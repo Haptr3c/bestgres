@@ -1,0 +1,144 @@
+Do not lose a part of a committed distributed transaction when a worker
+restarts as a standby, or when its standby takes over.
+
+Citus confirms a transaction once it has a commit record on its own node, and
+finishes prepared transactions that a worker still has later. It deletes the
+record when pg_prepared_xacts of the worker does not have the transaction, and
+rolls back prepared transactions that have no record. That goes wrong when the
+worker does not list a transaction that comes back later:
+
+- On a standby the view is empty, also when there are prepared transactions.
+  Patroni restarts a primary as a standby, at the same address, whenever it
+  loses its lease. Citus now skips nodes that are in recovery.
+- A COMMIT PREPARED that is canceled while it waits for synchronous replication
+  is done on the worker, but maybe not on its standbys. Citus now waits for the
+  standbys before it deletes records.
+
+Found with test/failure on 2026-12-30. Citus 14.4.1 and its main branch both
+have these problems on that date.
+
+--- a/src/backend/distributed/transaction/transaction_recovery.c
++++ b/src/backend/distributed/transaction/transaction_recovery.c
+@@ -60,6 +60,8 @@
+ static int RecoverWorkerTransactions(WorkerNode *workerNode,
+ 									 MultiConnection *connection,
+ 									 int32 localGroupId);
++static bool WorkerIsInRecovery(MultiConnection *connection);
++static void WaitUntilWorkerIsReplicated(MultiConnection *connection);
+ static List * PendingWorkerTransactionList(MultiConnection *connection,
+ 										   int32 localGroupId);
+ static bool IsTransactionInProgress(HTAB *activeTransactionNumberSet,
+@@ -242,6 +244,7 @@
+ 	HASH_SEQ_STATUS status;
+ 
+ 	bool recoveryFailed = false;
++	bool workerIsReplicated = false;
+ 
+ 	Assert(connection != NULL);
+ 	if (connection->pgConn == NULL || PQstatus(connection->pgConn) != CONNECTION_OK)
+@@ -252,6 +255,21 @@
+ 		return 0;
+ 	}
+ 
++	/*
++	 * A former primary can come back as a standby at the same address. A standby
++	 * does not show its prepared transactions in pg_prepared_xacts, so we would
++	 * take them for committed and delete their records. They would then be rolled
++	 * back when the node is promoted. A node never goes back into recovery during
++	 * a connection, so it is enough to check this before we ask for the list.
++	 */
++	if (WorkerIsInRecovery(connection))
++	{
++		ereport(WARNING, (errmsg("transaction recovery skips %s:%d, because it is "
++								 "in recovery", nodeName, nodePort)));
++
++		return 0;
++	}
++
+ 	MemoryContext localContext = AllocSetContextCreateInternal(CurrentMemoryContext,
+ 															   "RecoverWorkerTransactions",
+ 															   ALLOCSET_DEFAULT_MINSIZE,
+@@ -495,6 +513,18 @@
+ 			 * transactions that committed at an earlier time, in which case it's
+ 			 * safe delete the recovery record as well.
+ 			 */
++
++			/*
++			 * That is only true on this node, though. A COMMIT PREPARED that was
++			 * canceled while it waited for synchronous replication is done here, but
++			 * a standby that takes over still has the prepared transaction, and needs
++			 * the record. So first wait for the standbys, once for all records.
++			 */
++			if (!workerIsReplicated)
++			{
++				WaitUntilWorkerIsReplicated(connection);
++				workerIsReplicated = true;
++			}
+ 		}
+ 
+ 		simple_heap_delete(pgDistTransaction, &heapTuple->t_self);
+@@ -546,6 +576,64 @@
+ }
+ 
+ 
++/*
++ * WorkerIsInRecovery returns whether the remote node is a standby.
++ */
++static bool
++WorkerIsInRecovery(MultiConnection *connection)
++{
++	bool raiseInterrupts = true;
++
++	int querySent = SendRemoteCommand(connection, "SELECT pg_catalog.pg_is_in_recovery()");
++	if (querySent == 0)
++	{
++		ReportConnectionError(connection, ERROR);
++	}
++
++	PGresult *result = GetRemoteCommandResult(connection, raiseInterrupts);
++	if (!IsResponseOK(result))
++	{
++		ReportResultError(connection, result, ERROR);
++	}
++
++	bool inRecovery = PQntuples(result) != 1 || strcmp(PQgetvalue(result, 0, 0), "f") != 0;
++
++	PQclear(result);
++	ForgetResults(connection);
++
++	return inRecovery;
++}
++
++
++/*
++ * WaitUntilWorkerIsReplicated returns when the synchronous standbys of the remote
++ * node have everything that the node committed before. It commits a message that
++ * does nothing, because only a transaction that wrote something waits for them.
++ */
++static void
++WaitUntilWorkerIsReplicated(MultiConnection *connection)
++{
++	bool raiseInterrupts = true;
++
++	int querySent = SendRemoteCommand(connection,
++									  "SELECT pg_catalog.pg_logical_emit_message("
++									  "true, 'citus recovery', '')");
++	if (querySent == 0)
++	{
++		ReportConnectionError(connection, ERROR);
++	}
++
++	PGresult *result = GetRemoteCommandResult(connection, raiseInterrupts);
++	if (!IsResponseOK(result))
++	{
++		ReportResultError(connection, result, ERROR);
++	}
++
++	PQclear(result);
++	ForgetResults(connection);
++}
++
++
+ /*
+  * PendingWorkerTransactionList returns a list of pending prepared
+  * transactions on a remote node that were started by the node with the given

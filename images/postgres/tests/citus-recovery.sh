@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: citus-recovery.sh <image>
 #
-# Checks that Citus finishes a committed transaction on a worker that was a standby for a while. Patroni
-# restarts a primary as a standby when it loses its lease. See patches/citus-keep-commit-records-of-standbys.patch.
+# Checks that Citus finishes a committed transaction on a worker that was a standby for a while, or whose
+# standby takes over. See patches/citus-keep-commit-records.patch.
 set -euo pipefail
 
 docker run --rm --network none --tmpfs /tmp:mode=1777 --tmpfs /run/postgresql:uid=999,gid=999 \
@@ -60,4 +60,26 @@ sql(coordinator, "SELECT recover_prepared_transactions()")
 rows = sql(worker, "SELECT count(*) FROM t")
 if rows != "1" or sql(worker, "SELECT count(*) FROM pg_prepared_xacts") != "0":
     sys.exit("FAILED: Citus rolled back a part of a committed transaction")
+
+print("=== The worker commits, but no standby has that yet when recovery runs")
+record = "SELECT count(*) FROM pg_dist_transaction WHERE gid = $$citus_0_1234568_1_0$$"
+sql(worker, "BEGIN", "INSERT INTO t VALUES (2)", "PREPARE TRANSACTION $$citus_0_1234568_1_0$$")
+sql(coordinator, f"INSERT INTO pg_dist_transaction (groupid, gid) SELECT groupid, $$citus_0_1234568_1_0$$ FROM pg_dist_node WHERE nodeport = {worker}")
+sql(worker, "ALTER SYSTEM SET synchronous_standby_names = missing", "SELECT pg_reload_conf()")
+time.sleep(1)
+commit = subprocess.Popen(["psql", "-h", "/run/postgresql", "-p", str(worker), "-U", "postgres", "-c", "COMMIT PREPARED $$citus_0_1234568_1_0$$"])
+time.sleep(1)
+sql(worker, "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE wait_event = $$SyncRep$$")
+commit.wait(10)
+assert sql(worker, "SELECT count(*) FROM pg_prepared_xacts") == "0"
+recovery = subprocess.Popen(["psql", "-h", "/run/postgresql", "-p", str(coordinator), "-U", "postgres", "-c", "SELECT recover_prepared_transactions()"])
+time.sleep(3)
+if recovery.poll() is not None or sql(coordinator, record) != "1":
+    sys.exit("FAILED: Citus forgot a commit that a standby of the worker may not have")
+
+print("=== The standby has it")
+sql(worker, "ALTER SYSTEM RESET synchronous_standby_names", "SELECT pg_reload_conf()")
+recovery.wait(10)
+if sql(coordinator, record) != "0":
+    sys.exit("FAILED: Citus keeps the record of a finished commit")
 print("Passed")'
