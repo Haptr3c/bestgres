@@ -42,7 +42,7 @@ because ConfigMaps hold something confidential, put clusters in different namesp
 Helm does not update CRDs, so apply them first:
 
 ```bash
-version=0.4.0
+version=0.4.1
 kubectl apply --server-side --force-conflicts -f https://github.com/Haptr3c/bestgres/releases/download/v$version/crds.yaml
 helm upgrade bestgres-operator oci://ghcr.io/haptr3c/bestgres/charts/bestgres-operator -n bestgres --version $version
 ```
@@ -93,7 +93,7 @@ helm install bestgres-operator oci://registry.example.com/charts/bestgres-operat
 The images and the chart carry a signed statement that ties them to the commit and workflow that built them:
 
 ```bash
-gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.4.0 --repo Haptr3c/bestgres
+gh attestation verify oci://ghcr.io/haptr3c/bestgres/operator:0.4.1 --repo Haptr3c/bestgres
 ```
 
 The same works for the database image, `postgres`, and the extension images, `pgvector` and `postgis`, if they were

@@ -126,7 +126,7 @@ To remove everything again, see [Uninstall](docs/install.md#uninstall).
 - **Run it:** the guides linked under [Features](#features)
 - **Go deeper:** [measured speed at 1 and 2 TB](docs/scale.md), [the database image](images/postgres/README.md), [recovery tests](docs/recovery-tests.md)
 
-The guides on `main` describe the next release. If you run a released version, read the guides at its tag, such as [v0.4.0](https://github.com/Haptr3c/bestgres/tree/v0.4.0/docs).
+The guides on `main` describe the next release. If you run a released version, read the guides at its tag, such as [v0.4.1](https://github.com/Haptr3c/bestgres/tree/v0.4.1/docs).
 
 ## Project status
 
