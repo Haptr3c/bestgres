@@ -113,6 +113,7 @@ Run with `release.sh` on kind clusters in GitHub Actions. "Fixed" is the code th
 | `sharded-storage` | | not run | 51, 306,702 | passed |
 | `steady` | 5 hours without faults, 9,008,867 | passed, no leak | | |
 | `soak` | 77, 827,995 | an instance stayed down | 197, 2,421,404 | passed until the test itself failed after 4.5 hours |
+| `vault-soak` | 24, 312,480 | an instance stayed down | 217, 2,685,375 | passed |
 
 There were never two primaries. The four causes, all fixed after 0.4.0:
 
@@ -124,7 +125,7 @@ There were never two primaries. The four causes, all fixed after 0.4.0:
 - Citus asked a worker that had just become a standby for its open transactions, saw none, and threw away the record that they were
   committed. `images/postgres/tests/citus-recovery.sh` repeats this in seconds.
 
-In `soak`, the instances started again about 150 times. Their memory, open files and sessions stayed level, and so did those of the operator.
+In each of these long runs, the instances started again about 150 times. Their memory, open files and sessions stayed level, and so did those of the operator.
 
 ### Before 0.2.0, 2026-12-25
 

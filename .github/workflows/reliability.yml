@@ -3,9 +3,6 @@ name: Reliability of a release
 # Breaks a published release in every way that test/failure knows, for hours. CI only runs a short part of
 # this for each change. Start it after a release, and before you call that release reliable.
 on:
-  push: # TEMPORARY, only until this workflow is on main
-    branches: [claude/project-thread-v8i3xa]
-    paths: [test/failure/run-now.json]
   workflow_dispatch:
     inputs:
       version:
@@ -24,10 +21,8 @@ jobs:
   parts:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.choose.outputs.version }}
       parts: ${{ steps.choose.outputs.parts }}
     steps:
-      - uses: actions/checkout@v4 # TEMPORARY
       - id: choose
         env:
           PARTS: ${{ inputs.parts }}
@@ -35,9 +30,7 @@ jobs:
             ["synchronous", "strict", "asynchronous", "api", "sharded-worker", "sharded-coordinator", "sharded-secure",
             "secure", "vault", "fips", "power", "power-strict", "disk", "sharded-storage",
             "soak", "fips-soak", "vault-soak", "sharded-soak", "steady"]
-        run: |
-          echo "parts=$(jq -c . <<<"${PARTS:-$(jq -c .parts test/failure/run-now.json)}")" >> "$GITHUB_OUTPUT"
-          echo "version=$(jq -r .version test/failure/run-now.json)" >> "$GITHUB_OUTPUT"
+        run: echo "parts=$(jq -c . <<<"${PARTS:-$ALL}")" >> "$GITHUB_OUTPUT"
 
   break:
     needs: parts
@@ -66,8 +59,8 @@ jobs:
         run: test/failure/release.sh "$PART"
         env:
           PART: ${{ matrix.part }}
-          VERSION: ${{ inputs.version || needs.parts.outputs.version }}
-          DURATION: ${{ inputs.duration || '5h' }}
+          VERSION: ${{ inputs.version }}
+          DURATION: ${{ inputs.duration }}
           ROUNDS: 3
       - name: Diagnostics
         if: failure() || cancelled()
