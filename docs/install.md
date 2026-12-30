@@ -56,7 +56,11 @@ when that happens. A new major version of PostgreSQL is never used without the t
 
 ### From 0.3.0 or earlier
 
-The operator now creates [NetworkPolicies](./network.md), also for existing clusters. **Applications in other namespaces and Prometheus lose access** if your network plugin enforces them. List them during the upgrade:
+Every database pod restarts once, and three things are closed that were open before. Look at each of them before you upgrade:
+
+1. **Clients without TLS are refused.** [This query](./tls.md#upgrade-from-030) finds them. To give them time, apply the new CRDs, set `tls.mode: optional` in the cluster, and then upgrade the operator.
+2. **Applications in other namespaces lose access**, if your network plugin enforces [NetworkPolicies](./network.md). The operator creates them for existing clusters too. List these applications during the upgrade, as below.
+3. **Prometheus needs a login, TLS and access** to the metrics. With `metrics.podMonitor.enabled`, the chart sets up the first two, and the upgrade fails until `networkPolicy.monitoring` is set, so that monitoring does not stop unnoticed. For your own configuration see [monitoring](./monitoring.md#metrics-and-alerts).
 
 ```yaml
 # values.yaml, for helm upgrade --reset-then-reuse-values -f values.yaml
@@ -68,7 +72,11 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
-Or set `networkPolicy.enabled` to `false` to keep everything open. With `metrics.podMonitor.enabled`, the upgrade fails until `networkPolicy.monitoring` is set, so that monitoring does not stop unnoticed.
+Or set `networkPolicy.enabled` to `false` to let everybody connect.
+
+Clusters with `spec.image.tag` keep the database image of 0.3.0, and work with it. But audit logging, single sign-on and FIPS mode need a newer one, and so does the password for reading Patroni's API.
+
+If you made a PodDisruptionBudget for a cluster yourself, delete it. The operator [creates one now](./operations.md#node-drains-and-kubernetes-upgrades), and Kubernetes does not evict pods that have two.
 
 ## Air-gapped clusters
 
