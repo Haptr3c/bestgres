@@ -228,15 +228,16 @@ start_load load-app sh-coordinator sh-user-app "" password "SELECT count(*) FROM
 # The superuser logs in to the coordinator without a password there, and to the workers with it
 kubectl exec sh-coordinator-0 -- python3 -c '
 import subprocess, time
-failed, end = 0, time.time() + 75
+failed, end = [], time.time() + 75
 n = 0
 while time.time() < end:
     n += 1
     result = subprocess.run(["psql", "-U", "postgres", "-Atqc", "SELECT count(*) FROM d"], capture_output=True, text=True)
     if result.returncode or result.stdout.strip() != "1000":
-        failed += 1
+        failed.append(time.time())
         print(time.strftime("%X"), result.stderr.strip())
-print("statements", n, "failed", failed)' > /tmp/superuser-load &
+print("statements", n, "failed", len(failed))
+print("failing for", round(1000 * (failed[-1] - failed[0])) if failed else 0, "ms")' > /tmp/superuser-load &
 load=$!
 sleep 3
 kubectl annotate secret sh-credentials bestgres.io/rotate=true
@@ -246,8 +247,9 @@ wait "$load"
 cat /tmp/superuser-load
 kubectl logs load-app --tail=1
 [[ "$(failures load-app)" == 0 ]] || fail "queries of the user failed"
-# All members change the password at the same moment, but a query can still fall between them
-(($(sed -n 's/^statements .* failed //p' /tmp/superuser-load) <= 3)) || fail "too many queries of the superuser failed"
+# All members change the password at the same moment, but queries can still fall between them. How many
+# depends on the speed of the machine, so this checks how long it takes.
+(($(sed -n 's/^failing for \(.*\) ms$/\1/p' /tmp/superuser-load) <= 500)) || fail "queries of the superuser failed for too long"
 wait_for 30 1000 sql sh-coordinator vault_user again "SELECT count(*) FROM d"
 [[ "$(sql sh-coordinator postgres "$(secret sh-credentials superuser-password)" "SELECT count(*) FROM d")" == 1000 ]] || fail "wrong row count"
 
