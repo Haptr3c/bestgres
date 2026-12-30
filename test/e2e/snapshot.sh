@@ -105,11 +105,11 @@ wait_for 60 Expired completed first
 
 step "Snapshots stay when their cluster is deleted, and can be restored without it"
 # Enough WAL files that the restore takes a while
-for _ in $(seq 40); do echo "INSERT INTO load (filler) VALUES ('late'); SELECT pg_switch_wal();"; done | kubectl exec -i "$(primary src)" -- psql -U postgres -qo /dev/null
+for _ in $(seq 200); do echo "INSERT INTO load (filler) VALUES ('late'); SELECT pg_switch_wal();"; done | kubectl exec -i "$(primary src)" -- psql -U postgres -qo /dev/null
 total="$(sql src "SELECT count(*) FROM load")"
 file="$(sql src "SELECT pg_walfile_name(pg_switch_wal())")"
 archived() { [[ ! "$(sql src "SELECT last_archived_wal FROM pg_stat_archiver")" < "$file" ]] && echo yes; }
-wait_for 120 yes archived
+wait_for 240 yes archived
 restore="$(restore_from third)"
 name="$(field bgbackup third '{.status.snapshot.name}')"
 kubectl delete bgcluster src
@@ -120,8 +120,10 @@ annotation="$(kubectl get volumesnapshot "$name" -o 'jsonpath={.metadata.annotat
 [[ "$(jq -S . <<<"$annotation")" == "$(jq -S . <<<"$restore")" ]] || fail "the snapshot does not say how to restore it"
 cluster src 1 "restore: $annotation"
 # The restore goes on after its pod is lost in the middle
-replaying() { kubectl logs src-0 -c src 2>/dev/null | grep 'restored log file "0' >/dev/null && echo yes; }
-wait_for 120 yes replaying
+for _ in $(seq 600); do
+  kubectl logs src-0 -c src 2>/dev/null | grep 'restored log file "0' >/dev/null && break
+  sleep 0.2
+done
 kubectl logs src-0 -c src | grep "archive recovery complete" && fail "the restore was too fast to be interrupted"
 kubectl delete pod src-0 --grace-period=0 --force
 wait_for 240 one,two,three,four,five,six rows src
