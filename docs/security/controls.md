@@ -102,7 +102,7 @@ kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT type, database,
 # Roles and their rights
 kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolconnlimit, rolvaliduntil FROM pg_roles WHERE rolcanlogin'
 # Connections that are not encrypted right now
-kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT usename, application_name, client_addr FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE NOT ssl AND client_addr IS NOT NULL'
+kubectl exec -n bestgres svc/demo -- psql -U postgres -c 'SELECT usename, application_name, client_addr FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE client_addr IS NOT NULL AND state <> '"'"'starting'"'"' AND NOT ssl'
 # Who can reach the pods. This only shows the rules, so also test them as in docs/network.md
 kubectl get networkpolicies -n bestgres -o yaml
 # Whether every instance records what you asked for

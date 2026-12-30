@@ -126,7 +126,8 @@ spec:
 YAML
 kubectl wait --for=condition=Ready bgshardedcluster/sh --timeout=600s
 ADMIN="$(password sh-credentials admin)"
-sql sh-coordinator postgres "$(password sh-credentials superuser)" "GRANT CREATE ON SCHEMA public TO admin"
+# The nodes can learn the address behind a Service a moment after the cluster is ready
+wait_for 30 "" sql sh-coordinator postgres "$(password sh-credentials superuser)" "GRANT CREATE ON SCHEMA public TO admin"
 
 step "Distributed tables work through the pooler"
 sql sh-coordinator-pooler admin "$ADMIN" "CREATE TABLE d (id int PRIMARY KEY)"

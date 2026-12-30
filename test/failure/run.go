@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +60,14 @@ func eventually(limit time.Duration, what string, check func() error) error {
 		}
 	}
 	return fmt.Errorf("%s did not happen within %v: %w", what, limit, err)
+}
+
+func userSecret() string {
+	name := *cluster
+	if *sharded != "" {
+		name = *sharded
+	}
+	return name + "-user-" + strings.ReplaceAll(*user, "_", "-")
 }
 
 func clientPod() string { return *cluster + "-failure-client" }
@@ -146,6 +156,30 @@ func healthy() error {
 			return fmt.Errorf("%s is %s, %s, on timeline %d", m.Member, m.Role, m.State, m.TL)
 		}
 	}
+	return replicated(pods)
+}
+
+// replicated waits until every replica can take over without losing a write. A new one cannot yet, see
+// docs/replication.md.
+func replicated(pods []pod) error {
+	mode, err := output("kubectl", "get", "bgcluster", *cluster, "-o", "jsonpath={.spec.replicationMode}")
+	if err != nil || mode == "asynchronous" {
+		return err
+	}
+	name := *cluster + "-sync"
+	if *sharded != "" {
+		name = *sharded + "-citus-" + pods[0].group + "-sync"
+	}
+	standbys, err := output("kubectl", "get", "configmap", name, "-o", "jsonpath={.metadata.annotations.sync_standby}")
+	if err != nil {
+		return err
+	}
+	names := strings.Split(standbys, ",")
+	for _, p := range pods[1:] {
+		if !slices.Contains(names, p.name) {
+			return fmt.Errorf("%s cannot take over yet, only %q can", p.name, standbys)
+		}
+	}
 	return nil
 }
 
@@ -156,10 +190,10 @@ func prepare() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	services, secret := []string{*cluster}, *cluster
+	services, secret, ca := []string{*cluster}, credentialsSecret(), *cluster+"-ca"
 	if *sharded != "" {
 		// Everything goes through the coordinator
-		services, secret = []string{*sharded + "-coordinator"}, *sharded+"-credentials"
+		services, ca = []string{*sharded + "-coordinator"}, *sharded+"-coordinator-ca"
 		pods = nil
 	}
 	for _, p := range pods {
@@ -176,6 +210,12 @@ spec:
 			return nil, err
 		}
 	}
+	if *user != "" {
+		secret = userSecret()
+	}
+	if *pooler {
+		services = append(services, services[0]+"-pooler")
+	}
 	if err := run("kubectl", "delete", "pod", clientPod(), "--ignore-not-found", "--grace-period=1"); err != nil {
 		return nil, err
 	}
@@ -190,11 +230,13 @@ spec:
     image: %s
     imagePullPolicy: IfNotPresent
     args: [sleep]
-    env: [{name: PGPASSWORD, valueFrom: {secretKeyRef: {name: %s, key: superuser-password}}}]
-    volumeMounts: [{name: data, mountPath: /data}]
+    volumeMounts: [{name: data, mountPath: /data}, {name: login, mountPath: /login}, {name: ca, mountPath: /ca}]
   securityContext: {fsGroup: 65532}
-  volumes: [{name: data, emptyDir: {}}]
-`, clientPod(), *cluster, *image, secret))
+  volumes:
+  - {name: data, emptyDir: {}}
+  - {name: login, secret: {secretName: %s}}
+  - {name: ca, configMap: {name: %s, optional: true}}
+`, clientPod(), *cluster, *image, secret, ca))
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +259,7 @@ func test() error {
 	var chosen []fault
 	if *only == "" {
 		for _, f := range faults {
-			if !f.shared && (!f.moves || (*sharded != "" && strings.HasPrefix(*cluster, *sharded+"-worker-"))) {
+			if !f.shared && !f.special && (!f.moves || (*sharded != "" && strings.HasPrefix(*cluster, *sharded+"-worker-"))) {
 				chosen = append(chosen, f)
 			}
 		}
@@ -242,9 +284,22 @@ func test() error {
 	if err != nil {
 		return err
 	}
-	unsafe := 0
-	for round := 1; round <= *rounds; round++ {
-		for _, f := range chosen {
+	runs, unsafe := 0, 0
+	start, lastCA := time.Now(), time.Now()
+	for round := 1; round <= *rounds || time.Since(start) < *duration; round++ {
+		next := chosen
+		if *duration > 0 {
+			next = []fault{chosen[rand.IntN(len(chosen))]}
+			if *newCA > 0 && time.Since(lastCA) > *newCA {
+				f, err := faultNamed("new-ca-then-kill")
+				if err != nil {
+					return err
+				}
+				next, lastCA = []fault{f}, time.Now()
+			}
+		}
+		for _, f := range next {
+			runs++
 			result, err := attempt(f, targets)
 			if err != nil {
 				return fmt.Errorf("%s: %w", f.name, err)
@@ -252,8 +307,11 @@ func test() error {
 			if err := report(f, round, result); err != nil {
 				return err
 			}
-			if !result.Safe() {
+			if !result.Safe() || (*user != "" && result.Refused+result.Untrusted > 0) {
 				unsafe++
+			}
+			if err := sample(); err != nil {
+				say("no sample: %v", err)
 			}
 			if *maxOutage > 0 && result.Outage > *maxOutage {
 				return fmt.Errorf("%s: no write was confirmed for %v", f.name, result.Outage)
@@ -261,7 +319,7 @@ func test() error {
 		}
 	}
 	if unsafe > 0 && *expect == "safe" {
-		return fmt.Errorf("%d of %d runs broke a guarantee", unsafe, *rounds*len(chosen))
+		return fmt.Errorf("%d of %d runs broke a guarantee", unsafe, runs)
 	}
 	return nil
 }
@@ -315,6 +373,14 @@ func attempt(f fault, targets []string) (*Result, error) {
 	}); err != nil {
 		return nil, err
 	}
+	if f.after != nil {
+		if err := eventually(*recovery, "the end of the change", func() error { return f.after(victim) }); err != nil {
+			return nil, err
+		}
+	}
+	if err := eventually(*recovery, "a cluster that is ready", settled); err != nil {
+		return nil, err
+	}
 	time.Sleep(3 * time.Second)
 	if _, err := inClient("stop"); err != nil {
 		return nil, err
@@ -328,7 +394,7 @@ func attempt(f fault, targets []string) (*Result, error) {
 	}
 	var final string
 	if err := eventually(*recovery, "the end of all transactions", func() (err error) {
-		final, err = inClient("dump", targets[0])
+		final, err = inClient("dump-primary", targets[0])
 		return err
 	}); err != nil {
 		return nil, err
@@ -354,7 +420,11 @@ func attempt(f fault, targets []string) (*Result, error) {
 	for _, l := range lists {
 		byKey[l.Key] = l.Values
 	}
-	result := check(ops, byKey, targets[0])
+	var single []string // the Services of prepare that lead to one instance
+	if *sharded == "" {
+		single = targets[1 : 1+len(pods)]
+	}
+	result := check(ops, byKey, targets[0], single...)
 	if result.Acknowledged < 100 {
 		return nil, fmt.Errorf("only %d confirmed writes, which proves nothing", result.Acknowledged)
 	}
@@ -378,9 +448,9 @@ func sameEverywhere(final string, targets []string) error {
 }
 
 func report(f fault, round int, r *Result) error {
-	say("%-26s confirmed %d, LOST %d, lost with warning %d, unknown %d, torn %d, resurrected %d, duplicated %d | two primaries: %d writes over %v, %d reads | stale reads %d, vanished %d | outage %v, timelines %d",
+	say("%-26s confirmed %d, LOST %d, lost with warning %d, unknown %d, torn %d, resurrected %d, duplicated %d | two primaries: %d writes over %v, %d reads | stale reads %d, vanished %d | outage %v, timelines %d%s",
 		f.name, r.Acknowledged, r.Lost, r.LostWithWarning, r.Unknown, r.Torn, r.Resurrected, r.Duplicated, r.SplitBrainWrites,
-		r.SplitBrain.Round(time.Millisecond), r.SplitBrainReads, r.StaleReads, r.Vanished, r.Outage.Round(time.Millisecond), r.Timelines)
+		r.SplitBrain.Round(time.Millisecond), r.SplitBrainReads, r.StaleReads, r.Vanished, r.Outage.Round(time.Millisecond), r.Timelines, r.logins())
 	if *outDir == "" {
 		return nil
 	}

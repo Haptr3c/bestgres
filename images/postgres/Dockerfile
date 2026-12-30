@@ -76,7 +76,7 @@ ADD --checksum=${CITUS_COMMIT} https://github.com/citusdata/citus.git#v${CITUS_V
 # The headers of PostgreSQL 19 use the C23 name of typeof_unqual, but Citus is compiled as C99.
 COPY patches/citus-*.patch /src/patches/
 RUN cd /src/citus \
- && patch -p1 --fuzz=0 < /src/patches/citus-stop-without-node.patch \
+ && for patch in /src/patches/citus-*.patch; do patch -p1 --fuzz=0 < "$patch" || exit 1; done \
  && touch configure \
  && ./configure --without-libcurl CPPFLAGS=-Dtypeof_unqual=__typeof_unqual__ \
  && make -s -j"$(nproc)" extension \
@@ -141,7 +141,7 @@ RUN --mount=type=secret,id=ca_bundle \
  && /usr/bin/python3.14 -m venv --without-pip /opt/patroni \
  && LD_LIBRARY_PATH="${PG_PREFIX}/lib" /src/pip/bin/pip --python /opt/patroni/bin/python install \
       --no-cache-dir --no-compile --require-hashes --no-binary psycopg2 -r /src/requirements.txt \
- && for name in failsafe-only-without-api late-lease-update citus-events-from-new-pods reads-need-password; do \
+ && for name in failsafe-only-without-api late-lease-update citus-events-from-new-pods reads-need-password limit-stop-before-rewind; do \
       patch -d /opt/patroni/lib/python3.14/site-packages -p1 --fuzz=0 < "/src/patches/patroni-$name.patch"; \
     done
 

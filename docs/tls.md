@@ -94,7 +94,7 @@ This is for clients that cannot encrypt. They send queries and data in plain tex
 Clients without TLS cannot connect any more once their instance was updated. To see who that would be, run this on the primary before the upgrade:
 
 ```sql
-SELECT usename, application_name, client_addr FROM pg_stat_activity JOIN pg_stat_ssl USING (pid) WHERE client_addr IS NOT NULL AND NOT ssl;
+SELECT usename, application_name, client_addr FROM pg_stat_activity JOIN pg_stat_ssl USING (pid) WHERE client_addr IS NOT NULL AND state <> 'starting' AND NOT ssl;
 ```
 
 Prometheus needs a login for the metrics from then on. The chart sets that up with `metrics.podMonitor.enabled`. For other setups see [monitoring](./monitoring.md#metrics-and-alerts).

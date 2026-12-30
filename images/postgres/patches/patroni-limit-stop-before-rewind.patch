@@ -1,0 +1,22 @@
+Do not wait forever for PostgreSQL to stop before pg_rewind.
+
+An instance that crashed again and again because its disk was full did not react
+to the request to stop, also not when there was space again. Patroni waited
+without a limit, so the instance stayed away until somebody deleted its pod.
+
+After 60 seconds, Patroni now asks for an immediate shutdown, and after 60 more it
+kills the processes. This is an instance that no longer is the primary.
+
+--- a/patroni/postgresql/rewind.py
++++ b/patroni/postgresql/rewind.py
+@@ -499,7 +499,9 @@
+                 return False
+ 
+     def execute(self, leader: Union[Leader, RemoteMember]) -> Optional[bool]:
+-        if self._postgresql.is_running() and not self._postgresql.stop(checkpoint=False):
++        # PostgreSQL can hang here after a crash. Its data is about to be rewound, and pg_rewind starts with a crash
++        # recovery if it was not shut down cleanly, so nothing is lost by ending it the hard way.
++        if self._postgresql.is_running() and not self._postgresql.stop(checkpoint=False, stop_timeout=60):
+             return logger.warning('Can not run pg_rewind because postgres is still running')
+ 
+         self._archive_ready_wals()

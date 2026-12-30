@@ -51,11 +51,13 @@ type connection struct {
 
 func connect(host string) (*connection, error) {
 	c := &connection{}
-	config, err := pgx.ParseConfig(fmt.Sprintf("host=%s user=postgres dbname=%s sslmode=require target_session_attrs=any", host, database()))
+	config, err := pgx.ParseConfig(fmt.Sprintf("host=%s user=postgres dbname=%s %s target_session_attrs=any", host, database(), encryption()))
 	if err != nil {
 		return nil, err
 	}
-	config.Password = os.Getenv("PGPASSWORD")
+	if config.User, config.Password, err = login(); err != nil {
+		return nil, err
+	}
 	config.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		if strings.Contains(n.Message, "synchronous replication") || strings.Contains(n.Detail, "might not have been replicated") {
 			c.unreplicated = true
@@ -65,6 +67,27 @@ func connect(host string) (*connection, error) {
 	defer cancel()
 	c.Conn, err = pgx.ConnectConfig(ctx, config)
 	return c, err
+}
+
+// login reads the user and password again for every connection, as docs/users.md asks applications to do
+func login() (string, string, error) {
+	if password, err := os.ReadFile("/login/superuser-password"); err == nil {
+		return "postgres", string(password), nil
+	}
+	name, err := os.ReadFile("/login/username")
+	if err != nil {
+		return "", "", err
+	}
+	password, err := os.ReadFile("/login/password")
+	return string(name), string(password), err
+}
+
+// encryption verifies the server if the cluster has a CA
+func encryption() string {
+	if _, err := os.Stat("/ca/ca.crt"); err != nil {
+		return "sslmode=require"
+	}
+	return "sslmode=verify-ca sslrootcert=/ca/ca.crt"
 }
 
 func database() string {
@@ -246,22 +269,43 @@ func outcomeOf(err error) string {
 	return "unknown"
 }
 
-// setup creates the table. In a sharded cluster it is spread over the workers.
+// setup creates the table. In a sharded cluster it is spread over the workers. Two errors go away by themselves:
+//   - Citus refuses to change distributed tables until every node knows the new address of an instance that was
+//     replaced. It tells them in up to about two minutes, see docs/sharding.md.
+//   - For two minutes after a failover, Linux may still send a connection through the Service to the old primary: if
+//     the client uses a port again, the connection takes the route of the one that had this port before.
 func setup(target string, sharded bool) error {
+	for start := time.Now(); ; time.Sleep(time.Second) {
+		err := createTable(target, sharded)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) {
+			return err
+		}
+		outOfSync := pgErr.Code == "55000" && time.Since(start) < 3*time.Minute
+		readOnly := pgErr.Code == "25006" && time.Since(start) < 30*time.Second
+		if !outOfSync && !readOnly {
+			return err
+		}
+	}
+}
+
+func createTable(target string, sharded bool) error {
 	conn, err := connect(target)
 	if err != nil {
 		return err
 	}
 	ctx := context.Background()
+	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, "DROP TABLE IF EXISTS failure_lists"); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, "CREATE TABLE failure_lists (k bigint PRIMARY KEY, v bigint[] NOT NULL)"); err != nil {
 		return err
 	}
-	if sharded {
-		_, err = conn.Exec(ctx, "SELECT create_distributed_table('failure_lists', 'k')")
+	if !sharded {
+		return nil
 	}
+	_, err = conn.Exec(ctx, "SELECT create_distributed_table('failure_lists', 'k')")
 	return err
 }
 
@@ -277,11 +321,19 @@ func ping(target string) error {
 	return err
 }
 
-// dump prints every list of a server
-func dump(target string, sharded bool) error {
+// dump prints every list of a server. With primary it refuses to read from a replica, which may lack the last
+// writes. See setup for how one could answer.
+func dump(target string, sharded, primary bool) error {
 	conn, err := connect(target)
 	if err != nil {
 		return err
+	}
+	var replica bool
+	if err := conn.QueryRow(context.Background(), "SELECT pg_is_in_recovery()").Scan(&replica); err != nil {
+		return err
+	}
+	if primary && replica {
+		return fmt.Errorf("a replica answered")
 	}
 	if sharded {
 		// A commit that a failure interrupted is finished by Citus later. That has to happen by itself.

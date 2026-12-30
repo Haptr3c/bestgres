@@ -8,7 +8,7 @@ A release is a pull request that raises the version in
    [database image](../images/postgres/README.md#published-image). Never use the moving `18` tag here, because nodes
    that pulled it at different times would run different images. Leave out `-fips`: the chart adds it to this tag, and the release fails if that image does not exist or if either one is not [signed](install.md#verify-where-an-image-came-from).
 3. Describe the version, with its known issues, in `docs/release-notes/<version>.md`. It becomes the start of the release notes.
-4. Set `FROM_VERSION` in [operator-upgrade.sh](../test/e2e/operator-upgrade.sh) to the last published version. CI upgrades from it under writes.
+4. Add the last published version to `e2e-operator-upgrade` in [ci.yml](../.github/workflows/ci.yml). CI upgrades from it under writes.
 5. In the [README](../README.md#features), move the features of this version to the current release, and change the version in the link to the guides.
 6. Merge it to `main` when CI passes.
 
