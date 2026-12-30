@@ -64,7 +64,7 @@ metadata:
   name: before-upgrade
 spec:
   bgCluster: bgcluster
-  type: full # or differential, incremental
+  type: full # or differential, incremental, snapshot
 ```
 
 A failed backup is tried three times. Backups run on the primary.
@@ -103,6 +103,58 @@ spec:
 - The new cluster gets its own passwords. `bootstrapSQL` runs on the restored data, so leave it out unless you want that.
 - To have a copy that keeps following the source, use a [standby](disaster-recovery.md) instead.
 - To back up the new cluster, give it a `backup` section too. Bestgres refuses to reuse the source's path.
+
+## Volume snapshots for large databases
+
+Copying terabytes to S3 and back takes hours. A Kubernetes `VolumeSnapshot` leaves the copy to your storage, which many
+storage systems do in seconds or incrementally. Bestgres can take them **in addition to** the backups in S3:
+
+```yaml
+spec:
+  backup:
+    repository: {...} # still needed, because it has the WAL
+    snapshots:
+      className: my-snapshot-class # optional, defaults to the default class of the storage driver
+      keep: 7                      # defaults to 3
+    schedules:
+      - {cron: "0 2 * * 0", type: full}
+      - {cron: "0 2 * * *", type: snapshot}
+```
+
+[examples/bgcluster-snapshots.yaml](../examples/bgcluster-snapshots.yaml) is complete. You need the
+[snapshot controller](https://github.com/kubernetes-csi/external-snapshotter), a storage driver that supports snapshots, and
+the Bestgres database image. To take one now, create a `BGBackup` with `type: snapshot`. The database keeps
+accepting reads and writes meanwhile.
+
+To restore, copy the snapshot's `status.restore` into `spec.restore` of a new cluster. Add a target from the table above to
+stop at a moment after the snapshot, or none for the latest state:
+
+```
+$ kubectl get bgbackup bgcluster-snapshot-202612250200 -o jsonpath='{.status.restore}'
+```
+
+The new cluster starts on a copy of the volume and replays the WAL since the snapshot from the repository. Its
+`persistentVolumeSize` must be at least that of the source.
+
+- **Snapshots do not replace backups in S3.** They are usually in the same storage system, region and account as the
+  volumes, and can be lost with them. Without the WAL in the repository they cannot be restored.
+- `retention` decides how long WAL is kept. A snapshot that is older than the oldest backup in the repository
+  cannot be restored any more, and its `BGBackup` becomes `Expired`.
+- Only `keep` deletes snapshots that are complete, including ones you asked for with a `BGBackup`. They stay when you delete the `BGBackup` or
+  the cluster. Delete `VolumeSnapshots` of a deleted cluster yourself, because they can cost money.
+- Deleting the namespace deletes its `VolumeSnapshots`. With `deletionPolicy: Retain` in the
+  `VolumeSnapshotClass`, the data stays in the storage.
+- **`encryptionSecret` does not encrypt snapshots.** Use an encrypted storage class.
+- A restore needs the `VolumeSnapshot` in the same namespace as the new cluster. The annotation
+  `bgbackup.bestgres.io/restore` on it has the same text as `status.restore`, in case the `BGBackup` is gone.
+- Only the first instance is made from the snapshot. The others copy it over the network as usual, which takes longer for large databases.
+- Some storage loads a new volume in the background, such as Amazon EBS. The database is up early then, but slow at first.
+- An interrupted restore goes on where it stopped.
+- For a sharded cluster, set `snapshots` in the `backup` of the coordinator and of the workers. When every member has
+  a snapshot, new restore points have `status.restoreFromSnapshots` next to `status.restore`. Copy that instead. The
+  snapshots need not be from the same moment, because every member replays its WAL up to the restore point.
+
+This was tested with the CSI hostpath driver, which is made for tests, and not yet with a cloud provider's storage.
 
 ## Sharded clusters
 
@@ -219,4 +271,5 @@ Before you uninstall the operator, delete the drills that still run. They have a
 
 ## Not supported yet
 
+- [Restore drills](#restore-drills) from volume snapshots, and copying replicas from a snapshot.
 - Backing up from a replica, and storage other than S3.

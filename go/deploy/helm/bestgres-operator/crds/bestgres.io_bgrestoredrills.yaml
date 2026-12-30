@@ -350,6 +350,34 @@ spec:
                       overwritten. Needs a bucket with versioning, and permission to list and read old versions.
                     format: date-time
                     type: string
+                  snapshot:
+                    description: |-
+                      Start from this snapshot of the source's volume instead of a backup in the repository, which then
+                      only provides the WAL. Copy it from status.restore of a BGBackup of the type snapshot.
+                    properties:
+                      id:
+                        description: Identifies the snapshot. The volume has it too,
+                          so that no other data is taken for it
+                        maxLength: 100
+                        minLength: 1
+                        type: string
+                      labelFile:
+                        description: Content of the file backup_label, which tells
+                          PostgreSQL where to start with the WAL
+                        maxLength: 2000
+                        pattern: '^START WAL LOCATION: '
+                        type: string
+                      name:
+                        description: Name of the VolumeSnapshot, in the namespace
+                          of the new cluster
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - id
+                    - labelFile
+                    - name
+                    type: object
                   targetLSN:
                     description: Restore to a WAL position
                     pattern: ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$
@@ -380,6 +408,8 @@ spec:
                 - message: set at most one of targetTime, targetName and targetLSN
                   rule: '[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x,
                     x).size() <= 1'
+                - message: set snapshot or backupLabel, not both
+                  rule: '!has(self.snapshot) || !has(self.backupLabel)'
               restorePoint:
                 description: Name of the BGRestorePoint that was restored, for a sharded
                   cluster

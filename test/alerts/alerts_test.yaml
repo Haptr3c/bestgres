@@ -16,6 +16,7 @@ tests:
   - {series: 'bestgres_cluster_wal_archiving{namespace="n", bgcluster="db"}', values: '1x3000'}
   - {series: 'bestgres_cluster_last_backup_failed{namespace="n", bgcluster="db"}', values: '0x3000'}
   - {series: 'bestgres_cluster_last_backup_time_seconds{namespace="n", bgcluster="db"}', values: '0x3000'}
+  - {series: 'bestgres_cluster_last_snapshot_failed{namespace="n", bgcluster="db"}', values: '0x3000'}
   - {series: 'bestgres_pg_up{namespace="n", bgcluster="db", pod="db-0"}', values: '1x3000'}
   - {series: 'bestgres_volume_size_bytes{namespace="n", bgcluster="db", pod="db-0"}', values: '100x3000'}
   - {series: 'bestgres_volume_available_bytes{namespace="n", bgcluster="db", pod="db-0"}', values: '60x3000'}
@@ -197,3 +198,11 @@ tests:
     exp_samples:
     - {labels: '{alertname="BestgresPoolerQueueing"}', value: 1}
     - {labels: '{alertname="BestgresPoolerFull"}', value: 1}
+
+- name: the latest volume snapshot failed
+  interval: 1m
+  input_series:
+  - {series: 'bestgres_cluster_last_snapshot_failed{namespace="n", bgcluster="db"}', values: '1x60'}
+  - {series: 'bestgres_cluster_last_snapshot_failed{namespace="n", bgcluster="fine"}', values: '0x60'}
+  promql_expr_test:
+  - {expr: 'count by (alertname, bgcluster) (ALERTS{alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{alertname="BestgresSnapshotFailed", bgcluster="db"}', value: 1}]}

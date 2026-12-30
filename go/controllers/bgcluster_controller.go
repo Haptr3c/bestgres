@@ -51,7 +51,7 @@ func (r *BGClusterReconciler) uncached() client.Reader {
 //+kubebuilder:rbac:groups=bestgres.io,resources=bgclusters/finalizers,verbs=update,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=apps,resources=statefulsets;deployments,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=core,resources=pods;services;secrets;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
-//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete,namespace="{{ .Release.Namespace }}"
+//+kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;create;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
 //+kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete,namespace="{{ .Release.Namespace }}"
@@ -143,6 +143,7 @@ func (r *BGClusterReconciler) reconcileResources(ctx context.Context, bgCluster 
 			return err
 		}},
 		{"authentication", r.reconcileAuthentication}, // before the pods that mount its Secret
+		{"volume from the snapshot", r.reconcileRestoredVolume}, // before the StatefulSet creates an empty one
 		{"StatefulSet", r.reconcileStatefulSet},
 		{"Service", r.reconcileService},
 		{"replica Service", r.reconcileReplicaService},

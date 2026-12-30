@@ -198,6 +198,12 @@ func TestWalArchived(t *testing.T) {
 			t.Errorf("%q: %v, %v", last, got, err)
 		}
 	}
+	// Right after a failover, the last file is from the old timeline until the first new one is full
+	for _, last := range []string{"000000010000000000000008", "000000010000000000000007.partial"} {
+		if got, err := pgbackrest.WALArchived("000000020000000000000007", last); err != nil || got {
+			t.Errorf("%q: %v, %v", last, got, err)
+		}
+	}
 	for _, last := range []string{"000000020000000000000008", testWAL + ".partial"} {
 		if _, err := pgbackrest.WALArchived(testWAL, last); err == nil {
 			t.Errorf("%q: no error", last)
@@ -260,5 +266,54 @@ func TestRestorePointThatMayMissAMemberStartsOver(t *testing.T) {
 		if status.Phase != bestgresv1.RestorePointPending || !strings.Contains(status.Message, want) || len(citus.created) != 1 {
 			t.Errorf("%s: %+v", want, status)
 		}
+	}
+}
+
+func TestRestorePointOffersSnapshots(t *testing.T) {
+	member := func(name string) *bestgresv1.BGCluster {
+		m := testMember(name, time.Now())
+		m.Spec.Backup.Snapshots = &bestgresv1.SnapshotSettings{Keep: 3}
+		return m
+	}
+	snapshot := func(name, cluster string, age time.Duration, path string) *bestgresv1.BGBackup {
+		b := newSnapshotBackup(name, 0, bestgresv1.BGBackupStatus{Phase: bestgresv1.BackupCompleted, Attempts: 1, StartTime: &metav1.Time{Time: time.Now().Add(-age).Truncate(time.Second)}})
+		b.UID, b.Spec.BGCluster = types.UID(name), cluster
+		b.Status.Restore = &bestgresv1.RestoreSpec{Snapshot: &bestgresv1.SnapshotSource{Name: "vs-" + name, ID: b.SnapshotID()}}
+		b.Status.Restore.Repository.Path = path
+		return b
+	}
+	objects := []client.Object{newRestorePoint("p"), member("sh-coordinator"), member("sh-worker-0"),
+		snapshot("c-old", "sh-coordinator", 2*time.Hour, "/ns/sh-coordinator/uid"), snapshot("c-new", "sh-coordinator", time.Hour, "/ns/sh-coordinator/uid"),
+		snapshot("c-elsewhere", "sh-coordinator", time.Minute, "/other")}
+	archived := func() *fakeCitus { return &fakeCitus{groups: "0,1", archived: []string{testWAL}} }
+
+	// One member without a snapshot is enough to need the repository
+	status := stepAndGet(t, newRestorePointRunner(t, archived(), objects...), "p")
+	if status.Phase != bestgresv1.RestorePointCompleted || status.RestoreFromSnapshots != nil {
+		t.Fatalf("status: %+v", status)
+	}
+
+	r := newRestorePointRunner(t, archived(), append(objects, snapshot("w", "sh-worker-0", 3*time.Hour, "/ns/sh-worker-0/uid"))...)
+	status = stepAndGet(t, r, "p")
+	if status.RestoreFromSnapshots == nil || status.Restore.Coordinator.BackupLabel == "" {
+		t.Fatalf("status: %+v", status)
+	}
+	coordinator, worker := status.RestoreFromSnapshots.Coordinator, status.RestoreFromSnapshots.Workers[0]
+	if coordinator.Snapshot.Name != "vs-c-new" || worker.Snapshot.Name != "vs-w" || coordinator.BackupLabel != "" ||
+		coordinator.TargetName == "" || coordinator.TargetName != status.Restore.Coordinator.TargetName {
+		t.Errorf("restore: %+v", status.RestoreFromSnapshots)
+	}
+
+	expired := &bestgresv1.BGBackup{}
+	if err := r.Get(context.Background(), types.NamespacedName{Name: "w", Namespace: "ns"}, expired); err != nil {
+		t.Fatal(err)
+	}
+	expired.Status.Phase, expired.Status.Restore = bestgresv1.BackupExpired, nil
+	if err := r.Update(context.Background(), expired); err != nil {
+		t.Fatal(err)
+	}
+	r.nextSnapshotCheck = time.Time{}
+	if status = stepAndGet(t, r, "p"); status.RestoreFromSnapshots != nil || status.Restore == nil {
+		t.Errorf("status after a snapshot expired: %+v", status)
 	}
 }

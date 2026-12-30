@@ -1,6 +1,8 @@
 package v1
 
 import (
+	"fmt"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -15,6 +17,11 @@ type BackupSpec struct {
 	// cluster is up, because archived WAL cannot be restored without one.
 	// +kubebuilder:validation:Optional
 	Schedules []BackupSchedule `json:"schedules,omitempty"`
+	// Also allow backups of the type snapshot, which are snapshots of the data volume. They take seconds
+	// for a database of any size, and so does making a volume from one. They need the archived WAL in the
+	// repository, and a storage driver that supports VolumeSnapshots.
+	// +kubebuilder:validation:Optional
+	Snapshots *SnapshotSettings `json:"snapshots,omitempty"`
 	// How long to keep backups, and the WAL needed to restore them
 	// +kubebuilder:default={}
 	Retention BackupRetention `json:"retention,omitempty"`
@@ -27,6 +34,21 @@ type BackupSpec struct {
 	// +kubebuilder:validation:Maximum=999
 	// +kubebuilder:default=2
 	ProcessMax int32 `json:"processMax,omitempty"`
+}
+
+// SnapshotSettings are for backups of the type snapshot. All fields have defaults, so {} is enough.
+// +kubebuilder:object:generate=true
+type SnapshotSettings struct {
+	// The VolumeSnapshotClass. Defaults to the default class of the storage driver. With the deletion
+	// policy Retain, snapshots stay in the storage when their namespace is deleted.
+	// +kubebuilder:validation:Optional
+	ClassName string `json:"className,omitempty"`
+	// Number of completed snapshots to keep. Older ones are deleted, including those that you asked for
+	// with a BGBackup.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	// +kubebuilder:default=3
+	Keep int32 `json:"keep,omitempty"`
 }
 
 // ObjectLockMode is who can remove a lock. In governance mode, users with a special permission can.
@@ -96,14 +118,16 @@ type S3Repository struct {
 	KMSKeyID string `json:"kmsKeyId,omitempty"`
 }
 
-// BackupType is how much of the database a backup copies.
-// +kubebuilder:validation:Enum=full;differential;incremental
+// BackupType is how much of the database a backup copies to the repository. A snapshot copies nothing
+// there, and stays with the storage provider of the volume.
+// +kubebuilder:validation:Enum=full;differential;incremental;snapshot
 type BackupType string
 
 const (
 	BackupFull         BackupType = "full"
 	BackupDifferential BackupType = "differential"
 	BackupIncremental  BackupType = "incremental"
+	BackupSnapshot     BackupType = "snapshot"
 )
 
 // BackupSchedule takes one type of backup on a cron schedule.
@@ -135,6 +159,7 @@ type BackupRetention struct {
 // cluster is first created, and never changes the source backups.
 // +kubebuilder:validation:XValidation:rule="has(self.repository.path)",message="repository.path is required, and is the path of the source cluster's backups"
 // +kubebuilder:validation:XValidation:rule="[has(self.targetTime), has(self.targetName), has(self.targetLSN)].filter(x, x).size() <= 1",message="set at most one of targetTime, targetName and targetLSN"
+// +kubebuilder:validation:XValidation:rule="!has(self.snapshot) || !has(self.backupLabel)",message="set snapshot or backupLabel, not both"
 // +kubebuilder:object:generate=true
 type RestoreSpec struct {
 	// The source cluster's backups
@@ -164,11 +189,32 @@ type RestoreSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?$`
 	// +kubebuilder:validation:Optional
 	BackupLabel string `json:"backupLabel,omitempty"`
+	// Start from this snapshot of the source's volume instead of a backup in the repository, which then
+	// only provides the WAL. Copy it from status.restore of a BGBackup of the type snapshot.
+	// +kubebuilder:validation:Optional
+	Snapshot *SnapshotSource `json:"snapshot,omitempty"`
 	// Number of processes used to fetch files
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=999
 	// +kubebuilder:default=4
 	ProcessMax int32 `json:"processMax,omitempty"`
+}
+
+// SnapshotSource is a snapshot of a data volume, with what PostgreSQL needs to start from it.
+// +kubebuilder:object:generate=true
+type SnapshotSource struct {
+	// Name of the VolumeSnapshot, in the namespace of the new cluster
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Identifies the snapshot. The volume has it too, so that no other data is taken for it
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=100
+	ID string `json:"id"`
+	// Content of the file backup_label, which tells PostgreSQL where to start with the WAL
+	// +kubebuilder:validation:Pattern=`^START WAL LOCATION: `
+	// +kubebuilder:validation:MaxLength=2000
+	LabelFile string `json:"labelFile"`
 }
 
 // ClusterBackupStatus reports whether a cluster can be restored, and to when.
@@ -230,6 +276,11 @@ func (in *BGBackup) BelongsTo(bgCluster *BGCluster) bool {
 		(in.Status.StartTime == nil || !in.Status.StartTime.Before(&bgCluster.CreationTimestamp))
 }
 
+// SnapshotID identifies the snapshot that the latest attempt takes.
+func (in *BGBackup) SnapshotID() string {
+	return fmt.Sprintf("%s-%d", in.UID, in.Status.Attempts)
+}
+
 // BGBackupSpec defines the backup to take
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a backup cannot be changed after it is created"
 // +kubebuilder:object:generate=true
@@ -249,6 +300,9 @@ const (
 	BackupRunning   BackupPhase = "Running"
 	BackupCompleted BackupPhase = "Completed"
 	BackupFailed    BackupPhase = "Failed"
+	// BackupExpired means that a snapshot was deleted, or that the repository no longer has the WAL that
+	// it needs. Other backups that expire stay Completed.
+	BackupExpired BackupPhase = "Expired"
 )
 
 // BGBackupStatus defines the observed state of BGBackup
@@ -269,6 +323,40 @@ type BGBackupStatus struct {
 	CompletionTime  *metav1.Time `json:"completionTime,omitempty"`
 	// Why the latest attempt failed
 	Error string `json:"error,omitempty"`
+	// Progress of a backup of the type snapshot
+	Snapshot *SnapshotStatus `json:"snapshot,omitempty"`
+	// Use this as spec.restore of a new BGCluster, with a target if you want one. Only for snapshots.
+	Restore *RestoreSpec `json:"restore,omitempty"`
+}
+
+// SnapshotStep is how far a snapshot is. The pod of the primary and the operator take turns.
+type SnapshotStep string
+
+const (
+	// SnapshotRequested means that Postgres is in backup mode, so the operator can take the snapshot
+	SnapshotRequested SnapshotStep = "Requested"
+	// SnapshotTaken means that later writes are not in the snapshot, so Postgres can leave backup mode
+	SnapshotTaken SnapshotStep = "Taken"
+	// SnapshotArchived means that the WAL it needs is in the repository. The storage may still copy data.
+	SnapshotArchived SnapshotStep = "Archived"
+	// SnapshotRefused means that the operator cannot take it
+	SnapshotRefused SnapshotStep = "Refused"
+)
+
+// SnapshotStatus defines the observed state of a snapshot
+// +kubebuilder:object:generate=true
+type SnapshotStatus struct {
+	Step SnapshotStep `json:"step"`
+	// Name of the VolumeSnapshot
+	Name string `json:"name,omitempty"`
+	// What it is waiting for, or why it was refused
+	Message string `json:"message,omitempty"`
+	// When it was taken
+	Time *metav1.Time `json:"time,omitempty"`
+	// Content of the file backup_label
+	LabelFile string `json:"labelFile,omitempty"`
+	// First WAL file that a restore needs
+	StartWAL string `json:"startWAL,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -287,3 +375,4 @@ func init() {
 // ScheduledBackupLabel marks BGBackups the operator created. They are removed once the
 // repository no longer holds the backup.
 const ScheduledBackupLabel = "bgbackup.bestgres.io/scheduled"
+

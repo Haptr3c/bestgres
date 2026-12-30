@@ -263,15 +263,20 @@ func (r *backupRunner) patchBackup(ctx context.Context, b *bestgresv1.BGBackup, 
 	return nil
 }
 
-// listBackups returns this cluster's backups, oldest first.
+// listBackups returns this cluster's backups in the repository, oldest first. The snapshotRunner takes
+// care of snapshots.
 func (r *backupRunner) listBackups(ctx context.Context) ([]bestgresv1.BGBackup, error) {
+	return listBackups(ctx, r, r.current, false)
+}
+
+func listBackups(ctx context.Context, c client.Client, bgCluster *bestgresv1.BGCluster, snapshots bool) ([]bestgresv1.BGBackup, error) {
 	list := &bestgresv1.BGBackupList{}
-	if err := r.List(ctx, list, client.InNamespace(r.cluster.Namespace)); err != nil {
+	if err := c.List(ctx, list, client.InNamespace(bgCluster.Namespace)); err != nil {
 		return nil, fmt.Errorf("listing backups: %w", err)
 	}
 	var backups []bestgresv1.BGBackup
 	for _, b := range list.Items {
-		if b.BelongsTo(r.current) && b.DeletionTimestamp.IsZero() {
+		if (b.Spec.Type == bestgresv1.BackupSnapshot) == snapshots && b.BelongsTo(bgCluster) && b.DeletionTimestamp.IsZero() {
 			backups = append(backups, b)
 		}
 	}
@@ -311,6 +316,9 @@ func (r *backupRunner) updateStatus(ctx context.Context, bgCluster *bestgresv1.B
 			status.LastBackup = info.Backup[n-1].Label
 			status.ObjectLock = r.checkObjectLock(ctx, bgCluster, info.Backup[0].Label, status.LastBackup)
 			if err := r.pruneScheduled(ctx, info); err != nil {
+				log.Printf("Backup: %v", err)
+			}
+			if err := r.expireSnapshots(ctx, info); err != nil {
 				log.Printf("Backup: %v", err)
 			}
 		} else {

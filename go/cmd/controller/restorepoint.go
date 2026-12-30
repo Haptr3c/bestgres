@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ const (
 	restorePointRetryDelay   = 30 * time.Second
 	// restorePointArchiveTimeout is how long WAL may take to reach the backup repository
 	restorePointArchiveTimeout = 5 * time.Minute
+	// restorePointSnapshotInterval is how often restore points are compared with the snapshots that exist
+	restorePointSnapshotInterval = time.Minute
 )
 
 // restorePointRunner makes BGRestorePoints while this pod is the primary of the coordinator.
@@ -32,6 +35,8 @@ type restorePointRunner struct {
 	sharded    types.NamespacedName
 	database   string
 	retryAfter time.Time
+	// When to compare the restore points with the snapshots again
+	nextSnapshotCheck time.Time
 
 	// Replaced in tests
 	query     func(ctx context.Context, database, sql string) (string, error)
@@ -86,6 +91,9 @@ func (r *restorePointRunner) step(ctx context.Context) error {
 		r.retryAfter = time.Now().Add(restorePointRetryDelay)
 		return r.patch(ctx, point, bestgresv1.BGRestorePointStatus{Phase: bestgresv1.RestorePointPending, Message: err.Error()})
 	}
+	if err := r.dropExpiredSnapshots(ctx, points); err != nil {
+		return err
+	}
 	return r.prune(ctx, points)
 }
 
@@ -100,6 +108,11 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 	name := fmt.Sprintf("%.40s-%d", point.Name, time.Now().UnixNano())
 	// Must happen before the restore point is made, so that the backups are older than it
 	restore, err := restoreSpecs(members, name)
+	if err != nil {
+		return err
+	}
+	// The same goes for snapshots, but it works without them
+	snapshots, err := r.snapshotSpecs(ctx, members, restore)
 	if err != nil {
 		return err
 	}
@@ -133,14 +146,12 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 	if err := r.waitForArchive(ctx, standby); err != nil {
 		return err
 	}
-	specs := append([]*bestgresv1.RestoreSpec{}, &restore.Coordinator)
-	for i := range restore.Workers {
-		specs = append(specs, &restore.Workers[i])
-	}
-	for group, spec := range specs {
-		// A later failover can start a newer timeline from before the restore point
-		if spec.TargetTimeline, err = strconv.ParseInt(standby.Members[group].Timeline, 16, 64); err != nil {
-			return fmt.Errorf("Citus group %d: unexpected timeline: %w", group, err)
+	for _, restore := range []*bestgresv1.ShardedRestoreSpec{restore, snapshots} {
+		for group, spec := range memberSpecs(restore) {
+			// A later failover can start a newer timeline from before the restore point
+			if spec.TargetTimeline, err = strconv.ParseInt(standby.Members[group].Timeline, 16, 64); err != nil {
+				return fmt.Errorf("Citus group %d: unexpected timeline: %w", group, err)
+			}
 		}
 	}
 	// A standby in another region can only learn about it through the bucket
@@ -149,8 +160,84 @@ func (r *restorePointRunner) make(ctx context.Context, point *bestgresv1.BGResto
 		return fmt.Errorf("announcing the restore point to standbys: %w", err)
 	}
 	return r.patch(ctx, point, bestgresv1.BGRestorePointStatus{
-		Phase: bestgresv1.RestorePointCompleted, Time: &now, Restore: restore,
+		Phase: bestgresv1.RestorePointCompleted, Time: &now, Restore: restore, RestoreFromSnapshots: snapshots,
 	})
+}
+
+// memberSpecs returns the coordinator and the workers, in the order of their Citus groups.
+func memberSpecs(restore *bestgresv1.ShardedRestoreSpec) []*bestgresv1.RestoreSpec {
+	if restore == nil {
+		return nil
+	}
+	specs := []*bestgresv1.RestoreSpec{&restore.Coordinator}
+	for i := range restore.Workers {
+		specs = append(specs, &restore.Workers[i])
+	}
+	return specs
+}
+
+// snapshotSpecs is restoreSpecs with the newest snapshot of every member in place of its backup. It
+// returns nil if a member has none. The snapshots need not be from the same moment, because every member
+// replays its WAL up to the restore point.
+func (r *restorePointRunner) snapshotSpecs(ctx context.Context, members []*bestgresv1.BGCluster, restore *bestgresv1.ShardedRestoreSpec) (*bestgresv1.ShardedRestoreSpec, error) {
+	restore = restore.DeepCopy()
+	for group, spec := range memberSpecs(restore) {
+		if members[group].Spec.Backup.Snapshots == nil {
+			return nil, nil
+		}
+		backups, err := listBackups(ctx, r, members[group], true)
+		if err != nil {
+			return nil, err
+		}
+		spec.BackupLabel = ""
+		var newest *metav1.Time
+		for i := range backups {
+			// A restore from another path than the current one would lack the WAL up to the restore point
+			status := &backups[i].Status
+			if status.Phase == bestgresv1.BackupCompleted && status.Restore != nil && status.Restore.Snapshot != nil &&
+				status.Restore.Repository.Path == spec.Repository.Path && (newest == nil || newest.Before(status.StartTime)) {
+				newest, spec.Snapshot = status.StartTime, status.Restore.Snapshot.DeepCopy()
+			}
+		}
+		if spec.Snapshot == nil {
+			return nil, nil
+		}
+	}
+	return restore, nil
+}
+
+// dropExpiredSnapshots removes restoreFromSnapshots when a snapshot is gone. The restore point can still be
+// restored from the repository.
+func (r *restorePointRunner) dropExpiredSnapshots(ctx context.Context, points []*bestgresv1.BGRestorePoint) error {
+	if time.Now().Before(r.nextSnapshotCheck) || !slices.ContainsFunc(points, func(point *bestgresv1.BGRestorePoint) bool {
+		return point.Status.RestoreFromSnapshots != nil
+	}) {
+		return nil
+	}
+	r.nextSnapshotCheck = time.Now().Add(restorePointSnapshotInterval)
+	backups := &bestgresv1.BGBackupList{}
+	if err := r.List(ctx, backups, client.InNamespace(r.sharded.Namespace)); err != nil {
+		return fmt.Errorf("listing backups: %w", err)
+	}
+	expired := map[string]bool{}
+	for i := range backups.Items {
+		if backup := &backups.Items[i]; backup.Status.Phase == bestgresv1.BackupExpired {
+			expired[backup.SnapshotID()] = true
+		}
+	}
+	for _, point := range points {
+		if !slices.ContainsFunc(memberSpecs(point.Status.RestoreFromSnapshots), func(spec *bestgresv1.RestoreSpec) bool {
+			return spec.Snapshot != nil && expired[spec.Snapshot.ID]
+		}) {
+			continue
+		}
+		status := *point.Status.DeepCopy()
+		status.RestoreFromSnapshots = nil
+		if err := r.patch(ctx, point, status); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // members returns the coordinator and the workers, in the order of their Citus groups.

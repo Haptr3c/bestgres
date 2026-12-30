@@ -95,6 +95,13 @@ groups:
     annotations:
       summary: The latest backup of {{ $labels.bgcluster }} failed
       description: The reason is in status.error of the BGBackup.
+  - alert: BestgresSnapshotFailed
+    expr: bestgres_cluster_last_snapshot_failed == 1
+    for: 5m
+    labels: {severity: warning}
+    annotations:
+      summary: The latest volume snapshot of {{ $labels.bgcluster }} failed
+      description: The reason is in status.error of the BGBackup. Backups in the repository are not affected.
   - alert: BestgresBackupsMissing
     expr: bestgres_cluster_restorable == 0 and on (namespace, bgcluster) bestgres_cluster_available == 1
     for: 15m

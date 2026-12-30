@@ -28,6 +28,8 @@ var (
 	archivingDesc        = operatorDesc("cluster_wal_archiving", "Whether WAL reaches the backup repository. Only for clusters that make backups.", "bgcluster")
 	backupTimeDesc       = operatorDesc("cluster_last_backup_time_seconds", "When the newest backup completed, as Unix time", "bgcluster")
 	backupFailedDesc     = operatorDesc("cluster_last_backup_failed", "Whether the latest finished backup failed", "bgcluster")
+	snapshotTimeDesc     = operatorDesc("cluster_last_snapshot_time_seconds", "When the newest volume snapshot that can be restored was completed, as Unix time", "bgcluster")
+	snapshotFailedDesc   = operatorDesc("cluster_last_snapshot_failed", "Whether the latest finished volume snapshot failed. Only for clusters with spec.backup.snapshots.", "bgcluster")
 	restorableDesc       = operatorDesc("cluster_restorable", "Whether the repository holds a backup to restore from. Only once a backup completed.", "bgcluster")
 	certificateStartDesc = operatorDesc("cluster_certificate_start_time_seconds", "From when the server certificate is valid, as Unix time", "bgcluster", "server")
 	certificateEndDesc   = operatorDesc("cluster_certificate_end_time_seconds", "Until when the server certificate is valid, as Unix time", "bgcluster", "server")
@@ -63,7 +65,7 @@ type ClusterCollector struct {
 
 func (c *ClusterCollector) Describe(descs chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
-		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, restorableDesc, backupLockedDesc,
+		clusterPhaseDesc, clusterInstancesDesc, clusterReadyDesc, clusterAvailableDesc, standbyDesc, standbyProblemDesc, archivingDesc, backupTimeDesc, backupFailedDesc, snapshotTimeDesc, snapshotFailedDesc, restorableDesc, backupLockedDesc,
 		certificateStartDesc, certificateEndDesc,
 		shardedReadyDesc, shardedAvailableDesc, shardedShardsDesc, rebalanceFailedDesc, restorePointTimeDesc,
 		drillDescs.success, drillDescs.duration, drillDescs.failed, drillDescs.overdue,
@@ -154,12 +156,19 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 			continue
 		}
 		send(archivingDesc, boolValue(cluster.Status.Backup != nil && cluster.Status.Backup.Archiving), cluster.Name)
-		newest, failed := lastBackup(cluster, backups.Items)
+		newest, failed := lastBackup(cluster, backups.Items, false)
 		if !newest.IsZero() {
 			send(backupTimeDesc, float64(newest.Unix()), cluster.Name)
 			send(restorableDesc, boolValue(cluster.Status.Backup != nil && cluster.Status.Backup.EarliestRestoreTime != nil), cluster.Name)
 		}
 		send(backupFailedDesc, boolValue(failed), cluster.Name)
+		if cluster.Spec.Backup.Snapshots != nil {
+			newest, failed := lastBackup(cluster, backups.Items, true)
+			if !newest.IsZero() {
+				send(snapshotTimeDesc, float64(newest.Unix()), cluster.Name)
+			}
+			send(snapshotFailedDesc, boolValue(failed), cluster.Name)
+		}
 		if status := cluster.Status.Backup; cluster.Spec.Backup.ObjectLock != nil && status != nil && status.ObjectLock != nil {
 			send(backupLockedDesc, boolValue(status.ObjectLock.Locked), cluster.Name)
 		}
@@ -184,12 +193,13 @@ func (c *ClusterCollector) collect(ctx context.Context, metrics chan<- prometheu
 	return nil
 }
 
-// lastBackup returns when the newest backup completed, and whether a later one failed
-func lastBackup(cluster *bestgresv1.BGCluster, backups []bestgresv1.BGBackup) (completed time.Time, failed bool) {
+// lastBackup returns when the newest backup completed, and whether a later one failed. It looks either at
+// snapshots or at the other backups.
+func lastBackup(cluster *bestgresv1.BGCluster, backups []bestgresv1.BGBackup, snapshots bool) (completed time.Time, failed bool) {
 	var failure time.Time
 	for i := range backups {
 		backup := &backups[i]
-		if !backup.BelongsTo(cluster) || backup.Status.StartTime == nil {
+		if (backup.Spec.Type == bestgresv1.BackupSnapshot) != snapshots || !backup.BelongsTo(cluster) || backup.Status.StartTime == nil {
 			continue
 		}
 		switch backup.Status.Phase {
