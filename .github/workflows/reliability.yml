@@ -1,0 +1,81 @@
+name: Reliability of a release
+
+# Breaks a published release in every way that test/failure knows, for hours. CI only runs a short part of
+# this for each change. Start it after a release, and before you call that release reliable.
+on:
+  push: # TEMPORARY, only until this workflow is on main
+    branches: [claude/project-thread-v8i3xa]
+    paths: [test/failure/run-now.json]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version to test
+        required: true
+      parts:
+        description: 'Only these parts of test/failure/release.sh, as JSON, such as ["power", "disk"]'
+      duration:
+        description: How long each of the long runs takes, at most 5h
+        default: 5h
+
+permissions:
+  contents: read
+
+jobs:
+  parts:
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.choose.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4 # TEMPORARY
+      - id: choose
+        env:
+          PARTS: ${{ inputs.parts }}
+          ALL: >-
+            ["synchronous", "strict", "asynchronous", "api", "sharded-worker", "sharded-coordinator", "sharded-secure",
+            "secure", "vault", "fips", "power", "power-strict", "disk", "sharded-storage",
+            "soak", "fips-soak", "vault-soak", "sharded-soak", "steady"]
+        run: echo "parts=$(jq -c . <<<"${PARTS:-$(cat test/failure/run-now.json)}")" >> "$GITHUB_OUTPUT"
+
+  break:
+    needs: parts
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.parts) }}
+    env:
+      OUT: /tmp/reliability
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/failure/go.mod
+          cache-dependency-path: test/failure/go.sum
+      - name: Create cluster
+        run: |
+          (cd test/failure && go build -o /tmp/failure .)
+          docker build --provenance=false -t bestgres/failure:e2e test/failure
+          kind create cluster --wait 120s --config test/failure/kind.yaml
+          kind load docker-image bestgres/failure:e2e
+      - name: Break it
+        run: test/failure/release.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
+          VERSION: ${{ inputs.version || '0.4.0' }}
+          DURATION: ${{ inputs.duration || '5h' }}
+          ROUNDS: 3
+      - name: Diagnostics
+        if: failure() || cancelled()
+        run: |
+          kubectl get pods,pv,pvc,bgclusters,bgshardedclusters -o wide || true
+          kubectl get bgclusters,bgshardedclusters,configmaps -o yaml > "$OUT/objects.yaml" || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" || true
+          kind export logs "$OUT/logs" > /dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reliability-${{ matrix.part }}
+          path: /tmp/reliability
+          retention-days: 30

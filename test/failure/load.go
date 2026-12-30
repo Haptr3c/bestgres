@@ -51,11 +51,13 @@ type connection struct {
 
 func connect(host string) (*connection, error) {
 	c := &connection{}
-	config, err := pgx.ParseConfig(fmt.Sprintf("host=%s user=postgres dbname=%s sslmode=require target_session_attrs=any", host, database()))
+	config, err := pgx.ParseConfig(fmt.Sprintf("host=%s user=postgres dbname=%s %s target_session_attrs=any", host, database(), encryption()))
 	if err != nil {
 		return nil, err
 	}
-	config.Password = os.Getenv("PGPASSWORD")
+	if config.User, config.Password, err = login(); err != nil {
+		return nil, err
+	}
 	config.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		if strings.Contains(n.Message, "synchronous replication") || strings.Contains(n.Detail, "might not have been replicated") {
 			c.unreplicated = true
@@ -65,6 +67,27 @@ func connect(host string) (*connection, error) {
 	defer cancel()
 	c.Conn, err = pgx.ConnectConfig(ctx, config)
 	return c, err
+}
+
+// login reads the user and password again for every connection, as docs/users.md asks applications to do
+func login() (string, string, error) {
+	if password, err := os.ReadFile("/login/superuser-password"); err == nil {
+		return "postgres", string(password), nil
+	}
+	name, err := os.ReadFile("/login/username")
+	if err != nil {
+		return "", "", err
+	}
+	password, err := os.ReadFile("/login/password")
+	return string(name), string(password), err
+}
+
+// encryption verifies the server if the cluster has a CA
+func encryption() string {
+	if _, err := os.Stat("/ca/ca.crt"); err != nil {
+		return "sslmode=require"
+	}
+	return "sslmode=verify-ca sslrootcert=/ca/ca.crt"
 }
 
 func database() string {

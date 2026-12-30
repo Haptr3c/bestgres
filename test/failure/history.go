@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -47,6 +48,8 @@ func digest(list []int64) uint64 {
 type Result struct {
 	Acknowledged int // confirmed writes
 	Unknown      int // writes with an unknown outcome
+	Refused      int // logins with a password that the server did not accept
+	Untrusted    int // connections to a server whose certificate the client did not trust
 	Reads        int
 
 	// Lost: confirmed without a warning, but missing at the end
@@ -138,6 +141,15 @@ func check(ops []Op, final map[int64][]int64, service string) *Result {
 	}
 
 	for _, op := range ops {
+		if op.Outcome != "ok" {
+			if strings.Contains(op.Error, "28P01") || strings.Contains(op.Error, "authentication failed") {
+				r.Refused++
+				r.example("refused", op)
+			} else if strings.Contains(op.Error, "x509") {
+				r.Untrusted++
+				r.example("untrusted", op)
+			}
+		}
 		present := count[entry{op.Key, op.Value}] > 0
 		if op.Pair {
 			if first, seen := halves[op.Value]; seen && first != present {

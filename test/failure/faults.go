@@ -17,10 +17,14 @@ type fault struct {
 	// replica faults hit the first replica instead of the primary
 	replica bool
 	// moves faults first move shards to the member, so they need a sharded cluster
-	moves  bool
-	hold   time.Duration
-	inject func(p pod) error
-	heal   func(p pod) error
+	moves bool
+	// special faults need volumes from volumes.sh, rotating passwords or Vault, so they only run when asked for
+	special bool
+	hold    time.Duration
+	inject  func(p pod) error
+	heal    func(p pod) error
+	// after has to succeed once the cluster has recovered
+	after func(p pod) error
 }
 
 var faults = []fault{
@@ -66,6 +70,37 @@ var faults = []fault{
 		inject: withoutAPI(signalAll("STOP", "")), heal: signalAll("CONT", "")},
 	{name: "api-down-then-freeze-patroni", shared: true, hold: 50 * time.Second,
 		inject: withoutAPI(signalAll("STOP", "patroni")), heal: signalAll("CONT", "patroni")},
+
+	{name: "none", special: true, hold: 2 * time.Minute, inject: func(pod) error { return nil }},
+	// The power is back at once, or only after a replica took over
+	{name: "power-loss-primary", special: true, inject: onVictim(losePower), heal: healBroken(powerOn)},
+	{name: "power-loss-primary-long", special: true, hold: 50 * time.Second, inject: onVictim(losePower), heal: healBroken(powerOn)},
+	{name: "power-loss-replica", special: true, replica: true, inject: onVictim(losePower), heal: healBroken(powerOn)},
+	{name: "power-loss-all", special: true, inject: onAll(losePower), heal: healBroken(powerOn)},
+	{name: "full-disk-primary", special: true, hold: 60 * time.Second, inject: onVictim(fillDisk), heal: healBroken(freeDisk)},
+	{name: "full-log-primary", special: true, hold: 60 * time.Second, inject: onVictim(fillWithLog), heal: healBroken(freeDisk)},
+	{name: "full-disk-replica", special: true, replica: true, hold: 60 * time.Second, inject: onVictim(fillDisk), heal: healBroken(freeDisk)},
+	{name: "full-disk-all", special: true, hold: 60 * time.Second, inject: onAll(fillDisk), heal: healBroken(freeDisk)},
+
+	{name: "rotate-then-kill", special: true, inject: rotatingThen(killContainer), after: passwordChanged},
+	{name: "rotate-then-delete", special: true, inject: rotatingThen(func(p pod) error {
+		return run("kubectl", "delete", "pod", p.name, "--wait=false")
+	}), after: passwordChanged},
+	{name: "rotate-then-freeze-pod", special: true, hold: 50 * time.Second,
+		inject: rotatingThen(signalAll("STOP", "")), heal: signalAll("CONT", ""), after: passwordChanged},
+	{name: "rotate-then-cut-off", special: true, hold: 60 * time.Second,
+		inject: rotatingThen(cut("peers", "api")), heal: mend, after: passwordChanged},
+	{name: "rotate-then-lose-operator", special: true, inject: rotatingThen(loseOperatorThen(killContainer)), after: passwordChanged},
+	{name: "renew-then-kill", special: true, inject: renewingThen(killContainer), after: certificateChanged},
+	{name: "renew-then-cut-off", special: true, hold: 60 * time.Second,
+		inject: renewingThen(cut("peers", "api")), heal: mend, after: certificateChanged},
+	{name: "new-ca-then-kill", special: true, inject: newCAThen(killContainer)},
+	{name: "vault-down-then-kill", special: true, hold: 60 * time.Second, inject: withoutVault(killContainer), heal: startVault},
+	{name: "vault-down-then-cut-off", special: true, hold: 60 * time.Second, inject: withoutVault(cut("peers", "api")),
+		heal: func(p pod) error { return errors.Join(mend(p), startVault(p)) }},
+	{name: "vault-password-then-kill", special: true, inject: vaultPasswordsThen(killContainer), after: passwordChanged},
+	{name: "vault-password-then-cut-off", special: true, hold: 60 * time.Second,
+		inject: vaultPasswordsThen(cut("peers", "api")), heal: mend, after: passwordChanged},
 }
 
 func faultNamed(name string) (fault, error) {
@@ -140,8 +175,10 @@ func onNode(p pod, script string) error {
 func inPod(p pod, script string) error { return inPodOr(p, "exit 1", script) }
 
 // inPodOr runs the command gone instead if the main container is not running
-func inPodOr(p pod, gone, script string) error {
-	return onNode(p, fmt.Sprintf(`
+func inPodOr(p pod, gone, script string) error { return onNode(p, inPodScript(p, gone, script)) }
+
+func inPodScript(p pod, gone, script string) string {
+	return fmt.Sprintf(`
 		id=$(crictl ps -q --state Running --label io.kubernetes.pod.uid=%s --label io.kubernetes.container.name=%s)
 		[ -n "$id" ] || { echo "the container of the pod is not running" >&2; %s; }
 		init=$(crictl inspect -o go-template --template '{{.info.pid}}' $id)
@@ -149,7 +186,7 @@ func inPodOr(p pod, gone, script string) error {
 		pids() { for d in /proc/[0-9]*; do [ "$(readlink $d/ns/pid 2>/dev/null)" = "$ns" ] && echo ${d#/proc/}; done; }
 		set +e # processes come and go while this looks at them
 		%s
-		true`, p.uid, p.container, gone, script))
+		true`, p.uid, p.container, gone, script)
 }
 
 // moveShardsThen moves two shards to the worker, while clients write to them, and breaks its primary
